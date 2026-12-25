@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no" />
+<title>音乐与白噪音</title>
+<link rel="stylesheet" href="/sdk/tesla-v12-oem.css" />
+<style>
+  body { margin:0; display:flex; flex-direction:column; height:100vh; overflow:hidden; }
+  .topbar {
+    height:54px; padding:0 22px; display:flex; align-items:center; justify-content:space-between;
+    background:var(--evui-surface); border-bottom:1px solid var(--evui-border); flex-shrink:0;
+  }
+  .main { flex:1; padding:22px 26px; display:grid; grid-template-columns:1.1fr 0.9fr; gap:18px; min-height:0; overflow-y:auto; }
+  @media (max-width: 860px) { .main { grid-template-columns:1fr; } }
+  .player { display:flex; flex-direction:column; justify-content:space-between; gap:18px; }
+  .preset-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:16px; }
+  .preset-btn {
+    padding:12px 14px; border-radius:var(--evui-radius-btn); border:1px solid var(--evui-border);
+    background:var(--evui-surface); color:var(--evui-text); text-align:left; cursor:pointer;
+  }
+  .preset-btn.active { background:var(--evui-primary); border-color:var(--evui-primary); color:#fff; }
+  .src-list { display:flex; flex-direction:column; gap:12px; }
+  .src-card {
+    background:var(--evui-card); border:1px solid var(--evui-border); border-radius:var(--evui-radius-card);
+    padding:16px 20px; display:flex; justify-content:space-between; align-items:center; cursor:pointer;
+  }
+  .src-card:hover { border-color:var(--evui-primary); }
+  .seg { display:inline-flex; background:var(--evui-card); border:1px solid var(--evui-border); border-radius:var(--evui-radius-btn); padding:3px; gap:3px; }
+  .seg button { height:30px; padding:0 11px; border-radius:calc(var(--evui-radius-btn) - 3px); border:0; background:transparent; color:var(--evui-muted); font-size:12.5px; font-weight:600; cursor:pointer; }
+  .seg button.on { background:var(--evui-primary); color:#fff; }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:14px;">
+      <strong style="font-size:17px;">音乐与白噪音</strong>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span style="font-size:12.5px;color:var(--evui-muted);">小憩定时停止</span>
+        <div class="seg" id="sleep-seg">
+          <button data-m="0" class="on" onclick="setSleepTimer(0)">不限</button>
+          <button data-m="15" onclick="setSleepTimer(15)">15分</button>
+          <button data-m="30" onclick="setSleepTimer(30)">30分</button>
+          <button data-m="60" onclick="setSleepTimer(60)">60分</button>
+        </div>
+      </div>
+    </div>
+    <a href="/" class="evui-oem-btn" style="min-height:34px;padding:0 13px;font-size:13px;text-decoration:none;">应用商店</a>
+  </header>
+
+  <main class="main">
+    <div class="evui-oem-card player">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12.5px;color:var(--evui-muted);font-weight:600;">座舱声景合成器（零流量离线可用）</span>
+          <span id="timer-lbl" style="font-size:12px;color:var(--evui-primary);font-weight:600;"></span>
+        </div>
+        <h2 id="track-title" style="font-size:26px;margin:10px 0 4px 0;">松林细雨</h2>
+        <div id="track-sub" style="font-size:13.5px;color:var(--evui-muted);">柔和雨声频谱 · 适合午休小憩或露营助眠</div>
+        <div class="preset-grid" id="preset-tabs"></div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <span style="font-size:13px;color:var(--evui-muted);width:38px;">音量</span>
+          <input id="vol-range" type="range" min="0.05" max="1" step="0.05" value="0.55" style="flex:1;accent-color:var(--evui-primary);" oninput="setVol(this.value)" />
+        </div>
+        <button class="evui-oem-btn evui-oem-btn-primary" style="min-height:46px;font-size:15px;" id="play-btn" onclick="toggleAmbient()">开始播放白噪音</button>
+      </div>
+    </div>
+
+    <div class="src-list">
+      <div class="src-card" onclick="openMusic('https://music.163.com/')">
+        <div><strong style="font-size:16px;">网易云音乐</strong><div style="font-size:13px;color:var(--evui-muted);margin-top:3px;">私人雷达、歌单与每日推荐</div></div>
+        <button class="evui-oem-btn">打开</button>
+      </div>
+      <div class="src-card" onclick="openMusic('https://y.qq.com/')">
+        <div><strong style="font-size:16px;">QQ 音乐</strong><div style="font-size:13px;color:var(--evui-muted);margin-top:3px;">高品质曲库与热歌排行榜</div></div>
+        <button class="evui-oem-btn">打开</button>
+      </div>
+      <div class="src-card" onclick="openMusic('https://music.apple.com/cn')">
+        <div><strong style="font-size:16px;">Apple Music</strong><div style="font-size:13px;color:var(--evui-muted);margin-top:3px;">无损专辑与车载精选电台</div></div>
+        <button class="evui-oem-btn">打开</button>
+      </div>
+      <div class="src-card" onclick="openMusic('https://www.ximalaya.com/')">
+        <div><strong style="font-size:16px;">喜马拉雅</strong><div style="font-size:13px;color:var(--evui-muted);margin-top:3px;">有声小说与长途自驾播客</div></div>
+        <button class="evui-oem-btn">打开</button>
+      </div>
+    </div>
+  </main>
+
+<script>window.__EVUIOS_APP_ID__ = "evui.music-cockpit";</script>
+<script src="/sdk/evuios-bridge.js"></script>
+<script>
+  const PRESETS = [
+    { name:'松林细雨', sub:'柔和雨声频谱 · 适合午休小憩或露营助眠', freq:700 },
+    { name:'深海低频', sub:'低频海浪声景 · 舒缓高速长途胎噪',       freq:260 },
+    { name:'围炉暖风', sub:'均衡暖调声场 · 车内专注阅读与办公',     freq:440 },
+    { name:'山谷清风', sub:'通透高频微风 · 提神醒脑缓解疲劳',       freq:1050 }
+  ];
+  let idx = 0, ctx = null, node = null, filter = null, gainNode = null, playing = false;
+  let sleepTimerId = null, sleepEndMs = 0;
+
+  function renderTabs() {
+    document.getElementById('preset-tabs').innerHTML = PRESETS.map((p, i) => `
+      <button class="preset-btn ${i === idx ? 'active' : ''}" onclick="selectPreset(${i})">
+        <div style="font-weight:700;font-size:14.5px;">${p.name}</div>
+        <div style="font-size:11.5px;opacity:0.82;margin-top:3px;">${p.sub.split(' · ')[0]}</div>
+      </button>
+    `).join('');
+    document.getElementById('track-title').textContent = PRESETS[idx].name;
+    document.getElementById('track-sub').textContent = PRESETS[idx].sub;
+    document.getElementById('play-btn').textContent = playing ? '暂停播放' : '开始播放白噪音';
+    if (filter && ctx) filter.frequency.setValueAtTime(PRESETS[idx].freq, ctx.currentTime);
+  }
+  function selectPreset(i) { idx = i; renderTabs(); }
+  function setVol(v) { if (gainNode && ctx) gainNode.gain.setValueAtTime(parseFloat(v) || 0.5, ctx.currentTime); }
+
+  function setSleepTimer(mins) {
+    document.querySelectorAll('#sleep-seg button').forEach(b => b.classList.toggle('on', Number(b.dataset.m) === mins));
+    if (sleepTimerId) { clearTimeout(sleepTimerId); sleepTimerId = null; }
+    if (mins > 0) {
+      sleepEndMs = Date.now() + mins * 60000;
+      document.getElementById('timer-lbl').textContent = `${mins} 分钟后自动停止`;
+      sleepTimerId = setTimeout(() => { if (playing) toggleAmbient(); document.getElementById('timer-lbl').textContent = ''; }, mins * 60000);
+    } else {
+      sleepEndMs = 0;
+      document.getElementById('timer-lbl').textContent = '';
+    }
+  }
+
+  function toggleAmbient() {
+    if (!playing) {
+      ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume();
+      const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const out = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < out.length; i++) {
+        const w = Math.random() * 2 - 1;
+        out[i] = ((last + 0.02 * w) / 1.02) * 2.4;
+        last = out[i] / 2.4;
+      }
+      node = ctx.createBufferSource();
+      node.buffer = buf; node.loop = true;
+      filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = PRESETS[idx].freq;
+      gainNode = ctx.createGain(); gainNode.gain.value = parseFloat(document.getElementById('vol-range').value) || 0.55;
+      node.connect(filter); filter.connect(gainNode); gainNode.connect(ctx.destination);
+      node.start();
+      playing = true;
+    } else {
+      if (node) { try { node.stop(); } catch (_) {} node = null; }
+      playing = false;
+    }
+    renderTabs();
+  }
+
+  async function openMusic(url) {
+    if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
+      const r = await EvuiOS.launchExternalFullscreen(url).catch(() => null);
+      if (r && r.ok && r.data && r.data.window && r.data.window.mode === 'native_kiosk') return;
+    }
+    window.open(url, '_blank', 'noopener');
+  }
+
+  renderTabs();
+</script>
+</body>
+</html>

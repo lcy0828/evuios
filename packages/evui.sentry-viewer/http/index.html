@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no" />
+<title>哨兵记录仪</title>
+<link rel="stylesheet" href="/sdk/tesla-v12-oem.css" />
+<style>
+  .shell { display:flex; flex-direction:column; width:100vw; height:100vh; overflow:hidden; }
+  .topbar {
+    height:54px; padding:0 20px; display:flex; align-items:center; justify-content:space-between;
+    background:var(--evui-surface); border-bottom:1px solid var(--evui-border); flex-shrink:0; gap:12px;
+  }
+  .seg { display:inline-flex; background:var(--evui-card); border:1px solid var(--evui-border); border-radius:var(--evui-radius-btn); padding:3px; gap:3px; }
+  .seg button {
+    height:34px; padding:0 14px; border-radius:calc(var(--evui-radius-btn) - 3px); border:0;
+    background:transparent; color:var(--evui-muted); font-size:13.5px; font-weight:600; cursor:pointer;
+  }
+  .seg button.on { background:var(--evui-primary); color:#fff; }
+
+  .hidden { display:none !important; }
+  .body-view { flex:1; min-height:0; overflow:hidden; display:flex; flex-direction:column; }
+
+  /* 1. LIVE VIEW */
+  .live-wrap { flex:1; display:flex; flex-direction:column; padding:14px 18px; gap:12px; min-height:0; }
+  .live-toolbar { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; flex-shrink:0; }
+  .cam-pills { display:flex; gap:6px; flex-wrap:wrap; }
+  .cam-pill {
+    height:34px; padding:0 12px; border-radius:999px; border:1px solid var(--evui-border);
+    background:var(--evui-card); color:var(--evui-muted); font-size:13px; font-weight:600; cursor:pointer;
+  }
+  .cam-pill.on { background:var(--evui-primary); border-color:var(--evui-primary); color:#fff; }
+
+  .live-grid-1 { flex:1; display:grid; grid-template-columns:1fr; grid-template-rows:1fr; gap:10px; min-height:0; }
+  .live-grid-4 { flex:1; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:10px; min-height:0; }
+  .live-grid-6 { flex:1; display:grid; grid-template-columns:repeat(3, 1fr); grid-template-rows:1fr 1fr; gap:10px; min-height:0; }
+
+  .cam-tile {
+    background:#050608; border-radius:var(--evui-radius-card); border:1.5px solid var(--evui-border);
+    position:relative; overflow:hidden; display:flex; align-items:center; justify-content:center; min-height:0;
+  }
+  .cam-tile canvas, .cam-tile video { width:100%; height:100%; object-fit:contain; background:#000; }
+  .tile-badge {
+    position:absolute; top:10px; left:12px; padding:4px 10px; border-radius:8px;
+    background:rgba(15,17,21,0.82); color:#fff; font-size:12.5px; font-weight:600;
+    display:inline-flex; align-items:center; gap:6px; z-index:3; pointer-events:none;
+  }
+  .live-dot { width:7px; height:7px; border-radius:50%; background:#64748b; display:inline-block; }
+  .live-dot.streaming { background:#ef4444; box-shadow:0 0 8px #ef4444; }
+  .live-dot.recent { background:#f59e0b; }
+  .tile-action {
+    position:absolute; top:10px; right:12px; padding:4px 10px; border-radius:8px;
+    background:rgba(15,17,21,0.82); color:#e5e7eb; border:1px solid rgba(255,255,255,0.16);
+    font-size:12px; font-weight:600; z-index:4; cursor:pointer;
+  }
+  .tile-status {
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    color:var(--evui-muted); font-size:13px; text-align:center; padding:18px; pointer-events:none; z-index:2;
+  }
+
+  /* 2. HISTORICAL PLAYBACK */
+  .playback-wrap { flex:1; display:grid; grid-template-columns:340px 1fr; min-height:0; overflow:hidden; }
+  @media (max-width: 860px) { .playback-wrap { grid-template-columns:260px 1fr; } }
+  .event-list { border-right:1px solid var(--evui-border); background:var(--evui-surface); padding:12px; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
+  .ev-item { padding:11px 12px; border-radius:12px; background:var(--evui-card); border:1px solid var(--evui-border); cursor:pointer; display:flex; gap:10px; align-items:center; }
+  .ev-item.active { border-color:var(--evui-primary); background:var(--evui-card-active); }
+  .ev-thumb { width:64px; height:48px; border-radius:8px; object-fit:cover; background:#0b0c0e; border:1px solid var(--evui-border); flex-shrink:0; }
+  .pb-stage { padding:14px 18px; display:flex; flex-direction:column; gap:10px; min-height:0; overflow:hidden; }
+  .seg-bar { display:flex; align-items:center; gap:7px; overflow-x:auto; padding:2px 0; flex-shrink:0; }
+  .seg-pill { padding:6px 11px; border-radius:9px; border:1px solid var(--evui-border); background:var(--evui-card); color:var(--evui-text); font-size:12.5px; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .seg-pill.active { background:var(--evui-primary); border-color:var(--evui-primary); color:#fff; }
+  .seg-pill.trigger { border-color:#f59e0b; }
+  .timeline-row { display:flex; align-items:center; gap:10px; background:var(--evui-surface); border:1px solid var(--evui-border); border-radius:12px; padding:8px 14px; flex-shrink:0; }
+  .timeline-row input[type=range] { flex:1; accent-color:var(--evui-primary); height:6px; cursor:pointer; }
+
+  /* 3. CAPTURES ALBUM */
+  .album-wrap { flex:1; overflow-y:auto; padding:18px 22px; display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:14px; align-content:start; }
+  .snap-card { background:var(--evui-card); border:1px solid var(--evui-border); border-radius:var(--evui-radius-card); overflow:hidden; display:flex; flex-direction:column; }
+  .snap-card img { width:100%; aspect-ratio:16/10; object-fit:cover; background:#000; }
+
+  /* LOCK OVERLAY & PREFS MODAL */
+  .lock-overlay, .modal-mask {
+    position:fixed; inset:0; background:rgba(0,0,0,0.72); backdrop-filter:blur(8px); z-index:90;
+    display:flex; align-items:center; justify-content:center; padding:22px;
+  }
+  .lock-overlay { background:var(--evui-bg); z-index:100; }
+  .dialog-box {
+    width:100%; max-width:440px; background:var(--evui-card); border:1px solid var(--evui-border);
+    border-radius:var(--evui-radius-card); padding:24px; display:flex; flex-direction:column; gap:14px;
+  }
+  .input-fld {
+    height:44px; padding:0 14px; border-radius:var(--evui-radius-btn); border:1px solid var(--evui-border);
+    background:var(--evui-surface); color:var(--evui-text); font-size:16px; outline:none;
+  }
+  .toast {
+    position:fixed; top:16px; left:50%; transform:translateX(-50%); padding:9px 18px; border-radius:999px;
+    background:var(--evui-card-active); border:1px solid var(--evui-border); font-size:13px; font-weight:600; display:none; z-index:120;
+  }
+</style>
+</head>
+<body>
+<div id="toast" class="toast"></div>
+
+<!-- 隐私锁验证层 -->
+<div id="lock-overlay" class="lock-overlay hidden">
+  <div class="dialog-box" style="text-align:center;">
+    <div style="width:46px;height:46px;border-radius:14px;background:rgba(217,119,6,0.16);color:#f59e0b;display:inline-flex;align-items:center;justify-content:center;margin:0 auto;">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    </div>
+    <strong style="font-size:19px;" id="lock-title">输入隐私密码查看哨兵影像</strong>
+    <div style="font-size:13px;color:var(--evui-muted);line-height:1.55;" id="lock-desc">车外摄像头实时监控与行车录像受车主隐私锁保护</div>
+    <div id="lock-form" style="display:flex;flex-direction:column;gap:10px;">
+      <input id="unlock-pin" type="password" inputmode="numeric" class="input-fld" style="text-align:center;letter-spacing:4px;" placeholder="请输入隐私密码" />
+      <button class="evui-oem-btn evui-oem-btn-primary" onclick="submitUnlock()">解锁查看</button>
+    </div>
+    <div style="display:flex;justify-content:center;gap:16px;margin-top:4px;font-size:13px;">
+      <a href="/app/evui.settings/index.html" style="color:var(--evui-primary);text-decoration:none;">前往系统设置</a>
+      <a href="/" style="color:var(--evui-muted);text-decoration:none;">返回商店</a>
+    </div>
+  </div>
+</div>
+
+<!-- 应用内偏好设置弹窗（仅软件级偏好） -->
+<div id="prefs-modal" class="modal-mask hidden">
+  <div class="dialog-box">
+    <strong style="font-size:18px;">哨兵记录仪 · 播放偏好</strong>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span style="font-size:14px;">打开应用默认进入</span>
+      <div class="seg" id="pref-start">
+        <button data-v="live" onclick="setPref('startTab','live')">实时画面</button>
+        <button data-v="playback" onclick="setPref('startTab','playback')">事件回放</button>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span style="font-size:14px;">车内默认实时布局</span>
+      <div class="seg" id="pref-layout">
+        <button data-v="1" onclick="setPref('defaultGrid','1')">单路</button>
+        <button data-v="4" onclick="setPref('defaultGrid','4')">四路</button>
+        <button data-v="6" onclick="setPref('defaultGrid','6')">六路(含B柱)</button>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span style="font-size:14px;">远程自动启用 4G 省流聚焦</span>
+      <div class="seg" id="pref-saver">
+        <button data-v="true" onclick="setPref('remoteSaver',true)">开启</button>
+        <button data-v="false" onclick="setPref('remoteSaver',false)">关闭</button>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span style="font-size:14px;">回放默认倍速</span>
+      <div class="seg" id="pref-rate">
+        <button data-v="1" onclick="setPref('playbackRate',1)">1.0x</button>
+        <button data-v="1.5" onclick="setPref('playbackRate',1.5)">1.5x</button>
+        <button data-v="2" onclick="setPref('playbackRate',2)">2.0x</button>
+      </div>
+    </div>
+    <div style="font-size:12px;color:var(--evui-muted);">注：隐私密码锁与 U 盘权限等系统级开关已统一收口至《EvuiOS 设置》。</div>
+    <div style="display:flex;justify-content:flex-end;">
+      <button class="evui-oem-btn evui-oem-btn-primary" onclick="closePrefs()">完成</button>
+    </div>
+  </div>
+</div>
+
+<div class="shell">
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:14px;">
+      <strong style="font-size:17px;">哨兵记录仪</strong>
+      <div class="seg" id="top-tabs">
+        <button data-tab="live" class="on" onclick="switchTopTab('live')">实时画面</button>
+        <button data-tab="playback" onclick="switchTopTab('playback')">事件回放</button>
+        <button data-tab="album" onclick="switchTopTab('album')">抓拍相册</button>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <button class="evui-oem-btn" style="min-height:34px;padding:0 12px;font-size:13px;" onclick="openPrefs()">偏好设置</button>
+      <a href="/app/evui.settings/index.html" class="evui-oem-btn" style="min-height:34px;padding:0 12px;font-size:13px;text-decoration:none;">隐私锁</a>
+      <a href="/" class="evui-oem-btn" style="min-height:34px;padding:0 12px;font-size:13px;text-decoration:none;">商店</a>
+    </div>
+  </header>
+
+  <!-- ==================== 1. 6-CAMERA LIVE VIEW ==================== -->
+  <section id="view-live" class="body-view">
+    <div class="live-wrap">
+      <div class="live-toolbar">
+        <div class="cam-pills" id="live-cam-pills"></div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <div class="seg" id="live-grid-seg">
+            <button data-g="1" onclick="setLiveGrid('1')">单画面</button>
+            <button data-g="4" onclick="setLiveGrid('4')">四宫格</button>
+            <button data-g="6" onclick="setLiveGrid('6')">全车六路(含B柱)</button>
+          </div>
+          <button class="evui-oem-btn evui-oem-btn-primary" style="min-height:36px;padding:0 14px;font-size:13px;" onclick="captureLiveSnapshot()">抓拍当前画面</button>
+        </div>
+      </div>
+      <div id="live-grid" class="live-grid-4"></div>
+    </div>
+  </section>
+
+  <!-- ==================== 2. HISTORICAL EVENT PLAYBACK ==================== -->
+  <section id="view-playback" class="body-view hidden">
+    <div class="playback-wrap">
+      <aside class="event-list" id="events-pane">
+        <div style="font-size:14px;color:var(--evui-muted);">正在读取哨兵事件列表…</div>
+      </aside>
+      <div class="pb-stage">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <div id="event-header" style="font-size:16px;font-weight:700;">选择左侧哨兵或行车记录仪事件</div>
+            <div id="event-sub" style="font-size:12.5px;color:var(--evui-muted);margin-top:2px;">自动定位至触发前 5 秒关键画面</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <div class="cam-pills" id="pb-cam-tabs"></div>
+            <button id="btn-pb-mode" class="evui-oem-btn" style="min-height:34px;padding:0 12px;font-size:13px;" onclick="togglePbViewMode()">四路同屏</button>
+          </div>
+        </div>
+        <div class="seg-bar" id="segments-bar"></div>
+        <div id="pb-grid" class="live-grid-1"></div>
+        <div class="timeline-row">
+          <button class="evui-oem-btn" style="min-height:36px;padding:0 12px;font-size:13px;" onclick="seekAll(-10)">-10s</button>
+          <button class="evui-oem-btn evui-oem-btn-primary" style="min-height:36px;padding:0 16px;font-size:13px;" onclick="togglePlayActive()">播放 / 暂停</button>
+          <button class="evui-oem-btn" style="min-height:36px;padding:0 12px;font-size:13px;" onclick="seekAll(10)">+10s</button>
+          <button class="evui-oem-btn" style="min-height:36px;padding:0 12px;font-size:13px;border-color:#f59e0b;color:#fbbf24;" onclick="jumpToTriggerMoment()">★ 触发点</button>
+          <span id="time-label" style="font-size:12.5px;font-family:monospace;min-width:92px;text-align:right;">00:00 / 01:00</span>
+          <input id="scrub-bar" type="range" min="0" max="60" step="0.2" value="0" oninput="onScrub(this.value)" />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 3. SAVED CAPTURES ALBUM ==================== -->
+  <section id="view-album" class="body-view hidden">
+    <div id="album-grid" class="album-wrap"></div>
+  </section>
+</div>
+
+<script>window.__EVUIOS_APP_ID__ = "evui.sentry-viewer";</script>
+<script src="/sdk/evuios-bridge.js"></script>
+<script>
+(() => {
+  const SIX_CAMS = [
+    ['front', '前视主摄'],
+    ['back', '后视'],
+    ['left_repeater', '左翼子板'],
+    ['right_repeater', '右翼子板'],
+    ['left_pillar', '左 B 柱'],
+    ['right_pillar', '右 B 柱']
+  ];
+  const FOUR_CAMS = ['front', 'back', 'left_repeater', 'right_repeater'];
+  const CAM_LABELS = Object.fromEntries(SIX_CAMS);
+  const REASON_ZH = {
+    sentry_aware_object_detection: '哨兵移动目标检测',
+    sentry_aware_accel: '车身震动警报',
+    user_interaction_dashcam_icon_tapped: '手动点击保存',
+    user_interaction_dashcam_panel_save: '控制面板保存',
+    user_interaction_honk: '鸣笛触发保存'
+  };
+
+  const PREF_KEY = 'evuios.sentry.prefs.v2';
+  const defaultPrefs = { startTab: 'live', defaultGrid: '4', remoteSaver: true, playbackRate: 1 };
+  let PREFS = Object.assign({}, defaultPrefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}'));
+
+  let isRemoteCaller = false;
+  let curTab = PREFS.startTab || 'live';
+  let liveGrid = PREFS.defaultGrid || '4';
+  let liveFocusCam = 'front';
+  const liveWorkers = new Map(); // slot -> { abort: AbortController, decoder: VideoDecoder|null }
+
+  let EVENTS = [], eventsLoaded = false, curEvIdx = 0, curSegIdx = 0;
+  let pbMode = 'quad', pbFocusCam = 'front';
+  let toastT = null;
+
+  function toast(m) {
+    const el = document.getElementById('toast');
+    el.textContent = m; el.style.display = 'block';
+    clearTimeout(toastT); toastT = setTimeout(() => { el.style.display = 'none'; }, 3000);
+  }
+  function apiFetch(url, opts) {
+    const o = Object.assign({ credentials: 'same-origin' }, opts || {});
+    o.headers = Object.assign({ 'X-EvuiOS-App': 'evui.sentry-viewer' }, o.headers || {});
+    return fetch(url, o);
+  }
+
+  // Build static DOM tiles for Live (6 slots) and Playback (4 slots)
+  function initStaticGrids() {
+    document.getElementById('live-cam-pills').innerHTML = SIX_CAMS.map(([s, lbl]) =>
+      `<button class="cam-pill" data-slot="${s}" onclick="focusLiveCam('${s}')">${lbl}</button>`
+    ).join('');
+
+    document.getElementById('live-grid').innerHTML = SIX_CAMS.map(([s, lbl]) => `
+      <div class="cam-tile" id="ltile-${s}">
+        <span class="tile-badge"><span class="live-dot" id="ldot-${s}"></span><span id="llbl-${s}">${lbl}</span></span>
+        <button class="tile-action" onclick="toggleZoomLiveCam('${s}')">放大</button>
+        <div class="tile-status" id="lstat-${s}">正在连接实时画面…</div>
+        <canvas id="lcvs-${s}"></canvas>
+        <video id="lvid-${s}" class="hidden" muted autoplay loop playsinline></video>
+      </div>
+    `).join('');
+
+    document.getElementById('pb-cam-tabs').innerHTML = FOUR_CAMS.map(s =>
+      `<button class="cam-pill" data-slot="${s}" onclick="focusPbCam('${s}')">${CAM_LABELS[s]}</button>`
+    ).join('');
+
+    document.getElementById('pb-grid').innerHTML = FOUR_CAMS.map(s => `
+      <div class="cam-tile" id="pbox-${s}">
+        <span class="tile-badge" id="ptag-${s}">${CAM_LABELS[s]}</span>
+        <button class="tile-action" onclick="togglePbCam('${s}')">切换</button>
+        <video id="pvid-${s}" muted playsinline preload="metadata"></video>
+      </div>
+    `).join('');
+  }
+
+  // ==================== PRIVACY LOCK CHECK ====================
+  document.getElementById('unlock-pin').addEventListener('keydown', e => {
+    if (e.key === 'Enter') window.submitUnlock();
+  });
+
+  window.submitUnlock = async function() {
+    const pin = document.getElementById('unlock-pin').value.trim();
+    if (!pin) return toast('请输入隐私密码');
+    const res = await apiFetch('/api/v1/privacy/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: pin })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) return toast(d.message || '密码错误');
+    document.getElementById('unlock-pin').value = '';
+    toast('已解锁哨兵影像');
+    await bootAfterPrivacyCheck();
+  };
+
+  async function bootAfterPrivacyCheck() {
+    const res = await apiFetch('/api/v1/privacy/status');
+    if (!res.ok) return;
+    const pSt = await res.json();
+    isRemoteCaller = pSt.caller_zone === 'remote_tailscale';
+
+    const lockEl = document.getElementById('lock-overlay');
+    if (!pSt.unlocked_for_caller) {
+      stopAllLiveStreams();
+      lockEl.classList.remove('hidden');
+      if (pSt.setup_required_in_car) {
+        document.getElementById('lock-title').textContent = '请先在车内设置隐私密码';
+        document.getElementById('lock-desc').textContent = '为保护车主行车与车外监控隐私，首次远程查看前需在车机屏幕《EvuiOS 设置 → 隐私与安全锁》中设置隐私密码。';
+        document.getElementById('lock-form').style.display = 'none';
+      } else {
+        document.getElementById('lock-title').textContent = '输入隐私密码查看哨兵影像';
+        document.getElementById('lock-desc').textContent = pSt.cooldown_remaining_s > 0
+          ? `密码连续输错过多，请等待 ${pSt.cooldown_remaining_s} 秒后再试`
+          : '验证通过后即可查看 6 路实时监控与历史哨兵录像';
+        document.getElementById('lock-form').style.display = 'flex';
+      }
+      return;
+    }
+    lockEl.classList.add('hidden');
+
+    if (isRemoteCaller && PREFS.remoteSaver) {
+      liveGrid = '1';
+      pbMode = 'single';
+    } else {
+      liveGrid = PREFS.defaultGrid || '4';
+      pbMode = isRemoteCaller ? 'single' : 'quad';
+    }
+    switchTopTab(curTab);
+  }
+
+  // ==================== TOP NAVIGATION ====================
+  window.switchTopTab = function(tab) {
+    curTab = tab;
+    document.querySelectorAll('#top-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+    document.getElementById('view-live').classList.toggle('hidden', tab !== 'live');
+    document.getElementById('view-playback').classList.toggle('hidden', tab !== 'playback');
+    document.getElementById('view-album').classList.toggle('hidden', tab !== 'album');
+
+    if (tab === 'live') {
+      pauseAllPlaybackVideos();
+      syncLiveStreams();
+    } else {
+      stopAllLiveStreams();
+      if (tab === 'playback') {
+        if (!eventsLoaded) loadEvents();
+      } else if (tab === 'album') {
+        loadCapturesAlbum();
+      }
+    }
+  };
+
+  // ==================== 1. REAL-TIME 6-CAM STREAMING ====================
+  function visibleLiveSlots() {
+    if (liveGrid === '1') return [liveFocusCam];
+    if (liveGrid === '4') return FOUR_CAMS;
+    return SIX_CAMS.map(x => x[0]);
+  }
+
+  window.setLiveGrid = function(g) {
+    liveGrid = g;
+    syncLiveStreams();
+  };
+
+  window.focusLiveCam = function(slot) {
+    liveFocusCam = slot;
+    if (liveGrid !== '1') liveGrid = '1';
+    syncLiveStreams();
+  };
+
+  window.toggleZoomLiveCam = function(slot) {
+    if (liveGrid === '1') {
+      liveGrid = (isRemoteCaller && PREFS.remoteSaver) ? '4' : (PREFS.defaultGrid === '1' ? '4' : PREFS.defaultGrid);
+    } else {
+      liveFocusCam = slot;
+      liveGrid = '1';
+    }
+    syncLiveStreams();
+  };
+
+  function syncLiveStreams() {
+    const active = new Set(visibleLiveSlots());
+    const gridEl = document.getElementById('live-grid');
+    gridEl.className = 'live-grid-' + liveGrid;
+
+    document.querySelectorAll('#live-grid-seg button').forEach(b => b.classList.toggle('on', b.dataset.g === liveGrid));
+    document.querySelectorAll('#live-cam-pills .cam-pill').forEach(b => {
+      b.classList.toggle('on', active.has(b.dataset.slot) && (liveGrid !== '1' || b.dataset.slot === liveFocusCam));
+    });
+
+    SIX_CAMS.forEach(([slot]) => {
+      const tile = document.getElementById('ltile-' + slot);
+      const actBtn = tile.querySelector('.tile-action');
+      if (active.has(slot)) {
+        tile.classList.remove('hidden');
+        actBtn.textContent = liveGrid === '1' ? '多画面' : '放大';
+        if (!liveWorkers.has(slot)) startSingleLiveWorker(slot);
+      } else {
+        tile.classList.add('hidden');
+        stopSingleLiveWorker(slot);
+      }
+    });
+  }
+
+  function stopSingleLiveWorker(slot) {
+    const w = liveWorkers.get(slot);
+    if (w) {
+      try { w.abort.abort(); } catch (_) {}
+      try { if (w.decoder && w.decoder.state !== 'closed') w.decoder.close(); } catch (_) {}
+      liveWorkers.delete(slot);
+    }
+    const vid = document.getElementById('lvid-' + slot);
+    if (vid) { vid.pause(); vid.removeAttribute('src'); vid.classList.add('hidden'); }
+  }
+
+  function stopAllLiveStreams() {
+    Array.from(liveWorkers.keys()).forEach(stopSingleLiveWorker);
+  }
+
+  function activateRecentClipFallback(slot, reasonMsg) {
+    const cvs = document.getElementById('lcvs-' + slot);
+    const vid = document.getElementById('lvid-' + slot);
+    const dot = document.getElementById('ldot-' + slot);
+    const stat = document.getElementById('lstat-' + slot);
+    const url = `/api/v1/sentry/live-recent?cam=${encodeURIComponent(slot)}&t=${Date.now()}`;
+
+    vid.onloadeddata = () => {
+      cvs.classList.add('hidden');
+      vid.classList.remove('hidden');
+      stat.textContent = '';
+      dot.className = 'live-dot recent';
+      document.getElementById('llbl-' + slot).textContent = CAM_LABELS[slot] + ' · 最近实况';
+    };
+    vid.onerror = () => {
+      vid.classList.add('hidden');
+      cvs.classList.remove('hidden');
+      dot.className = 'live-dot';
+      stat.textContent = reasonMsg || '摄像头当前处于待机状态（唤醒车辆或开启哨兵后自动恢复实时流）';
+    };
+    vid.src = url;
+  }
+
+  async function startSingleLiveWorker(slot) {
+    const abort = new AbortController();
+    const state = { abort, decoder: null, gotFrames: false };
+    liveWorkers.set(slot, state);
+
+    const cvs = document.getElementById('lcvs-' + slot);
+    const vid = document.getElementById('lvid-' + slot);
+    const dot = document.getElementById('ldot-' + slot);
+    const stat = document.getElementById('lstat-' + slot);
+    cvs.classList.remove('hidden');
+    vid.classList.add('hidden');
+    dot.className = 'live-dot';
+    document.getElementById('llbl-' + slot).textContent = CAM_LABELS[slot];
+    stat.textContent = '正在订阅原生实时视频流…';
+
+    if (typeof window.VideoDecoder !== 'function') {
+      activateRecentClipFallback(slot, '当前浏览器不支持硬件 VideoDecoder，已切换至最近实况');
+      return;
+    }
+
+    // Fallback timer if APE multicast sends 0 RTP packets within 2.5 seconds
+    const fallbackTimer = setTimeout(() => {
+      if (!state.gotFrames && liveWorkers.get(slot) === state) {
+        try { abort.abort(); } catch (_) {}
+        activateRecentClipFallback(slot, '当前未收到智驾摄像头组播包（车辆休眠或离线中）');
+      }
+    }, 2500);
+
+    try {
+      const res = await apiFetch(`/api/v1/sentry/live-stream?cam=${encodeURIComponent(slot)}`, { signal: abort.signal });
+      if (res.status === 423) { clearTimeout(fallbackTimer); return bootAfterPrivacyCheck(); }
+      if (!res.ok || !res.body) { clearTimeout(fallbackTimer); return activateRecentClipFallback(slot); }
+
+      const ctx = cvs.getContext('2d');
+      const decoder = new VideoDecoder({
+        output(frame) {
+          if (cvs.width !== frame.displayWidth || cvs.height !== frame.displayHeight) {
+            cvs.width = frame.displayWidth;
+            cvs.height = frame.displayHeight;
+          }
+          ctx.drawImage(frame, 0, 0, cvs.width, cvs.height);
+          frame.close();
+          if (!state.gotFrames) {
+            state.gotFrames = true;
+            clearTimeout(fallbackTimer);
+            stat.textContent = '';
+            dot.className = 'live-dot streaming';
+            document.getElementById('llbl-' + slot).textContent = CAM_LABELS[slot] + ' · LIVE';
+          }
+        },
+        error() {}
+      });
+      state.decoder = decoder;
+
+      const reader = res.body.getReader();
+      let buf = new Uint8Array(0);
+      let handshakeDone = false;
+
+      const appendBytes = (chunk) => {
+        const next = new Uint8Array(buf.length + chunk.length);
+        next.set(buf, 0);
+        next.set(chunk, buf.length);
+        buf = next;
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        appendBytes(value);
+
+        if (!handshakeDone) {
+          if (buf.length < 16) continue;
+          const magic = String.fromCharCode(buf[0], buf[1], buf[2], buf[3]);
+          const clen = Math.min(11, buf[4]);
+          const codec = new TextDecoder().decode(buf.slice(5, 5 + clen)) || 'avc1.4d401f';
+          buf = buf.slice(16);
+          if (magic !== 'EVH2') break;
+          decoder.configure({ codec, optimizeForLatency: true });
+          handshakeDone = true;
+        }
+
+        while (buf.length >= 9) {
+          const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+          const plen = dv.getUint32(0, false);
+          if (plen > 4 * 1024 * 1024) { buf = new Uint8Array(0); break; }
+          if (buf.length < 9 + plen) break;
+          const isKey = (buf[4] & 1) !== 0;
+          const tsMs = dv.getUint32(5, false);
+          const payload = buf.slice(9, 9 + plen);
+          buf = buf.slice(9 + plen);
+
+          if (decoder.state === 'configured') {
+            decoder.decode(new EncodedVideoChunk({
+              type: isKey ? 'key' : 'delta',
+              timestamp: tsMs * 1000,
+              data: payload
+            }));
+          }
+        }
+      }
+    } catch (_) {
+      clearTimeout(fallbackTimer);
+    }
+  }
+
+  window.captureLiveSnapshot = async function() {
+    const slot = visibleLiveSlots()[0] || 'front';
+    const cvs = document.getElementById('lcvs-' + slot);
+    const vid = document.getElementById('lvid-' + slot);
+
+    const snapCanvas = document.createElement('canvas');
+    if (!vid.classList.contains('hidden') && vid.videoWidth > 0) {
+      snapCanvas.width = vid.videoWidth;
+      snapCanvas.height = vid.videoHeight;
+      snapCanvas.getContext('2d').drawImage(vid, 0, 0);
+    } else if (cvs.width > 0 && cvs.height > 0 && !document.getElementById('lstat-' + slot).textContent) {
+      snapCanvas.width = cvs.width;
+      snapCanvas.height = cvs.height;
+      snapCanvas.getContext('2d').drawImage(cvs, 0, 0);
+    } else {
+      return toast('当前机位暂无有效视频帧可供抓拍');
+    }
+
+    const dataUrl = snapCanvas.toDataURL('image/png');
+    const b64 = dataUrl.split(',')[1] || '';
+    const res = await apiFetch('/api/v1/sentry/captures', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ camera_slot: slot, image_base64: b64 })
+    });
+    if (res.ok) toast(`已抓拍 ${CAM_LABELS[slot]} 画面并存入相册`);
+    else toast('抓拍保存失败');
+  };
+
+  // ==================== 2. HISTORICAL SENTRY PLAYBACK ====================
+  function pauseAllPlaybackVideos() {
+    FOUR_CAMS.forEach(s => {
+      const v = document.getElementById('pvid-' + s);
+      if (v) v.pause();
+    });
+  }
+
+  function activePbVideos() {
+    if (pbMode === 'single') {
+      const v = document.getElementById('pvid-' + pbFocusCam);
+      return (v && v.dataset.clip) ? [v] : [];
+    }
+    return FOUR_CAMS.map(s => document.getElementById('pvid-' + s)).filter(v => v && v.dataset.clip);
+  }
+
+  async function loadEvents() {
+    const res = await apiFetch('/api/v1/sentry/events');
+    if (res.status === 423) return bootAfterPrivacyCheck();
+    const pane = document.getElementById('events-pane');
+    if (!res.ok) {
+      pane.innerHTML = `<div class="ev-item" style="cursor:default;">未授权读取记录仪 U 盘，请前往《EvuiOS 设置 → 应用权限中心》开启授权。</div>`;
+      return;
+    }
+    const d = await res.json();
+    EVENTS = d.events || [];
+    eventsLoaded = true;
+    if (!EVENTS.length) {
+      pane.innerHTML = `<div class="ev-item" style="cursor:default;">未检测到已挂载的哨兵录像 U 盘。</div>`;
+      return;
+    }
+    renderEventList();
+    selectEvent(0);
+  }
+
+  function renderEventList() {
+    document.getElementById('events-pane').innerHTML = EVENTS.map((e, i) => {
+      const reasonText = REASON_ZH[e.reason] || e.reason;
+      const slotZh = CAM_LABELS[e.trigger_camera_slot] || '前视';
+      const thumbHtml = e.thumb_rel
+        ? `<img class="ev-thumb" loading="lazy" src="/api/v1/sentry/thumb?thumb=${encodeURIComponent(e.thumb_rel)}" alt="" />`
+        : `<div class="ev-thumb" style="display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--evui-muted);">影像</div>`;
+      return `
+        <div class="ev-item ${i === curEvIdx ? 'active' : ''}" onclick="selectEvent(${i})">
+          ${thumbHtml}
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--evui-muted);">
+              <span>${e.folder_kind === 'SentryClips' ? '哨兵警报' : '手动保存'} · ${e.city || ''}</span>
+              <span>${(e.segments || []).length || 1} 段</span>
+            </div>
+            <div style="font-weight:700;margin-top:3px;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${e.timestamp.replace('T', ' ')}</div>
+            <div style="font-size:12px;color:#fbbf24;margin-top:2px;">★ ${reasonText}（${slotZh}）</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function updatePbLayout() {
+    document.getElementById('pb-grid').className = pbMode === 'quad' ? 'live-grid-4' : 'live-grid-1';
+    document.getElementById('btn-pb-mode').textContent = pbMode === 'quad' ? '单路放大' : '四路同屏';
+    document.getElementById('pb-cam-tabs').style.display = pbMode === 'single' ? 'flex' : 'none';
+    FOUR_CAMS.forEach(s => {
+      const box = document.getElementById('pbox-' + s);
+      box.classList.toggle('hidden', pbMode !== 'quad' && s !== pbFocusCam);
+    });
+    document.querySelectorAll('#pb-cam-tabs .cam-pill').forEach(b => b.classList.toggle('on', b.dataset.slot === pbFocusCam));
+  }
+
+  window.selectEvent = function(i) {
+    curEvIdx = i;
+    const ev = EVENTS[i];
+    renderEventList();
+    curSegIdx = typeof ev.trigger_segment_index === 'number' ? ev.trigger_segment_index : 0;
+    pbFocusCam = ev.trigger_camera_slot || 'front';
+    const seg = (ev.segments && ev.segments[curSegIdx]) ? ev.segments[curSegIdx] : { clips: ev.clips };
+    if (!seg.clips[pbFocusCam]) pbFocusCam = FOUR_CAMS.find(s => seg.clips[s]) || 'front';
+
+    document.getElementById('event-header').textContent = `${ev.city || ''} ${ev.street || ''} · ${ev.timestamp.replace('T', ' ')} · ${REASON_ZH[ev.reason] || ev.reason}`;
+    updatePbLayout();
+    renderSegmentsBar();
+    applyPbSources(Math.max(0, (ev.trigger_offset_sec || 0) - 5));
+  };
+
+  function renderSegmentsBar() {
+    const ev = EVENTS[curEvIdx];
+    const bar = document.getElementById('segments-bar');
+    if (!ev || !ev.segments || ev.segments.length <= 1) { bar.innerHTML = ''; return; }
+    bar.innerHTML = ev.segments.map((s, idx) =>
+      `<button class="seg-pill ${idx === curSegIdx ? 'active' : ''} ${s.is_trigger_segment ? 'trigger' : ''}" onclick="selectSegment(${idx})">${s.is_trigger_segment ? '★ ' : ''}${s.label}</button>`
+    ).join('');
+  }
+
+  window.selectSegment = function(idx) {
+    curSegIdx = idx;
+    const ev = EVENTS[curEvIdx];
+    renderSegmentsBar();
+    applyPbSources(ev && idx === ev.trigger_segment_index ? Math.max(0, (ev.trigger_offset_sec || 0) - 5) : 0);
+  };
+
+  function applyPbSources(seekSec) {
+    const ev = EVENTS[curEvIdx];
+    if (!ev) return;
+    const segs = (ev.segments && ev.segments.length) ? ev.segments : [{ clips: ev.clips }];
+    const seg = segs[curSegIdx] || segs[0];
+    const trig = ev.trigger_camera_slot || 'front';
+
+    FOUR_CAMS.forEach(s => {
+      const vid = document.getElementById('pvid-' + s);
+      const tag = document.getElementById('ptag-' + s);
+      const clip = seg.clips ? seg.clips[s] : null;
+      tag.innerHTML = `${CAM_LABELS[s]}${s === trig ? ' <span style="color:#fbbf24;">★触发</span>' : ''}`;
+      vid.dataset.clip = clip || '';
+      if (clip && (pbMode === 'quad' || s === pbFocusCam)) {
+        const src = `/api/v1/sentry/video?clip=${encodeURIComponent(clip)}`;
+        if (vid.getAttribute('data-src') !== src) {
+          vid.setAttribute('data-src', src);
+          vid.src = src;
+          vid.onloadedmetadata = () => {
+            vid.playbackRate = Number(PREFS.playbackRate || 1);
+            if (typeof seekSec === 'number' && seekSec > 0 && seekSec < (vid.duration || 60)) vid.currentTime = seekSec;
+            vid.play().catch(() => {});
+          };
+        } else {
+          vid.playbackRate = Number(PREFS.playbackRate || 1);
+          if (typeof seekSec === 'number') vid.currentTime = seekSec;
+          vid.play().catch(() => {});
+        }
+      } else {
+        vid.pause(); vid.removeAttribute('src'); vid.removeAttribute('data-src'); vid.load();
+      }
+    });
+  }
+
+  window.focusPbCam = function(s) {
+    const t = (activePbVideos()[0] && activePbVideos()[0].currentTime) || 0;
+    pbMode = 'single'; pbFocusCam = s; updatePbLayout(); applyPbSources(t);
+  };
+  window.togglePbCam = function(s) {
+    const t = (activePbVideos()[0] && activePbVideos()[0].currentTime) || 0;
+    if (pbMode === 'quad') { pbMode = 'single'; pbFocusCam = s; } else { pbMode = 'quad'; }
+    updatePbLayout(); applyPbSources(t);
+  };
+  window.togglePbViewMode = function() {
+    const t = (activePbVideos()[0] && activePbVideos()[0].currentTime) || 0;
+    pbMode = pbMode === 'quad' ? 'single' : 'quad'; updatePbLayout(); applyPbSources(t);
+  };
+  window.jumpToTriggerMoment = function() { const ev = EVENTS[curEvIdx]; if (ev) selectSegment(ev.trigger_segment_index || 0); };
+  window.togglePlayActive = function() {
+    const vids = activePbVideos(); if (!vids.length) return;
+    const p = vids[0].paused; vids.forEach(v => p ? v.play().catch(() => {}) : v.pause());
+  };
+  window.seekAll = function(d) { activePbVideos().forEach(v => { v.currentTime = Math.max(0, Math.min(v.duration || 60, (v.currentTime || 0) + d)); }); };
+  window.onScrub = function(val) { const t = parseFloat(val) || 0; activePbVideos().forEach(v => { v.currentTime = t; }); };
+
+  function fmtSec(s) {
+    const sec = Math.max(0, Math.floor(s || 0));
+    return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+  }
+  setInterval(() => {
+    if (curTab !== 'playback') return;
+    const v = activePbVideos()[0]; if (!v) return;
+    const dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 60;
+    const cur = v.currentTime || 0;
+    const bar = document.getElementById('scrub-bar');
+    bar.max = dur.toFixed(1); bar.value = cur.toFixed(1);
+    document.getElementById('time-label').textContent = `${fmtSec(cur)} / ${fmtSec(dur)}`;
+  }, 350);
+
+  // ==================== 3. SAVED CAPTURES ALBUM ====================
+  async function loadCapturesAlbum() {
+    const res = await apiFetch('/api/v1/sentry/captures');
+    if (res.status === 423) return bootAfterPrivacyCheck();
+    const el = document.getElementById('album-grid');
+    if (!res.ok) return;
+    const d = await res.json();
+    const items = d.captures || [];
+    if (!items.length) {
+      el.innerHTML = `<div class="evui-oem-card" style="grid-column:1/-1;color:var(--evui-muted);">暂无抓拍照片。在「实时画面」点击右上角“抓拍当前画面”即可保存高光截图（存储于车机独立空间，不写记录仪 U 盘）。</div>`;
+      return;
+    }
+    el.innerHTML = items.map(it => {
+      const dt = it.created_epoch_s ? new Date(it.created_epoch_s * 1000).toLocaleString('zh-CN') : '';
+      const url = `/api/v1/sentry/captures/file?name=${encodeURIComponent(it.file_name)}`;
+      return `
+        <div class="snap-card">
+          <a href="${url}" target="_blank"><img loading="lazy" src="${url}" alt="" /></a>
+          <div style="padding:10px 14px;display:flex;justify-content:space-between;align-items:center;">
+            <div>
+              <strong style="font-size:13.5px;">${CAM_LABELS[it.camera_slot] || it.camera_slot}</strong>
+              <div style="font-size:11.5px;color:var(--evui-muted);">${dt}</div>
+            </div>
+            <button class="evui-oem-btn evui-oem-btn-danger" style="min-height:30px;padding:0 10px;font-size:12px;" onclick="deleteCapture('${it.file_name}')">删除</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  window.deleteCapture = async function(name) {
+    await apiFetch('/api/v1/sentry/captures/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_name: name })
+    });
+    toast('已删除抓拍照片');
+    loadCapturesAlbum();
+  };
+
+  // ==================== 4. APP-INTERNAL PREFERENCES ====================
+  function syncPrefButtons() {
+    document.querySelectorAll('#pref-start button').forEach(b => b.classList.toggle('on', b.dataset.v === PREFS.startTab));
+    document.querySelectorAll('#pref-layout button').forEach(b => b.classList.toggle('on', b.dataset.v === String(PREFS.defaultGrid)));
+    document.querySelectorAll('#pref-saver button').forEach(b => b.classList.toggle('on', b.dataset.v === String(PREFS.remoteSaver)));
+    document.querySelectorAll('#pref-rate button').forEach(b => b.classList.toggle('on', b.dataset.v === String(PREFS.playbackRate)));
+  }
+  window.openPrefs = function() { syncPrefButtons(); document.getElementById('prefs-modal').classList.remove('hidden'); };
+  window.closePrefs = function() { document.getElementById('prefs-modal').classList.add('hidden'); };
+  window.setPref = function(k, v) {
+    PREFS[k] = v;
+    localStorage.setItem(PREF_KEY, JSON.stringify(PREFS));
+    syncPrefButtons();
+  };
+
+  initStaticGrids();
+  bootAfterPrivacyCheck();
+})();
+</script>
+</body>
+</html>

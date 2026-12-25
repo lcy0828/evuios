@@ -1,0 +1,18 @@
+[package]
+name = "evpkg-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "evpkg"
+path = "src/main.rs"
+
+[dependencies]
+evpkg-spec = { path = "../evpkg-spec" }
+evuios-scanner = { path = "../evuios-scanner" }
+flate2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true

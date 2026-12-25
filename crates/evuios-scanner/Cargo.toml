@@ -1,0 +1,13 @@
+[package]
+name = "evuios-scanner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+evpkg-spec = { path = "../evpkg-spec" }
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true

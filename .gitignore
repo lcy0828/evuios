@@ -1,0 +1,7 @@
+/target/
+/dist/
+*.key
+*.pem
+.DS_Store
+*.secret
+/scripts/local.env

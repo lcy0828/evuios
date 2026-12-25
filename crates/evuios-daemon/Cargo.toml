@@ -1,0 +1,29 @@
+[package]
+name = "evuios-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "evuios-daemon"
+path = "src/main.rs"
+
+[dependencies]
+bytes.workspace = true
+ed25519-dalek.workspace = true
+evpkg-spec = { path = "../evpkg-spec" }
+evuios-sandbox = { path = "../evuios-sandbox" }
+evuios-scanner = { path = "../evuios-scanner" }
+flate2.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+libc.workspace = true
+qrcodegen.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

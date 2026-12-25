@@ -1,0 +1,25 @@
+{
+  "schema": "evuios-evpkg/v1",
+  "app_id": "community.camp-comfort",
+  "name": "露营快捷面板",
+  "version": "1.2.0",
+  "author": "Open Community",
+  "summary": "驻车车窗通风留缝与充电口快捷开关",
+  "category": "lifestyle",
+  "kind": "web_app",
+  "driving_policy": "park_only_strict",
+  "capabilities": ["vehicle.telemetry_basic", "cap.body.windows_vent", "cap.body.trunks_chargeport"],
+  "entry_url": "local://index.html",
+  "description": "开源社区贡献的露营驻车小工具。在车辆挂入 P 驻车挡且车主授权后，提供一键四窗通风留缝与解锁充电口快捷按钮。",
+  "changelog": "• 优化操作状态提示与全局主题适配",
+  "size_display": "0.6 MB",
+  "rating_x10": 47,
+  "rating_count": 195,
+  "downloads": 8900,
+  "preview_slides": [
+    { "title": "露营一键车窗留缝", "caption": "驻车休息时保持车内空气微循环，受驻车安全联锁保护", "accent": "#0d9488", "badge": "露营助手" }
+  ],
+  "featured_reviews": [
+    { "author": "武汉车主 大山", "car_model": "Model Y", "stars": 5, "date": "2026-12-16", "comment": "周末郊外露营很实用，代码开源放心。" }
+  ]
+}

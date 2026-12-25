@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no" />
+<title>驻车影院</title>
+<link rel="stylesheet" href="/sdk/tesla-v12-oem.css" />
+<style>
+  body { margin:0; display:flex; flex-direction:column; height:100vh; overflow:hidden; }
+  .topbar {
+    height:54px; padding:0 22px; display:flex; align-items:center; justify-content:space-between;
+    background:var(--evui-surface); border-bottom:1px solid var(--evui-border); flex-shrink:0;
+  }
+  .main { flex:1; overflow-y:auto; padding:22px 26px 32px; display:flex; flex-direction:column; gap:18px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:14px; }
+  .tile {
+    background:var(--evui-card); border:1.5px solid var(--evui-border); border-radius:var(--evui-radius-card);
+    padding:20px; cursor:pointer; display:flex; flex-direction:column; gap:14px; transition:border-color 140ms ease, transform 90ms ease;
+  }
+  .tile:hover { border-color:var(--evui-primary); }
+  .tile:active { transform:scale(0.98); }
+  .icon-dot { width:44px; height:44px; border-radius:12px; display:flex; align-items:center; justify-content:center; color:#fff; font-weight:800; font-size:18px; }
+  .url-bar { display:flex; gap:10px; }
+  .url-bar input {
+    flex:1; height:42px; border-radius:var(--evui-radius-btn); border:1px solid var(--evui-border);
+    background:var(--evui-surface); color:var(--evui-text); padding:0 14px; font-size:14px; outline:none;
+  }
+  #inline-player-wrap { display:none; background:#000; border-radius:var(--evui-radius-card); overflow:hidden; border:1px solid var(--evui-border); }
+  #inline-player-wrap video { width:100%; max-height:54vh; display:block; }
+  .modal-mask { position:fixed; inset:0; background:rgba(0,0,0,0.68); display:none; align-items:center; justify-content:center; z-index:50; padding:20px; }
+  .seg { display:inline-flex; background:var(--evui-surface); border:1px solid var(--evui-border); border-radius:var(--evui-radius-btn); padding:3px; gap:3px; }
+  .seg button { height:32px; padding:0 12px; border-radius:calc(var(--evui-radius-btn) - 3px); border:0; background:transparent; color:var(--evui-muted); font-size:13px; font-weight:600; cursor:pointer; }
+  .seg button.on { background:var(--evui-primary); color:#fff; }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <strong style="font-size:17px;">驻车影院</strong>
+      <span style="padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--evui-card);border:1px solid var(--evui-border);color:var(--evui-success);">驻车全屏观影</span>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button class="evui-oem-btn" style="min-height:34px;padding:0 13px;font-size:13px;" onclick="document.getElementById('pref-mask').style.display='flex'">观影偏好</button>
+      <a href="/" class="evui-oem-btn" style="min-height:34px;padding:0 13px;font-size:13px;text-decoration:none;">应用商店</a>
+    </div>
+  </header>
+
+  <div id="pref-mask" class="modal-mask">
+    <div class="evui-oem-card" style="width:100%;max-width:420px;display:flex;flex-direction:column;gap:14px;">
+      <strong style="font-size:18px;">驻车影院 · 观影偏好</strong>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:14px;">首选高亮平台</span>
+        <select id="pf-site" style="height:36px;padding:0 10px;border-radius:8px;background:var(--evui-surface);color:var(--evui-text);border:1px solid var(--evui-border);" onchange="savePref()">
+          <option value="bilibili">哔哩哔哩</option>
+          <option value="douyin">抖音</option>
+          <option value="iqiyi">爱奇艺</option>
+          <option value="tencent">腾讯视频</option>
+          <option value="youtube">YouTube</option>
+        </select>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:14px;">启动方式</span>
+        <div class="seg" id="pf-win">
+          <button data-v="kiosk" class="on" onclick="setWinMode('kiosk')">无边框沉浸全屏</button>
+          <button data-v="tab" onclick="setWinMode('tab')">标准窗口</button>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;">
+        <button class="evui-oem-btn evui-oem-btn-primary" onclick="document.getElementById('pref-mask').style.display='none'">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="main">
+    <div class="grid" id="platforms"></div>
+
+    <div class="evui-oem-card">
+      <div style="font-weight:700;font-size:15px;margin-bottom:10px;">自定义直链播放与流媒体网页</div>
+      <div class="url-bar">
+        <input id="direct-url" type="url" placeholder="输入 MP4 视频直链或流媒体地址 (https://...)" />
+        <button class="evui-oem-btn evui-oem-btn-primary" onclick="openCustom()">立即播放</button>
+      </div>
+    </div>
+
+    <div id="inline-player-wrap">
+      <video id="inline-video" controls playsinline></video>
+    </div>
+  </main>
+
+<script>window.__EVUIOS_APP_ID__ = "evui.theater";</script>
+<script src="/sdk/evuios-bridge.js"></script>
+<script>
+  const SITES = [
+    { key:'bilibili', name:'哔哩哔哩', sub:'高清弹幕番剧与长视频', color:'#fb7299', mark:'B', url:'https://www.bilibili.com/' },
+    { key:'douyin',   name:'抖音网页版', sub:'横屏精选短视频',     color:'#1f2937', mark:'抖', url:'https://www.douyin.com/' },
+    { key:'iqiyi',    name:'爱奇艺',   sub:'热门院线电影与剧集',   color:'#00be06', mark:'奇', url:'https://www.iqiyi.com/' },
+    { key:'tencent',  name:'腾讯视频', sub:'独播综艺与体育赛事',   color:'#ff7f00', mark:'腾', url:'https://v.qq.com/' },
+    { key:'youtube',  name:'YouTube',  sub:'4K 全球频道与音乐现场', color:'#ef4444', mark:'▶', url:'https://www.youtube.com/' }
+  ];
+  let PREF = Object.assign({ site: 'bilibili', win: 'kiosk' }, JSON.parse(localStorage.getItem('evui.theater.pref') || '{}'));
+
+  function render() {
+    document.getElementById('pf-site').value = PREF.site;
+    document.querySelectorAll('#pf-win button').forEach(b => b.classList.toggle('on', b.dataset.v === PREF.win));
+    document.getElementById('platforms').innerHTML = SITES.map(s => `
+      <div class="tile" style="border-color:${s.key === PREF.site ? 'var(--evui-primary)' : 'var(--evui-border)'}" onclick="openSite('${s.url}')">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="icon-dot" style="background:${s.color};">${s.mark}</div>
+          ${s.key === PREF.site ? '<span style="font-size:11px;font-weight:700;color:var(--evui-primary);">常用首选</span>' : ''}
+        </div>
+        <div>
+          <div style="font-size:17px;font-weight:700;">${s.name}</div>
+          <div style="font-size:13px;color:var(--evui-muted);margin-top:4px;">${s.sub}</div>
+        </div>
+      </div>
+    `).join('');
+  }
+  function savePref() {
+    PREF.site = document.getElementById('pf-site').value;
+    localStorage.setItem('evui.theater.pref', JSON.stringify(PREF));
+    render();
+  }
+  function setWinMode(m) {
+    PREF.win = m;
+    localStorage.setItem('evui.theater.pref', JSON.stringify(PREF));
+    render();
+  }
+  async function openSite(url) {
+    if (/\.(mp4|webm|ogg)(\?|$)/i.test(url)) {
+      const wrap = document.getElementById('inline-player-wrap');
+      const v = document.getElementById('inline-video');
+      wrap.style.display = 'block'; v.src = url; v.play().catch(() => {});
+      return;
+    }
+    if (PREF.win === 'kiosk' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+      const r = await EvuiOS.launchExternalFullscreen(url).catch(() => null);
+      if (r && r.ok && r.data && r.data.window && r.data.window.mode === 'native_kiosk') return;
+    }
+    window.open(url, '_blank', 'noopener');
+  }
+  function openCustom() {
+    let u = document.getElementById('direct-url').value.trim();
+    if (!u) return;
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+    openSite(u);
+  }
+  render();
+</script>
+</body>
+</html>

@@ -1,0 +1,89 @@
+/* EvuiOS Tesla V12 Minimalist Design System (MIT License)
+ * Pure flat surfaces, zero blur() overhead, refined 40px controls, crisp day/night contrast.
+ */
+:root {
+  --evui-bg: #111215;
+  --evui-surface: #17191e;
+  --evui-card: #1e2128;
+  --evui-card-active: #282c35;
+  --evui-border: rgba(255, 255, 255, 0.08);
+  --evui-text: #f3f4f6;
+  --evui-muted: #8e95a2;
+  --evui-primary: #3e6ae1;
+  --evui-success: #22c55e;
+  --evui-warning: #f59e0b;
+  --evui-danger: #ef4444;
+  --evui-radius-card: 14px;
+  --evui-radius-btn: 10px;
+}
+
+body.evui-day {
+  --evui-bg: #f3f4f6;
+  --evui-surface: #ffffff;
+  --evui-card: #ffffff;
+  --evui-card-active: #ebedf2;
+  --evui-border: rgba(17, 24, 39, 0.08);
+  --evui-text: #111827;
+  --evui-muted: #6b7280;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--evui-bg);
+  color: var(--evui-text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Helvetica Neue", sans-serif;
+  font-size: 15px;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 160ms ease, color 160ms ease;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.evui-oem-card {
+  background: var(--evui-card);
+  border: 1px solid var(--evui-border);
+  border-radius: var(--evui-radius-card);
+  padding: 18px 20px;
+}
+
+.evui-oem-btn {
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: var(--evui-radius-btn);
+  font-size: 14px;
+  font-weight: 600;
+  border: 1px solid var(--evui-border);
+  background: var(--evui-card-active);
+  color: var(--evui-text);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: opacity 120ms ease, transform 80ms ease, background-color 120ms ease;
+}
+
+.evui-oem-btn:hover {
+  opacity: 0.92;
+}
+
+.evui-oem-btn:active {
+  transform: scale(0.97);
+}
+
+.evui-oem-btn-primary {
+  background: var(--evui-primary);
+  border-color: var(--evui-primary);
+  color: #ffffff;
+}
+
+.evui-oem-btn-danger {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #f87171;
+}

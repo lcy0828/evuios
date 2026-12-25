@@ -1,0 +1,14 @@
+{
+  "schema": "evuios-evpkg/v1",
+  "app_id": "evui.ota-guard",
+  "name": "OTA 升级保护",
+  "version": "1.2.0",
+  "author": "EVUI",
+  "summary": "暂停后台静默下载，关闭后恢复原厂",
+  "category": "system",
+  "kind": "system_switch",
+  "driving_policy": "allow_in_drive",
+  "provides_slot": "slot.ota_guard",
+  "capabilities": ["vehicle.dv_ledger_override"],
+  "declarative_ui": []
+}

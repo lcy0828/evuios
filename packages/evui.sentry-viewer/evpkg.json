@@ -1,0 +1,59 @@
+{
+  "schema": "evuios-evpkg/v1",
+  "app_id": "evui.sentry-viewer",
+  "name": "哨兵记录仪",
+  "version": "2.0.0",
+  "author": "EVUI Official",
+  "summary": "6 路含左右 B 柱零延迟实时监控、抓拍留档与事件触发点回放",
+  "category": "tools",
+  "kind": "web_app",
+  "driving_policy": "park_only_video",
+  "capabilities": [
+    "vehicle.telemetry_basic",
+    "cap.privacy.usb_readonly"
+  ],
+  "egress_domains": [],
+  "entry_url": "local://index.html",
+  "description": "集 6 路全视角实时监控与哨兵历史事件高光回放于一体的安全影像中心。支持直接订阅车机前视、后视、左右翼子板及平时回放看不到的左右 B 柱侧前盲区共 6 路原生 H.264 实时流（零转码低延迟、支持一键实时抓拍留档且不写记录仪 U 盘）；远程连接时自动启用 4G 省流单流聚焦，并接入车主隐私密码锁双重保护。",
+  "changelog": "• 重磅新增 6 路原生 H.264 实时画面监控（含前/后/左右翼子板及左右 B 柱侧前盲区）\n• 新增实时画面一键抓拍留档相册（独立存储在车机分区，零写入记录仪 U 盘）\n• 接入车主隐私密码锁验证，并内置远程 4G 自动省流与应用内播放偏好设置",
+  "size_display": "2.9 MB",
+  "rating_x10": 50,
+  "rating_count": 3120,
+  "downloads": 89600,
+  "preview_slides": [
+    {
+      "title": "全车 6 路零延迟实时监控（含左右 B 柱）",
+      "caption": "前视、后视、左右翼子板加左右 B 柱车门盲区实时同屏或放大监看",
+      "accent": "#d97706",
+      "badge": "实时监控"
+    },
+    {
+      "title": "车主隐私密码锁与远程 4G 省流聚焦",
+      "caption": "远程查看强制密码校验，手机远程自动启用单路高清秒切不卡顿",
+      "accent": "#3e6ae1",
+      "badge": "隐私与省流"
+    },
+    {
+      "title": "一键实时抓拍与事件触发点精准回放",
+      "caption": "实时画面随时抓拍留档，历史警报自动定位至触发前 5 秒关键瞬间",
+      "accent": "#059669",
+      "badge": "抓拍与回放"
+    }
+  ],
+  "featured_reviews": [
+    {
+      "author": "上海车主 陈先生",
+      "car_model": "Model Y 2025",
+      "stars": 5,
+      "date": "2026-12-25",
+      "comment": "连左右 B 柱盲区都能实时看到了！加上隐私密码锁，洗车或者手机远程看都特别放心。"
+    },
+    {
+      "author": "广州车主 阿杰",
+      "car_model": "Model 3",
+      "stars": 5,
+      "date": "2026-12-22",
+      "comment": "实时画面切换很快，历史哨兵回放直接跳到触发前 5 秒也很省时间。"
+    }
+  ]
+}

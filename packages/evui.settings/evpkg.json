@@ -1,0 +1,58 @@
+{
+  "schema": "evuios-evpkg/v1",
+  "app_id": "evui.settings",
+  "name": "EvuiOS 设置",
+  "version": "1.0.0",
+  "author": "EVUI Official",
+  "summary": "隐私密码锁、网络热点、锁车防休眠、全局外观与应用权限总控台",
+  "category": "tools",
+  "kind": "web_app",
+  "driving_policy": "allow_in_drive",
+  "capabilities": [
+    "vehicle.telemetry_basic"
+  ],
+  "egress_domains": [],
+  "entry_url": "local://index.html",
+  "description": "统一收口所有跨全局的车机系统设置项：支持设置车主隐私密码锁与公网防暴露安全策略（保护哨兵实时监控与录像隐私）、管理车载热点与 Tailscale 远程组网、设置 30 分钟至 4 小时锁车防休眠、切换全局车机主题、集中管控各应用敏感权限，并提供支持一键恢复原厂默认值的原车增强开关。",
+  "changelog": "• 统一整合原车机工具箱与全部底层安全权限开关\n• 新增车主隐私密码锁（支持远程强制验证与洗车代客全车锁模式）与公网反代自动熔断\n• 集成网络热点、锁车防休眠、全局主题、应用权限中心与原车增强事务回滚",
+  "size_display": "1.6 MB",
+  "rating_x10": 50,
+  "rating_count": 2180,
+  "downloads": 58400,
+  "preview_slides": [
+    {
+      "title": "车主隐私密码锁与公网防暴露",
+      "caption": "远程访问强制口令校验、洗车代客全屏隐私锁与反代穿透自动熔断",
+      "accent": "#3e6ae1",
+      "badge": "隐私安全"
+    },
+    {
+      "title": "网络热点与锁车限时防休眠",
+      "caption": "集中管理车载 Wi-Fi 热点、Tailscale 尾网状态与限时防休眠保护",
+      "accent": "#0ea5e9",
+      "badge": "电源与连接"
+    },
+    {
+      "title": "应用权限中心与原车无痕增强",
+      "caption": "按应用独立管控 U 盘、定位、车架号授权，支持一键恢复原厂默认",
+      "accent": "#10b981",
+      "badge": "统一收口"
+    }
+  ],
+  "featured_reviews": [
+    {
+      "author": "上海车主 陆先生",
+      "car_model": "Model Y 2025",
+      "stars": 5,
+      "date": "2026-12-25",
+      "comment": "所有系统开关终于收口到一个和原厂设置很像的独立图标里了，洗车时打开全车隐私锁特别安心。"
+    },
+    {
+      "author": "深圳车主 Kevin",
+      "car_model": "Model 3 焕新版",
+      "stars": 5,
+      "date": "2026-12-24",
+      "comment": "防休眠、热点、主题和权限全在一个地方管，商店也变得特别纯粹干净。"
+    }
+  ]
+}
