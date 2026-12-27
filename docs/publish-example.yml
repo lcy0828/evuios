@@ -1,0 +1,35 @@
+# 复制到自己仓库的 .github/workflows/publish.yml。推送标签后，自动打包并发布到 GitHub Pages。
+# 准备：1）把 publisher.secret 的内容存为 Actions 密钥 EVPKG_SECRET
+#       2）在 Settings → Pages 里把 Source 设为 GitHub Actions
+name: 发布应用
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - run: cargo install --locked --git https://github.com/lcy0828/evuios evpkg-cli
+      - name: 打包并生成软件源
+        env:
+          EVPKG_SECRET: ${{ secrets.EVPKG_SECRET }}
+        run: |
+          umask 077
+          printf %s "$EVPKG_SECRET" > "$RUNNER_TEMP/key"
+          evpkg pack . --out dist --key "$RUNNER_TEMP/key"
+          evpkg repo dist --key "$RUNNER_TEMP/key" --name "${{ github.repository }}"
+          rm "$RUNNER_TEMP/key"
+          chmod -R a+rX dist
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: dist }
+      - uses: actions/deploy-pages@v4

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>商店</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  .evui-page { display: grid; align-content: start; gap: 22px; max-width: 1500px; margin: 0 auto; }
+  #query { flex: 1 1 200px; max-width: 340px; }
+  .offers { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr)); gap: 16px; }
+  .offer { display: flex; align-items: center; gap: 14px; padding: 14px 18px; }
+  .about { display: flex; align-items: center; gap: 16px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
+  .about > span { min-width: 0; }
+  .about strong, .about small { display: block; }
+  .short { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .icon { flex: none; width: 60px; height: 60px; border-radius: 15px; background: var(--evui-card-active); object-fit: cover; }
+  .icon.big { width: 108px; height: 108px; border-radius: 26px; }
+  .do { display: flex; align-items: center; gap: 12px; }
+  .going { width: 170px; }
+  .offer .going { width: 120px; }
+  .offer:has(.going) .about small { display: none; }
+  .meter { height: 6px; margin-bottom: 6px; border-radius: 3px; background: var(--evui-card-active); overflow: hidden; }
+  .meter i { display: block; height: 100%; background: var(--evui-primary); }
+  .long { white-space: pre-wrap; }
+  .warn { padding: 14px 16px; border-left: 4px solid var(--evui-warning); border-radius: 8px; background: var(--evui-card); font-weight: 600; }
+  #said { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 14px 22px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card); background: var(--evui-bg); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); }
+  @media (max-width: 640px) { #query { max-width: none; } .offer { flex-wrap: wrap; } .offer .do { width: 100%; } .offer .do > * { flex: 1; } }
+</style>
+</head>
+<body>
+<main class="evui-page">
+  <header class="evui-row evui-wrap">
+    <h1 class="evui-title">商店</h1>
+    <nav class="evui-tabs evui-grow" id="tabs"></nav>
+    <input class="evui-input" id="query" type="search" placeholder="搜索应用" aria-label="搜索应用" autocomplete="off">
+  </header>
+  <section class="evui-stack" id="main" style="gap:20px"></section>
+</main>
+<p id="said" role="status" hidden></p>
+<script type="module" src="main.js"></script>
+</body>
+</html>

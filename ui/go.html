@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/icon/evuios">
+<title>打开网页</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<link rel="stylesheet" href="/system.css">
+</head>
+<body>
+<main class="message">
+  <h1 id="title">正在打开…</h1>
+  <p class="evui-muted" id="text"></p>
+  <div class="evui-row">
+    <a class="evui-btn" href="/">返回 EvuiOS</a>
+    <button class="evui-btn evui-btn-primary" id="again" hidden>再次打开</button>
+  </div>
+</main>
+<script src="/system.js"></script>
+<script>
+async function go() {
+  $('#again').hidden = true;
+  try {
+    if (await openShortcut(SYS.shortcut)) [$('#title').textContent, $('#text').textContent] = ['已在独立窗口打开', '关闭窗口后会回到这里。'];
+    else return;
+  } catch (e) {
+    [$('#title').textContent, $('#text').textContent] = ['没有打开', e.message];
+  }
+  $('#again').hidden = false;
+}
+$('#again').onclick = go;
+Sys.connect();
+go();
+</script>
+</body>
+</html>

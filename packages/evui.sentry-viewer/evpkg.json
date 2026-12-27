@@ -1,59 +1,31 @@
 {
-  "schema": "evuios-evpkg/v1",
+  "schema": "evuios-evpkg/v2",
   "app_id": "evui.sentry-viewer",
   "name": "哨兵记录仪",
-  "version": "2.0.0",
-  "author": "EVUI Official",
-  "summary": "6 路含左右 B 柱零延迟实时监控、抓拍留档与事件触发点回放",
-  "category": "tools",
-  "kind": "web_app",
-  "driving_policy": "park_only_video",
-  "capabilities": [
-    "vehicle.telemetry_basic",
-    "cap.privacy.usb_readonly"
-  ],
-  "egress_domains": [],
-  "entry_url": "local://index.html",
-  "description": "集 6 路全视角实时监控与哨兵历史事件高光回放于一体的安全影像中心。支持直接订阅车机前视、后视、左右翼子板及平时回放看不到的左右 B 柱侧前盲区共 6 路原生 H.264 实时流（零转码低延迟、支持一键实时抓拍留档且不写记录仪 U 盘）；远程连接时自动启用 4G 省流单流聚焦，并接入车主隐私密码锁双重保护。",
-  "changelog": "• 重磅新增 6 路原生 H.264 实时画面监控（含前/后/左右翼子板及左右 B 柱侧前盲区）\n• 新增实时画面一键抓拍留档相册（独立存储在车机分区，零写入记录仪 U 盘）\n• 接入车主隐私密码锁验证，并内置远程 4G 自动省流与应用内播放偏好设置",
-  "size_display": "2.9 MB",
-  "rating_x10": 50,
-  "rating_count": 3120,
-  "downloads": 89600,
-  "preview_slides": [
-    {
-      "title": "全车 6 路零延迟实时监控（含左右 B 柱）",
-      "caption": "前视、后视、左右翼子板加左右 B 柱车门盲区实时同屏或放大监看",
-      "accent": "#d97706",
-      "badge": "实时监控"
-    },
-    {
-      "title": "车主隐私密码锁与远程 4G 省流聚焦",
-      "caption": "远程查看强制密码校验，手机远程自动启用单路高清秒切不卡顿",
-      "accent": "#3e6ae1",
-      "badge": "隐私与省流"
-    },
-    {
-      "title": "一键实时抓拍与事件触发点精准回放",
-      "caption": "实时画面随时抓拍留档，历史警报自动定位至触发前 5 秒关键瞬间",
-      "accent": "#059669",
-      "badge": "抓拍与回放"
-    }
-  ],
-  "featured_reviews": [
-    {
-      "author": "上海车主 陈先生",
-      "car_model": "Model Y 2025",
-      "stars": 5,
-      "date": "2026-12-25",
-      "comment": "连左右 B 柱盲区都能实时看到了！加上隐私密码锁，洗车或者手机远程看都特别放心。"
-    },
-    {
-      "author": "广州车主 阿杰",
-      "car_model": "Model 3",
-      "stars": 5,
-      "date": "2026-12-22",
-      "comment": "实时画面切换很快，历史哨兵回放直接跳到触发前 5 秒也很省时间。"
-    }
-  ]
+  "version": "4.2.0",
+  "author": "EvuiOS",
+  "summary": "实时画面、哨兵回放、事故片段导出与手机推送",
+  "icon": "icon.svg",
+  "category": "工具",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "plugin": { "module": "plugin.wasm", "events": ["dashcam.changed", "permission.changed", "timer"], "while_off": true },
+  "permissions": {
+    "required": [
+      { "cap": "dashcam", "reason": "播放、导出哨兵和行车录像，检查 U 盘是否正常。推送要在关掉页面后也能看到新的警报，所以要“始终允许”" }
+    ],
+    "optional": [
+      { "cap": "camera.live", "reason": "显示车外 6 路摄像头的实时画面" },
+      { "cap": "location", "reason": "显示录像是在哪里拍的，并写进导出的视频和推送" },
+      { "cap": "network", "reason": "把哨兵警报发到你填写的地址。没有开启推送时不联网" },
+      { "cap": "network.local", "reason": "推送地址是家里的设备时才用到" },
+      { "cap": "vehicle.state", "reason": "显示哨兵是否开启，车在行驶却没有新的录像时提醒你" },
+      { "cap": "body.sentry", "reason": "你点“打开哨兵”并确认后，通知原车开启哨兵模式。开启后会持续耗电" }
+    ]
+  },
+  "network": { "domains": ["*"] },
+  "store": {
+    "description": "查看前、后、左右翼子板和左右 B 柱共 6 路摄像头的实时画面。历史哨兵事件会自动定位到触发前 5 秒，并显示录像里自带的车速和挡位。可以把多个镜头合成一段视频，连同未修改的原始录像一起扫码下载到手机。可以把哨兵警报和截图推送到企业微信、ntfy 或自定义地址，默认关闭，开启前会单独确认。会检查记录仪 U 盘的空间和录像状态，只读取，不修改或删除。远程访问需要隐私密码。",
+    "changelog": "• 手机和车机可切换单画面、双 B 柱、四宫格和全车六路\n• 支持的车型同时预览左右 B 柱，点放大查看单侧原画\n• 警报可以附上实时画面链接\n• 车辆停稳且原车支持时，可以在实时画面页打开哨兵\n• 最近行车的录像也能回放和导出\n• 有新的警报、换了 U 盘时自动更新，不用重新打开\n• 抓拍可以发到手机\n• 推送由应用自己完成，也能发给家里的设备。推送地址需要重新填写一次"
+  }
 }

@@ -1,4 +1,4 @@
-// MIT License - EvuiOS Native QtCar Dock Host & Bidirectional Vehicle Signal Bridge (`libEvuiOsHubView.so`)
+// EvuiOS Native QtCar Dock Host & Bidirectional Vehicle Signal Bridge (`libEvuiOsHubView.so`)
 //
 // Responsibilities:
 // 1. Registers fixed native Tesla Dock app `EvuiOS` (`apps/EvuiOSHub/app.conf` -> `LoadPlugin`), eliminating
@@ -8,12 +8,15 @@
 // 3. Streams live vehicle telemetry (`gear`, `speed_kph`, `battery_soc_percent`, `day_mode`, `display_on`,
 //    `display_off_seconds`, `vin`, `lat_e6`, `lon_e6`) and physical steering-wheel media keys over
 //    `/run/evuios/vehicle.sock` to `evuios-daemon`.
-// 4. Executes transactional `DataValue` ledger writes/rollbacks and Tier-1 parked body comfort actions
-//    ONLY after enforcing Tier-0 chassis blacklist + `Park && speed_kph == 0` physical interlock inside C++.
+// 4. Knows the car's software only through the car table (`car_table.hpp`), which can be updated without a new plugin.
+// 5. Executes transactional `DataValue` ledger writes/rollbacks and body comfort actions, behind a chassis
+//    blacklist. What opens (trunks, charge port, locks) moves only at `Park && speed_kph == 0`, checked here in C++.
 
 #if defined(__linux__)
 
 #include "build_id_guard.hpp"
+#include "car_table.gen.hpp"
+#include "load_guard.hpp"
 #include "qt4_abi.hpp"
 
 #include <cerrno>
@@ -26,21 +29,17 @@
 #include <fcntl.h>
 #include <new>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 namespace {
 
-constexpr const char* kExpectedGuiBuildId = "0147f4ffc29fd026a514be5731fd1538eccc12e4";
-constexpr const char* kExpectedFwBuildId  = "59308955e11b64e2b641d7768ef6b83e52dbbd03";
-constexpr const char* kExpectedQtBuildId  = "1891d29cc9aa122792d193171e69eab2ee0be90b";
-constexpr size_t kExternalInteractiveViewSize = 0x968;
-
-constexpr size_t kStwLeftTopOffset    = 0x98;
-constexpr size_t kStwLeftBottomOffset = 0x100;
-constexpr size_t kStwLeftMiddleOffset = 0x168;
+using namespace evuios::qtcar;
 
 constexpr const char* kVehicleBridgeSock = "/run/evuios/vehicle.sock";
+// Written by the daemon after it has checked the official signature.
+constexpr const char* kCarTableFile = "/opt/games/usr/evuios/car-table";
 
 #define QT4_SIGNAL(sig) "2" #sig
 #define QT4_SLOT(slt)   "1" #slt
@@ -52,7 +51,67 @@ int64_t monotonic_sec() noexcept {
 }
 
 DataValue* lookup_dv(const char* sym) noexcept {
-    return reinterpret_cast<DataValue*>(::dlsym(RTLD_DEFAULT, sym));
+    if (!is_signal(sym)) return nullptr;
+    void* at = ::dlsym(RTLD_DEFAULT, sym);
+    if (!at) return nullptr;
+    Dl_info info{};
+    const ElfW(Sym)* found = nullptr;
+    // Whatever a table says, a function is not a signal.
+    if (::dladdr1(at, &info, reinterpret_cast<void**>(const_cast<ElfW(Sym)**>(&found)), RTLD_DL_SYMENT) != 0 && found) {
+        const int type = ELF64_ST_TYPE(found->st_info);
+        if (type != STT_OBJECT && type != STT_NOTYPE) return nullptr;
+    }
+    return static_cast<DataValue*>(at);
+}
+
+// Only root can have written it: the vehicle side must not follow anyone else's idea of the car.
+char* read_car_table_file() noexcept {
+    const int fd = ::open(kCarTableFile, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return nullptr;
+    struct stat st{};
+    char* text = nullptr;
+    if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 && (st.st_mode & 022) == 0 && st.st_size > 0 &&
+        size_t(st.st_size) <= kCarTableMax) {
+        text = static_cast<char*>(std::calloc(size_t(st.st_size) + 1, 1));
+        if (text && ::read(fd, text, size_t(st.st_size)) != st.st_size) {
+            std::free(text);
+            text = nullptr;
+        }
+    }
+    ::close(fd);
+    return text;
+}
+
+struct Chosen {
+    CarProfile car;
+    const char* source = "builtin";
+};
+
+// The newer of both tables that knows this car. `update`: whether the daemon's may be used at all.
+bool choose_car(bool update, Chosen& out) noexcept {
+    HostBuildIds ids;
+    if (!read_host_build_ids(ids)) return false;
+    const bool own = find_car(kBuiltinCarTable, ids, out.car);
+    out.source = "builtin";
+    char* text = read_car_table_file();
+    if (!text) return own;
+    CarProfile newer;
+    const bool better = car_table_version(text) > car_table_version(kBuiltinCarTable) && find_car(text, ids, newer);
+    std::free(text);
+    if (better && update) {
+        out.car = newer;
+        out.source = "update";
+        return true;
+    }
+    if (better) out.source = "fallback";
+    return own;
+}
+
+unsigned waiting_table_version() noexcept {
+    char* text = read_car_table_file();
+    const unsigned v = text ? car_table_version(text) : 0;
+    std::free(text);
+    return v;
 }
 
 bool read_dv_cstr(const DataValue* dv, char* out, size_t cap) noexcept {
@@ -66,18 +125,10 @@ bool read_dv_cstr(const DataValue* dv, char* out, size_t cap) noexcept {
     return true;
 }
 
-bool parse_dv_bool(const DataValue* dv, bool fallback) noexcept {
+// 1: yes, 0: no, -1: not known.
+int read_dv_truth(const DataValue* dv) noexcept {
     char buf[32]{};
-    if (!read_dv_cstr(dv, buf, sizeof(buf))) return fallback;
-    if (std::strcmp(buf, "true") == 0 || std::strcmp(buf, "True") == 0 ||
-        std::strcmp(buf, "1") == 0 || std::strcmp(buf, "On") == 0 || std::strcmp(buf, "Active") == 0) {
-        return true;
-    }
-    if (std::strcmp(buf, "false") == 0 || std::strcmp(buf, "False") == 0 ||
-        std::strcmp(buf, "0") == 0 || std::strcmp(buf, "Off") == 0 || std::strcmp(buf, "Inactive") == 0) {
-        return false;
-    }
-    return fallback;
+    return read_dv_cstr(dv, buf, sizeof(buf)) ? detail::truth(buf) : -1;
 }
 
 double parse_dv_double(const DataValue* dv, double fallback) noexcept {
@@ -86,6 +137,16 @@ double parse_dv_double(const DataValue* dv, double fallback) noexcept {
     char* end = nullptr;
     double v = std::strtod(buf, &end);
     return (end != buf) ? v : fallback;
+}
+
+// The same for a display, which has a number: only 0 is off.
+int read_display(const DataValue* dv) noexcept {
+    const double state = parse_dv_double(dv, -1.0);
+    return state >= 0.0 ? state != 0.0 : read_dv_truth(dv);
+}
+
+const char* json_truth(int t) noexcept {
+    return t < 0 ? "null" : t ? "true" : "false";
 }
 
 const char* read_gear_str(const DataValue* shift_dv) noexcept {
@@ -98,22 +159,46 @@ const char* read_gear_str(const DataValue* shift_dv) noexcept {
         if (std::strcmp(buf, "D") == 0 || std::strstr(buf, "Drive") != nullptr) return "drive";
     }
     if (VehicleUtils::inDrivingGear(false)) return "drive";
-    return "park";
+    // Fail closed: an unreadable gear signal must never be reported as "park".
+    return "unknown";
 }
 
-// Hard Tier-0 blacklist enforced directly inside QtCar C++ process as second line of physical defense.
-bool is_tier0_forbidden_dv(const char* key) noexcept {
-    if (!key || !key[0]) return true;
-    static const char* const kPrefixes[] = {
-        "DAS_steering", "DAS_autopilotControl", "ESP_brake",
-        "DI_torque", "DI_accelPedal", "SCCM_steering", "VCFRONT_vehicleLockBypass"
-    };
-    for (const char* p : kPrefixes) {
-        if (std::strncmp(key, p, std::strlen(p)) == 0) return true;
+// Only these DataValues may be overridden by apps. Mirrors WRITABLE_SIGNALS in crates/evuios-vehicle.
+struct WritableSignal {
+    const char* key;
+    bool requires_park;
+};
+constexpr WritableSignal kWritableSignals[] = {
+    {"GUI_otaBlocked", false},
+};
+
+const WritableSignal* find_writable_signal(const char* key) noexcept {
+    for (const auto& sig : kWritableSignals) {
+        if (std::strcmp(sig.key, key) == 0) return &sig;
     }
-    return std::strcmp(key, "VAPI_shiftState") == 0 ||
-           std::strcmp(key, "VAPI_authToken") == 0 ||
-           std::strcmp(key, "saccess") == 0;
+    return nullptr;
+}
+
+// Windows may move at any time, everything else opens something. Mirrors `Cap::requires_park` in crates/evpkg-spec.
+bool action_requires_park(const char* action) noexcept {
+    return std::strcmp(action, "vent_windows") != 0 && std::strcmp(action, "close_windows") != 0;
+}
+
+// Copies `src` keeping only characters that need no JSON escaping.
+// Returns false when anything had to be dropped, i.e. the copy is not a faithful value.
+bool copy_json_safe(const char* src, char* out, size_t cap) noexcept {
+    size_t j = 0;
+    bool faithful = true;
+    for (size_t i = 0; src[i]; ++i) {
+        const auto c = static_cast<unsigned char>(src[i]);
+        if (c < 0x20 || c == '"' || c == '\\' || j + 1 >= cap) {
+            faithful = false;
+            continue;
+        }
+        out[j++] = src[i];
+    }
+    out[j] = '\0';
+    return faithful;
 }
 
 bool extract_json_str(const char* json, const char* field, char* out, size_t cap) noexcept {
@@ -129,6 +214,10 @@ bool extract_json_str(const char* json, const char* field, char* out, size_t cap
     }
     out[i] = '\0';
     return true;
+}
+
+QRect frame_of(const CarProfile& car) noexcept {
+    return QRect(car.frame[0], car.frame[1], car.frame[2], car.frame[3]);
 }
 
 DisplayView* find_subview(DisplayView* root, const char* name) noexcept {
@@ -157,8 +246,8 @@ static const char kHubMetaStrings[] =
 
 class EvuiOsBridgeAgent final : public QObject {
 public:
-    explicit EvuiOsBridgeAgent(ExternalInteractiveView* host_view)
-        : QObject(host_view), view_(host_view) {
+    EvuiOsBridgeAgent(ExternalInteractiveView* host_view, const Chosen& chosen, unsigned waiting)
+        : QObject(host_view), view_(host_view), now_(chosen), waiting_(waiting), started_s_(monotonic_sec()) {
         load_cached_vin();
         bind_vehicle_signals();
         bind_steering_buttons();
@@ -168,6 +257,7 @@ public:
 
     ~EvuiOsBridgeAgent() override {
         if (timer_id_ != 0) killTimer(timer_id_);
+        LoadGuard{}.note(0, waiting_);
         close_sock();
     }
 
@@ -199,13 +289,16 @@ public:
 
 protected:
     void timerEvent(QTimerEvent*) override {
+        if (!steady_ && monotonic_sec() - started_s_ >= kSteadyAfterSec) {
+            steady_ = true;
+            LoadGuard{}.note(0, waiting_);
+        }
         sync_tick();
         drain_daemon_commands();
     }
 
 private:
     void load_cached_vin() noexcept {
-        std::strncpy(vin_, "LRW3E7FA9PC000001", sizeof(vin_) - 1);
         int fd = ::open("/var/etc/vin", O_RDONLY | O_CLOEXEC);
         if (fd >= 0) {
             char tmp[32]{};
@@ -222,17 +315,20 @@ private:
     }
 
     void bind_vehicle_signals() noexcept {
-        dv_shift_      = lookup_dv("VAPI_shiftState");
-        dv_day_mode_   = lookup_dv("GUI_dayMode");
-        dv_blind_spot_ = lookup_dv("GUI_blindspotCameraShowing");
-        dv_speed_      = lookup_dv("VAPI_vehicleSpeed");
-        if (!dv_speed_) dv_speed_ = lookup_dv("VAPI_hiResSpeed");
-        dv_soc_        = lookup_dv("VAPI_usableBatteryLevel");
-        if (!dv_soc_) dv_soc_ = lookup_dv("VAPI_batteryLevel");
-        dv_lat_        = lookup_dv("VAPI_gpsLatitude");
-        dv_lon_        = lookup_dv("VAPI_gpsLongitude");
+        for (size_t r = 0; r < kReadCount; ++r) {
+            reads_[r] = nullptr;
+            for (const auto& name : now_.car.reads[r]) {
+                if (!reads_[r] && name[0]) reads_[r] = lookup_dv(name);
+            }
+        }
+        for (size_t a = 0; a < kActionCount; ++a) {
+            acts_[a] = now_.car.act_signal[a][0] ? lookup_dv(now_.car.act_signal[a]) : nullptr;
+            done_[a] = now_.car.done_signal[a][0] ? lookup_dv(now_.car.done_signal[a]) : nullptr;
+            // Without a way to tell whether it is open, the same button could just as well close it.
+            if (now_.car.done_signal[a][0] && !done_[a]) acts_[a] = nullptr;
+        }
 
-        DataValue* watched[] = {dv_shift_, dv_day_mode_, dv_blind_spot_, dv_speed_, dv_soc_};
+        DataValue* watched[] = {reads_[kGear], reads_[kDayMode], reads_[kBlindSpot], reads_[kSpeed], reads_[kSoc]};
         for (DataValue* dv : watched) {
             if (dv && dv->metaObject() && dv->metaObject()->indexOfSignal("valueChanged()") >= 0) {
                 QObject::connect(dv, QT4_SIGNAL(valueChanged()), this, QT4_SLOT(onSignalChanged()), Qt::UniqueConnection);
@@ -249,14 +345,16 @@ private:
 
     void bind_steering_buttons() noexcept {
         SteeringWheelControlsManager* stw = SteeringWheelControlsManager::instance();
-        if (!stw) return;
-        if (QObject* top = verified_stw_btn(stw, kStwLeftTopOffset)) {
+        if (!stw || now_.car.wheel[0] == 0) return;
+        QObject* top = verified_stw_btn(stw, now_.car.wheel[0]);
+        has_wheel_ = top != nullptr;
+        if (top) {
             QObject::connect(top, QT4_SIGNAL(released()), this, QT4_SLOT(onStwNext()), Qt::UniqueConnection);
         }
-        if (QObject* bot = verified_stw_btn(stw, kStwLeftBottomOffset)) {
+        if (QObject* bot = verified_stw_btn(stw, now_.car.wheel[1])) {
             QObject::connect(bot, QT4_SIGNAL(released()), this, QT4_SLOT(onStwPrev()), Qt::UniqueConnection);
         }
-        if (QObject* mid = verified_stw_btn(stw, kStwLeftMiddleOffset)) {
+        if (QObject* mid = verified_stw_btn(stw, now_.car.wheel[2])) {
             QObject::connect(mid, QT4_SIGNAL(released()), this, QT4_SLOT(onStwPlayPause()), Qt::UniqueConnection);
         }
     }
@@ -265,23 +363,23 @@ private:
         if (!view_) return;
         DisplayView* root = theCenterDisplay ? static_cast<DisplayView*>(theCenterDisplay) : view_->parentView();
 
-        const char* gear = read_gear_str(dv_shift_);
-        const double raw_speed = parse_dv_double(dv_speed_, 0.0);
+        const char* gear = read_gear_str(reads_[kGear]);
+        const double raw_speed = parse_dv_double(reads_[kSpeed], -1.0) * 1.609344;
         const int speed_kph = raw_speed > 0.0 ? int(raw_speed + 0.5) : 0;
-        const double raw_soc = parse_dv_double(dv_soc_, 80.0);
-        int soc = raw_soc > 0.0 ? int(raw_soc + 0.5) : 0;
-        if (soc < 0) soc = 0;
-        if (soc > 100) soc = 100;
-        const bool day_mode = parse_dv_bool(dv_day_mode_, true);
-        const bool display_on = QtCarTouchDriver::isDisplayOn();
+        const double raw_soc = parse_dv_double(reads_[kSoc], -1.0);
+        // An unreadable signal is reported as null, never as a plausible default.
+        char speed_txt[16] = "null";
+        char soc_txt[16] = "null";
+        if (raw_speed >= 0.0) std::snprintf(speed_txt, sizeof(speed_txt), "%d", speed_kph);
+        if (raw_soc >= 0.0) std::snprintf(soc_txt, sizeof(soc_txt), "%d", raw_soc > 100.0 ? 100 : int(raw_soc + 0.5));
+        const int display = read_display(reads_[kDisplay]);
         const int64_t now_s = monotonic_sec();
-
-        if (display_on) {
+        if (display != 0) {
             screen_off_since_s_ = 0;
         } else if (screen_off_since_s_ == 0) {
             screen_off_since_s_ = now_s;
         }
-        const int64_t off_secs = (!display_on && screen_off_since_s_ > 0) ? (now_s - screen_off_since_s_) : 0;
+        const int64_t off_secs = screen_off_since_s_ > 0 ? now_s - screen_off_since_s_ : 0;
 
         // Driving safety Z-order: hide immediately on Reverse or CameraPopup; stay below BlindSpotOverlayView
         const bool cam_popup = (find_subview(root, "CameraPopup") && find_subview(root, "CameraPopup")->isVisible(nullptr)) ||
@@ -295,33 +393,32 @@ private:
             }
         } else {
             if (hidden_for_safety_) {
-                view_->setFrame(QRect(0, 60, 1920, 1040));
+                view_->setFrame(frame_of(now_.car));
                 view_->show(true);
                 hidden_for_safety_ = false;
             }
-            if (root && parse_dv_bool(dv_blind_spot_, false)) {
+            if (root && read_dv_truth(reads_[kBlindSpot]) == 1) {
                 if (DisplayView* bs = find_subview(root, "BlindSpotOverlayView")) {
                     view_->lower(bs);
                 }
             }
         }
 
-        const double raw_lat = parse_dv_double(dv_lat_, 31.230400) * 1000000.0;
-        const double raw_lon = parse_dv_double(dv_lon_, 121.473700) * 1000000.0;
+        const double raw_lat = parse_dv_double(reads_[kLatitude], 0.0) * 1000000.0;
+        const double raw_lon = parse_dv_double(reads_[kLongitude], 0.0) * 1000000.0;
         const long long lat_e6 = static_cast<long long>(raw_lat >= 0.0 ? (raw_lat + 0.5) : (raw_lat - 0.5));
         const long long lon_e6 = static_cast<long long>(raw_lon >= 0.0 ? (raw_lon + 0.5) : (raw_lon - 0.5));
 
-        last_parked_zero_ = (std::strcmp(gear, "park") == 0 && speed_kph == 0);
+        // Body actions need a readable speed of exactly 0; a missing speed signal keeps them locked.
+        last_parked_zero_ = (std::strcmp(gear, "park") == 0 && raw_speed >= 0.0 && speed_kph == 0);
 
         char line[512]{};
         int n = std::snprintf(
             line, sizeof(line),
-            "{\"type\":\"telemetry\",\"gear\":\"%s\",\"speed_kph\":%d,\"battery_soc_percent\":%d,"
+            "{\"type\":\"telemetry\",\"gear\":\"%s\",\"speed_kph\":%s,\"battery_soc_percent\":%s,"
             "\"day_mode\":%s,\"display_on\":%s,\"display_off_seconds\":%lld,"
             "\"vin\":\"%s\",\"lat_e6\":%lld,\"lon_e6\":%lld}\n",
-            gear, speed_kph, soc,
-            day_mode ? "true" : "false",
-            display_on ? "true" : "false",
+            gear, speed_txt, soc_txt, json_truth(read_dv_truth(reads_[kDayMode])), json_truth(display),
             static_cast<long long>(off_secs),
             vin_, lat_e6, lon_e6
         );
@@ -368,74 +465,135 @@ private:
         char cmd[32]{};
         if (!extract_json_str(json, "cmd", cmd, sizeof(cmd))) return;
 
-        if (std::strcmp(cmd, "set_dv") == 0) {
+        if (std::strcmp(cmd, "table") == 0) {
+            // Names can change under way. The window and the buttons keep what they started with.
+            // A table given up after crashes stays out; a later one may be the repair.
+            const unsigned waiting = waiting_table_version();
+            Chosen next;
+            if ((std::strcmp(now_.source, "fallback") != 0 || waiting != waiting_) && choose_car(true, next)) {
+                now_ = next;
+                waiting_ = waiting;
+                bind_vehicle_signals();
+            }
+            send_hello();
+        } else if (std::strcmp(cmd, "set_dv") == 0) {
             char key[96]{};
             char val[128]{};
             if (!extract_json_str(json, "key", key, sizeof(key)) ||
                 !extract_json_str(json, "value", val, sizeof(val))) {
                 return;
             }
-            if (is_tier0_forbidden_dv(key)) {
-                static constexpr char kErr[] = "{\"type\":\"dv_ack\",\"ok\":false,\"reason\":\"tier0_forbidden\"}\n";
-                send_line(kErr, sizeof(kErr) - 1);
+            const WritableSignal* sig = find_writable_signal(key);
+            if (is_tier0_forbidden_dv(key) || !sig) {
+                send_dv_nack("", "not_writable");
+                return;
+            }
+            if (sig->requires_park && !last_parked_zero_) {
+                send_dv_nack(sig->key, "interlock_not_parked");
                 return;
             }
             DataValue* dv = lookup_dv(key);
             if (!dv) {
-                static constexpr char kNotFound[] = "{\"type\":\"dv_ack\",\"ok\":false,\"reason\":\"dv_not_found\"}\n";
-                send_line(kNotFound, sizeof(kNotFound) - 1);
+                send_dv_nack(sig->key, "dv_not_found");
                 return;
             }
+            // `prev` is what the daemon restores later, so it is only reported when read back faithfully.
+            char prev_raw[128]{};
             char prev[128]{};
-            read_dv_cstr(dv, prev, sizeof(prev));
+            const bool prev_known = read_dv_cstr(dv, prev_raw, sizeof(prev_raw)) &&
+                                    copy_json_safe(prev_raw, prev, sizeof(prev));
             QVariant qv(QString::fromUtf8(val));
             dv->setValue(qv, true);
-            char ack[256]{};
-            int len = std::snprintf(ack, sizeof(ack), "{\"type\":\"dv_ack\",\"ok\":true,\"key\":\"%s\",\"prev\":\"%s\"}\n", key, prev);
-            if (len > 0) send_line(ack, size_t(len));
+            // Read back what the car holds now, so "done" is only claimed when it is.
+            char now_raw[128]{};
+            char now[128]{};
+            const bool now_known = read_dv_cstr(dv, now_raw, sizeof(now_raw)) && copy_json_safe(now_raw, now, sizeof(now));
+            char ack[480]{};
+            int len = std::snprintf(ack, sizeof(ack),
+                "{\"type\":\"dv_ack\",\"ok\":true,\"key\":\"%s\",\"prev\":\"%s\",\"prev_known\":%s,\"now\":\"%s\",\"now_known\":%s}\n",
+                sig->key, prev_known ? prev : "", prev_known ? "true" : "false",
+                now_known ? now : "", now_known ? "true" : "false");
+            if (len > 0 && size_t(len) < sizeof(ack)) send_line(ack, size_t(len));
         } else if (std::strcmp(cmd, "body_action") == 0) {
             char action[64]{};
             if (!extract_json_str(json, "action", action, sizeof(action))) return;
-            // Second physical safety interlock inside QtCar: NEVER actuate closures unless parked at 0 km/h!
-            if (!last_parked_zero_) {
-                static constexpr char kInterlock[] = "{\"type\":\"body_ack\",\"ok\":false,\"reason\":\"interlock_not_parked\"}\n";
-                send_line(kInterlock, sizeof(kInterlock) - 1);
+            // Echoed back so the daemon can match this answer to its request.
+            char raw_id[40]{};
+            char id[40]{};
+            if (extract_json_str(json, "id", raw_id, sizeof(raw_id)) && !copy_json_safe(raw_id, id, sizeof(id))) id[0] = '\0';
+            // The daemon has checked it too. This is the last place that can.
+            if (action_requires_park(action) && !last_parked_zero_) {
+                send_body_ack(id, false, action, "interlock_not_parked");
                 return;
             }
-            const char* target_dv = nullptr;
-            const char* target_val = "1";
-            if (std::strcmp(action, "vent_windows") == 0 || std::strcmp(action, "vent_3pct") == 0) {
-                target_dv = "VAPI_windowControl";
-                target_val = "Vent";
-            } else if (std::strcmp(action, "close_windows") == 0) {
-                target_dv = "VAPI_windowControl";
-                target_val = "Close";
-            } else if (std::strcmp(action, "open_rear_trunk") == 0) {
-                target_dv = "VAPI_rearTrunkCommand";
-                target_val = "Open";
-            } else if (std::strcmp(action, "open_frunk") == 0) {
-                target_dv = "VAPI_frontTrunkCommand";
-                target_val = "Open";
-            } else if (std::strcmp(action, "unlock_charge_port") == 0 || std::strcmp(action, "open_charge_port") == 0) {
-                target_dv = "VAPI_chargePortDoorCommand";
-                target_val = "Open";
-            } else if (std::strcmp(action, "lock_doors") == 0) {
-                target_dv = "VAPI_doorLockCommand";
-                target_val = "Lock";
-            } else if (std::strcmp(action, "unlock_doors") == 0) {
-                target_dv = "VAPI_doorLockCommand";
-                target_val = "Unlock";
+            size_t a = 0;
+            while (a < kActionCount && std::strcmp(kActions[a], action) != 0) ++a;
+            DataValue* dv = a < kActionCount ? acts_[a] : nullptr;
+            if (!dv) {
+                send_body_ack(id, false, action, "signal_unavailable");
+                return;
             }
-            if (target_dv) {
-                if (DataValue* dv = lookup_dv(target_dv)) {
-                    QVariant qv(QString::fromUtf8(target_val));
-                    dv->setValue(qv, true);
+            if (done_[a]) {
+                char said[64]{};
+                const int is = read_dv_cstr(done_[a], said, sizeof(said)) ? detail::says(said, now_.car.done_value[a]) : -1;
+                if (is != 0) {
+                    send_body_ack(id, is > 0, action, is > 0 ? "" : "state_unknown", is > 0);
+                    return;
                 }
             }
-            char ack[160]{};
-            int len = std::snprintf(ack, sizeof(ack), "{\"type\":\"body_ack\",\"ok\":true,\"action\":\"%s\"}\n", action);
-            if (len > 0) send_line(ack, size_t(len));
+            QVariant qv(QString::fromUtf8(now_.car.act_value[a]));
+            dv->setValue(qv, true);
+            send_body_ack(id, true, action, "");
         }
+    }
+
+    // What works on this car, so that nobody is asked about something that cannot be done.
+    void send_hello() noexcept {
+        char line[1024]{};
+        size_t n = size_t(std::snprintf(line, sizeof(line), "{\"type\":\"hello\",\"table\":%u,\"source\":\"%s\",\"frame\":[%d,%d,%d,%d],\"missing\":[",
+                                        now_.car.version, now_.source, now_.car.frame[0], now_.car.frame[1], now_.car.frame[2], now_.car.frame[3]));
+        const char* comma = "";
+        for (size_t r = 0; r < kReadCount; ++r) {
+            if (reads_[r]) continue;
+            n += size_t(std::snprintf(line + n, sizeof(line) - n, "%s\"%s\"", comma, kReadNames[r]));
+            comma = ",";
+        }
+        if (!has_wheel_) {
+            n += size_t(std::snprintf(line + n, sizeof(line) - n, "%s\"wheel\"", comma));
+            comma = ",";
+        }
+        for (const auto& sig : kWritableSignals) {
+            if (lookup_dv(sig.key)) continue;
+            n += size_t(std::snprintf(line + n, sizeof(line) - n, "%s\"%s\"", comma, sig.key));
+            comma = ",";
+        }
+        n += size_t(std::snprintf(line + n, sizeof(line) - n, "],\"actions\":["));
+        comma = "";
+        for (size_t a = 0; a < kActionCount; ++a) {
+            if (!acts_[a]) continue;
+            n += size_t(std::snprintf(line + n, sizeof(line) - n, "%s\"%s\"", comma, kActions[a]));
+            comma = ",";
+        }
+        n += size_t(std::snprintf(line + n, sizeof(line) - n, "]}\n"));
+        send_line(line, n);
+    }
+
+    // `done`: it was so already.
+    void send_body_ack(const char* id, bool ok, const char* action, const char* reason, bool done = false) noexcept {
+        char safe_action[64]{};
+        if (!copy_json_safe(action, safe_action, sizeof(safe_action))) safe_action[0] = '\0';
+        char line[256]{};
+        int len = std::snprintf(line, sizeof(line),
+            "{\"type\":\"body_ack\",\"id\":\"%s\",\"ok\":%s,\"done\":%s,\"action\":\"%s\",\"reason\":\"%s\"}\n",
+            id, ok ? "true" : "false", done ? "true" : "false", safe_action, reason);
+        if (len > 0 && size_t(len) < sizeof(line)) send_line(line, size_t(len));
+    }
+
+    void send_dv_nack(const char* key, const char* reason) noexcept {
+        char line[224]{};
+        int len = std::snprintf(line, sizeof(line),
+            "{\"type\":\"dv_ack\",\"ok\":false,\"key\":\"%s\",\"reason\":\"%s\"}\n", key, reason);
+        if (len > 0 && size_t(len) < sizeof(line)) send_line(line, size_t(len));
     }
 
     bool ensure_sock() noexcept {
@@ -450,7 +608,9 @@ private:
             return false;
         }
         sock_fd_ = fd;
-        return true;
+        rx_len_ = 0;
+        send_hello();
+        return sock_fd_ >= 0;
     }
 
     void close_sock() noexcept {
@@ -472,13 +632,14 @@ private:
     }
 
     ExternalInteractiveView* view_ = nullptr;
-    DataValue* dv_shift_ = nullptr;
-    DataValue* dv_day_mode_ = nullptr;
-    DataValue* dv_blind_spot_ = nullptr;
-    DataValue* dv_speed_ = nullptr;
-    DataValue* dv_soc_ = nullptr;
-    DataValue* dv_lat_ = nullptr;
-    DataValue* dv_lon_ = nullptr;
+    Chosen now_;
+    unsigned waiting_ = 0;
+    int64_t started_s_ = 0;
+    bool steady_ = false;
+    DataValue* reads_[kReadCount]{};
+    DataValue* acts_[kActionCount]{};
+    DataValue* done_[kActionCount]{};
+    bool has_wheel_ = false;
 
     char vin_[32]{};
     char rx_line_[512]{};
@@ -487,27 +648,30 @@ private:
     int sock_fd_ = -1;
     int64_t screen_off_since_s_ = 0;
     bool hidden_for_safety_ = false;
-    bool last_parked_zero_ = true;
+    bool last_parked_zero_ = false;
 };
 
 const QMetaObject EvuiOsBridgeAgent::staticMetaObject = {
     {&QObject::staticMetaObject, kHubMetaStrings, kHubMetaData, nullptr}
 };
 
-bool verify_host_abi() noexcept {
-    const evuios::qtcar::ExpectedBuildIds exp{kExpectedGuiBuildId, kExpectedFwBuildId, kExpectedQtBuildId};
-    if (!evuios::qtcar::verify_qtcar_build_ids(exp)) {
-        std::fputs("[EvuiOS-QtCar] Host Build ID mismatch (expected 2026.26.300.12); aborting native plugin load.\n", stderr);
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 extern "C" __attribute__((visibility("default"))) DisplayView* LoadPlugin(void* host_ctx, DisplayView* parent) {
     (void)host_ctx;
-    if (!verify_host_abi()) return nullptr;
+    LoadGuard guard;
+    const unsigned waiting = waiting_table_version();
+    const int unfinished = guard.unfinished(waiting);
+    if (unfinished >= kTriesAtAll) {
+        std::fputs("[EvuiOS-QtCar] The interface kept stopping early; not loading until the car computer restarts.\n", stderr);
+        return nullptr;
+    }
+    // An updated table needs the guard: without it, a mistake could never be left behind.
+    Chosen chosen;
+    if (!choose_car(unfinished >= 0 && unfinished < kTriesWithUpdate, chosen)) {
+        std::fputs("[EvuiOS-QtCar] This build of the car's interface is not in the car table; not loading.\n", stderr);
+        return nullptr;
+    }
 
     DisplayView* target_parent = parent;
     if (!target_parent && theCenterDisplay) {
@@ -516,19 +680,21 @@ extern "C" __attribute__((visibility("default"))) DisplayView* LoadPlugin(void* 
     }
     if (!target_parent) return nullptr;
 
-    void* mem = ::operator new(kExternalInteractiveViewSize, std::nothrow);
+    if (!guard.note(unfinished + 1, waiting) && std::strcmp(chosen.source, "update") == 0) return nullptr;
+    void* mem = ::operator new(chosen.car.view_size, std::nothrow);
     if (!mem) return nullptr;
     auto* view = new (mem) ExternalInteractiveView(target_parent, QString::fromUtf8("EvuiOSHub"), true);
     view->setViewName(QString::fromUtf8("EvuiOSHubView"));
-    view->setFrame(QRect(0, 60, 1920, 1040));
+    view->setFrame(frame_of(chosen.car));
 
-    new (std::nothrow) EvuiOsBridgeAgent(view);
+    new (std::nothrow) EvuiOsBridgeAgent(view, chosen, waiting);
     std::fputs("[EvuiOS-QtCar] EvuiOSHubView native Dock container & vehicle signal bridge ready.\n", stderr);
     return view;
 }
 
 extern "C" __attribute__((visibility("default"))) int evuios_qtcar_register_apps_dir(const char* apps_dir) {
-    if (!verify_host_abi() || !apps_dir || !theAppManager) return -1;
+    Chosen chosen;
+    if (!apps_dir || !theAppManager || !choose_car(false, chosen)) return -1;
     theAppManager->discoverApps(QString::fromUtf8(apps_dir), true);
     return 0;
 }

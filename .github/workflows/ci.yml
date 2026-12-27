@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --workspace --locked
+      - name: What the car keeps its programs running with
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends runit
+      - name: As root, which EvuiOS is in the car and which it takes to keep programs apart
+        run: cargo test --locked -p evuios-daemon
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+      - name: A lamp at home, in containers
+        run: |
+          cargo build --locked -p evuios-daemon
+          crates/evuios-daemon/tests/home/run.sh target/debug/evuios-daemon
+
+  apps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - run: cargo build --locked -p evpkg-cli -p evuios-daemon
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: The program of evui.files, tried in a pretend car
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          packages/evui.files/build.sh
+          cargo test --quiet --locked --manifest-path packages/evui.files/program/Cargo.toml
+          node packages/evui.files/tests/api.mjs
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/evui.remote/program/go.mod
+          cache-dependency-path: packages/evui.remote/program/go.sum
+      - name: Remote access and screen encoder
+        run: |
+          packages/evui.remote/build.sh
+          (cd packages/evui.remote/program && go test -mod=readonly ./...)
+      - name: Build and check every app
+        run: |
+          for dir in packages/*/ examples/*/; do
+            ./target/debug/evpkg check "$dir"
+          done
+          if grep -l "$HOME" packages/*/plugin.wasm; then echo "say where they were made"; exit 1; fi
+      - name: Plugins carry the current SDK file, and do what they should
+        run: |
+          for f in packages/*/plugin/src/evuios.rs; do cmp sdk/rust/src/evuios.rs "$f"; done
+          for f in packages/*/plugin/Cargo.toml; do cargo test --quiet --locked --manifest-path "$f"; done
+      - name: The pages in a real browser
+        run: |
+          cd tests/browser && npm ci --no-audit --no-fund
+          CHROME="$(command -v google-chrome)" npm test
+
+  sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Generated files are up to date
+        run: |
+          cargo run --quiet --locked -p evuios-api --example generate
+          (cd sdk/web && npm ci --no-audit --no-fund && npm run build)
+          git diff --exit-code -- sdk/web docs/API.md
+
+  plugin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the QtCar plugin
+        run: |
+          g++ -std=c++20 -O2 -fPIC -shared -fvisibility=hidden -fno-exceptions -Wall -Wextra \
+            qtcar-bridge/evuios_hub_view.cpp -Wl,--allow-shlib-undefined -ldl -o /tmp/libEvuiOsHubView.so
+      - name: Load it into a stand-in for the car's interface
+        run: sudo qtcar-bridge/tests/run.sh
+
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for f in crates/evuios-daemon/assets/chromium-ext/*.js; do node --check "$f"; done
+          for f in scripts/*.sh; do bash -n "$f"; done
+          python3 -m py_compile scripts/*.py

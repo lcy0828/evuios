@@ -1,0 +1,191 @@
+// EvuiOS 的商店。用的接口和别人做的商店一样，下载、检查和安装都由 EvuiOS 做。
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids.flat(9).filter((k) => k != null && k !== false));
+  return e;
+};
+const TABS = { find: '发现', updates: '更新', sources: '软件源' };
+const LEVEL = { sensitive: '隐私', danger: '危险' };
+const DRIVING = { park_only: '停车时使用', video_park_only: '行驶中不能看视频' };
+
+let offers = [], sources = [];
+let tab = 'find', category = '', open = ''; // open：正在看哪个应用的详情
+/** 正在装的应用下载到哪里了。上次打开商店时请求的也在里面，这次请求的带 `mine`。 */
+const going = new Map();
+
+const keyOf = (o) => `${o.app_id} ${o.source}`;
+const sourceOf = (o) => sources.find((s) => s.id === o.source)?.name ?? '';
+const mb = (b) => (b < 1048576 ? `${Math.ceil(b / 1024)} KB` : b < 1048576000 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(1)} GB`);
+const newer = (a, b) => a.version.localeCompare(b.version, 'en', { numeric: true }) > 0;
+/** 有新版本的应用。几个软件源都有时算最新的那个。 */
+function updates() {
+  const best = new Map();
+  for (const o of offers) if (o.update && !(best.has(o.app_id) && !newer(o, best.get(o.app_id)))) best.set(o.app_id, o);
+  return [...best.values()];
+}
+
+function say(text) {
+  $('said').textContent = text;
+  $('said').hidden = false;
+  clearTimeout(say.timer);
+  say.timer = setTimeout(() => { $('said').hidden = true; }, 6000);
+}
+const button = (label, work, style = '', off = false) => {
+  const b = el('button', { className: `evui-btn ${style}`, textContent: label, disabled: off, onclick: async () => {
+    b.disabled = true;
+    try { await work(); } catch (e) { if (e.code !== 'cancelled_by_owner') say(e.message); }
+    b.disabled = false;
+  } });
+  return b;
+};
+const tag = (text, kind = '') => el('span', { className: `evui-tag ${kind}`, textContent: text });
+const icon = (o, big) => el('img', { className: `icon ${big ? 'big' : ''}`, src: o.icon, alt: '', loading: 'lazy' });
+
+// ------------------------------------------------ 安装
+
+async function install(o) {
+  if (going.has(o.app_id)) return;
+  going.set(o.app_id, { mine: true });
+  draw();
+  try {
+    // 更新时由 EvuiOS 在几个软件源里挑最新的。
+    const r = await evuios.store.install(o.app_id, o.update ? {} : { source: o.source });
+    if (r.installed) say(`“${o.name}” ${r.version} 已经装好`);
+    else if (r.waiting) say(`“${o.name}”已经下载好，在 EvuiOS 的首页等你确认`);
+  } catch (e) {
+    if (e.code !== 'cancelled_by_owner') say(`“${o.name}”没有装上：${e.message}`);
+  }
+  going.delete(o.app_id);
+  await load();
+}
+/** 进度一直在变，只改文字，正要点的“取消”不会被换掉。 */
+function show(app_id) {
+  const p = going.get(app_id);
+  for (const g of document.querySelectorAll('.going')) {
+    if (g.dataset.of !== app_id) continue;
+    g.querySelector('i').style.width = p.all ? `${(100 * p.have) / p.all}%` : 0;
+    g.querySelector('small').textContent = !p.all ? '正在准备…' : p.state === 'downloading' ? `${mb(p.have)}，共 ${mb(p.all)}` : '正在检查…';
+  }
+}
+evuios.on('store.progress', (p) => {
+  const before = going.get(p.app_id);
+  // 这次请求的，等到装好了、或者车主决定了才算完。
+  if (p.state === 'over' && !before?.mine) going.delete(p.app_id);
+  else going.set(p.app_id, { ...p, mine: before?.mine });
+  if (before && going.has(p.app_id)) show(p.app_id);
+  else draw();
+});
+
+/** 现在能对它做什么。 */
+function act(o, whole) {
+  if (going.has(o.app_id)) {
+    const g = el('div', { className: 'going' }, el('div', { className: 'meter' }, el('i')), el('small', { className: 'evui-muted evui-num' }));
+    g.dataset.of = o.app_id;
+    return [g, button('取消', () => evuios.store.stop(o.app_id))];
+  }
+  if (o.other_publisher) return button('不能安装', () => {}, '', true);
+  const start = () => evuios.apps.open(o.app_id);
+  return [
+    o.update ? button('更新', () => install(o), 'evui-btn-primary') : !o.installed && button('安装', () => install(o), 'evui-btn-primary'),
+    o.installed && (whole || !o.update) && button('打开', start),
+    whole && o.installed && button('应用设置', () => evuios.apps.settings(o.app_id)),
+    whole && o.installed && o.removable && button('卸载', () => evuios.apps.uninstall(o.app_id)),
+  ];
+}
+
+// ------------------------------------------------ 三个页面和应用的详情
+
+const from = (o) => offers.some((x) => x.app_id === o.app_id && x.source !== o.source) && `来自“${sourceOf(o)}”`;
+const card = (o) => el('article', { className: 'evui-card offer' },
+  el('button', { className: 'about', onclick: () => { open = keyOf(o); draw(); scrollTo(0, 0); } }, icon(o),
+    el('span', {}, el('strong', {}, o.name, ' ', o.high && tag('高权限', 'evui-tag-danger')), el('small', { className: 'evui-small evui-muted short' }, o.summary),
+      el('small', { className: 'evui-small evui-muted' }, [o.update ? `${o.installed} → ${o.version}` : o.official ? '官方' : o.publisher, from(o)].filter(Boolean).join(' · ')))),
+  el('div', { className: 'do' }, act(o)));
+const cards = (list, none) => (list.length ? el('div', { className: 'offers' }, list.map(card)) : el('p', { className: 'evui-empty', textContent: none }));
+
+const views = {
+  find() {
+    const said = $('query').value.trim().toLowerCase();
+    const kinds = [...new Set(offers.map((o) => o.category).filter(Boolean))];
+    if (!kinds.includes(category)) category = '';
+    const found = offers.filter((o) => (!category || o.category === category) && `${o.name} ${o.summary} ${o.author} ${o.app_id}`.toLowerCase().includes(said));
+    return [
+      kinds.length > 1 && el('div', { className: 'evui-tabs' }, ['', ...kinds].map((k) => el('button', { className: 'evui-tab', ariaPressed: k === category, onclick: () => { category = k; draw(); } }, k || '全部'))),
+      cards(found, offers.length ? '没有找到应用' : sources.length ? '软件源里还没有应用，或者还没有连上网。' : '还没有软件源，请到“软件源”里添加一个。')];
+  },
+  updates() {
+    const list = updates();
+    return [
+      el('div', { className: 'evui-row evui-wrap' }, el('p', { className: 'evui-muted evui-grow', textContent: list.length ? '更新直接装好。新版本多要的权限，第一次用到时会问你。' : '' }),
+        button('检查更新', async () => { await evuios.store.refresh(); await load(); }),
+        list.length > 1 && button('全部更新', async () => { for (const o of list) await install(o); }, 'evui-btn-primary', going.size > 0)),
+      cards(list, '装着的应用都是最新版本。')];
+  },
+  sources() {
+    const url = el('input', { className: 'evui-input', type: 'url', placeholder: 'https://…/repo.json', ariaLabel: '软件源地址', autocomplete: 'off' });
+    const add = async (at) => {
+      url.blur();
+      const s = await evuios.store.addSource(at.trim());
+      if (!s) return;
+      say(`已添加“${s.name}”，共 ${s.count} 个应用`);
+      await load();
+    };
+    const about = (s) => (s.error ? `没有读到新内容：${s.error}` : s.synced_at ? `更新于 ${new Date(s.synced_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}` : '还没有读到过');
+    return [
+      el('p', { className: 'evui-muted', textContent: '应用来自这些软件源，EvuiOS 会核对签名。只添加你信任的软件源。移除软件源请到 EvuiOS 的设置里。' }),
+      sources.length > 0 && el('div', { className: 'evui-list' }, sources.map((s) => el('div', { className: 'evui-item' }, el('div', { className: 'evui-grow' },
+        el('strong', {}, s.name, ' ', s.official && tag('官方')), el('div', { className: 'evui-small evui-muted evui-text', textContent: [`${s.count} 个应用`, s.host, about(s)].filter(Boolean).join(' · ') }))))),
+      el('div', { className: 'evui-row evui-wrap' }, el('div', { className: 'evui-grow' }, url),
+        evuios.app.inCar && button('用手机填', async () => add((await evuios.share.ask({ types: ['evuios/link'], title: '软件源地址' })).data.url)),
+        button('添加', () => add(url.value), 'evui-btn-primary')),
+      el('div', {}, button('刷新全部', async () => { await evuios.store.refresh(); await load(); }))];
+  },
+};
+
+function details(o) {
+  const more = [
+    ['来自', sourceOf(o)], ['发布者', o.publisher], ['下载', mb(o.size)], ['装好后占用', o.unpacked > 0 && mb(o.unpacked)],
+    ['行驶中', DRIVING[o.driving]], ['后台运行', o.background && '关掉页面后仍会在后台运行，可以在应用设置里关掉'],
+  ].filter(([, v]) => v);
+  return [
+    el('div', {}, button('‹ 返回', () => { open = ''; draw(); })),
+    el('div', { className: 'evui-row evui-wrap', style: 'gap:22px' }, icon(o, true),
+      el('div', { className: 'evui-grow evui-stack', style: 'gap:6px' }, el('h2', { className: 'evui-title' }, o.name, ' ', o.high && tag('高权限', 'evui-tag-danger'), ' ', o.theme && tag('主题')),
+        el('p', { className: 'evui-muted', textContent: `${o.official ? '官方' : `第三方 · ${o.author}`} · ${o.update ? `${o.installed} → ${o.version}` : o.version}` })),
+      el('div', { className: 'do' }, act(o, true))),
+    o.other_publisher && el('p', { className: 'warn', textContent: '你已经装了另一个发布者的同名应用。要换成这个，请先卸载它。' }),
+    o.missing.length > 0 && el('p', { className: 'warn', textContent: '这台车目前缺少它需要的部分功能，可能无法完整使用。' }),
+    el('p', { className: 'evui-text long', textContent: o.description || o.summary }),
+    o.changelog && el('div', { className: 'evui-stack', style: 'gap:6px' }, el('h3', { className: 'evui-heading', textContent: '这个版本' }), el('p', { className: 'evui-muted evui-text long', textContent: o.changelog })),
+    el('h3', { className: 'evui-heading', textContent: o.permissions.length ? '会申请这些权限' : '不需要任何权限' }),
+    o.permissions.length > 0 && el('div', { className: 'evui-list' }, o.permissions.map((p) => el('div', { className: 'evui-item' }, el('div', { className: 'evui-grow' },
+      el('strong', {}, p.title, ' ', LEVEL[p.level] && tag(LEVEL[p.level], p.level === 'danger' ? 'evui-tag-danger' : 'evui-tag-warning')), el('div', { className: 'evui-small evui-muted', textContent: `用途：${p.reason}` }))))),
+    el('div', { className: 'evui-list' }, more.map(([k, v]) => el('div', { className: 'evui-item' }, el('span', { className: 'evui-muted', style: 'width:7em', textContent: k }), el('span', { className: 'evui-grow evui-text', textContent: v })))),
+  ];
+}
+
+function draw() {
+  const some = updates().length;
+  $('tabs').replaceChildren(...Object.entries(TABS).map(([k, t]) => el('button', { className: 'evui-tab', ariaPressed: k === tab && !open, onclick: () => { [tab, open] = [k, '']; draw(); } }, k === 'updates' && some ? `${t} ${some}` : t)));
+  const o = offers.find((x) => keyOf(x) === open);
+  if (!o) open = '';
+  $('main').replaceChildren(...(o ? details(o) : views[tab]()).flat().filter(Boolean));
+  for (const id of going.keys()) show(id);
+}
+async function load() {
+  ({ offers, sources } = await evuios.store.list());
+  // 正在填写软件源地址时，不把输入框换掉。
+  if (!$('main').querySelector('input:focus')) draw();
+}
+async function start() {
+  try { await load(); } catch (e) {
+    $('main').replaceChildren(el('div', { className: 'evui-empty evui-stack', style: 'justify-items:center' }, el('p', { textContent: `读不到软件源：${e.message}` }), button('再试一次', start)));
+  }
+}
+
+$('query').oninput = () => { [tab, open] = ['find', '']; draw(); };
+evuios.store.onChange(() => load().catch(() => {}));
+// 切走以后收不到变化，回来再读一次。
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') load().catch(() => {}); });
+start();

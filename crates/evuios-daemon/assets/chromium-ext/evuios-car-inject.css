@@ -1,0 +1,39 @@
+/* EvuiOS Car-Grade Touch & Anti-Lag Injection */
+* {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.45); border-radius: 999px; }
+
+.evuios-no-video video { visibility: hidden !important; }
+
+#evuios-return-pill {
+  position: fixed !important;
+  left: 18px !important;
+  bottom: 18px !important;
+  z-index: 2147483646 !important;
+  min-height: 54px !important;
+  padding: 0 22px !important;
+  border-radius: 999px !important;
+  background: #18191C !important;
+  color: #F4F4F6 !important;
+  border: 1.5px solid rgba(255,255,255,0.18) !important;
+  font: 600 17px/54px -apple-system, system-ui, sans-serif !important;
+  cursor: pointer !important;
+  box-shadow: 0 6px 18px rgba(0,0,0,0.45) !important;
+  user-select: none !important;
+}
+#evuios-drive-lock-shield {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 2147483645 !important;
+  background: #111214 !important;
+  color: #F4F4F6 !important;
+  display: none;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 14px !important;
+  font-family: -apple-system, system-ui, sans-serif !important;
+}

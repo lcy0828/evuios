@@ -1,0 +1,19 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.big-tiles",
+  "name": "大图标首页",
+  "version": "1.0.0",
+  "author": "EvuiOS 示例",
+  "summary": "代替 EvuiOS 的首页，图标很大，开车时也点得准",
+  "icon": "icon.svg",
+  "category": "首页",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html", "home": true },
+  "permissions": {
+    "required": [{ "cap": "apps", "reason": "显示你装了哪些应用，点了就打开" }]
+  },
+  "store": {
+    "description": "只用 HTML 写的示例：代替 EvuiOS 的首页。大图标加时间，不想看到的应用可以藏起来，哪个应用在放声音一眼看得出来。",
+    "changelog": "首个版本"
+  }
+}

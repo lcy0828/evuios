@@ -1,0 +1,3 @@
+{ "name": "evuios-browser-tests", "private": true, "type": "module",
+  "scripts": { "test": "node --test --test-concurrency=1 run.mjs home.mjs dashcam.mjs automation.mjs" },
+  "devDependencies": { "puppeteer-core": "24.36.0" } }

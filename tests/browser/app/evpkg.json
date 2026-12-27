@@ -1,0 +1,17 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.browser-test",
+  "version": "1.0.0",
+  "name": "浏览器测试",
+  "summary": "只用于自动测试",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html", "spa": true, "driving": "park_only" },
+  "permissions": { "required": [
+    { "cap": "vehicle.state", "reason": "测试" }, { "cap": "vin", "reason": "测试" }, { "cap": "body.trunk", "reason": "测试" }, { "cap": "notify", "reason": "测试" },
+    { "cap": "network", "reason": "测试" }, { "cap": "devices", "reason": "测试" }, { "cap": "camera.live", "reason": "测试" },
+    { "cap": "actions", "reason": "测试" }
+  ] },
+  "network": { "domains": ["example.com"] },
+  "devices": [{ "id": "cam", "title": "门口的摄像头" }],
+  "settings": [{ "control": "select", "key": "size", "title": "大小", "options": [{ "label": "大", "value": "l" }, { "label": "小", "value": "s" }], "default": "s" }]
+}

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>家里的读数</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  main { max-width: 900px; margin: 0 auto; padding: 40px 24px; }
+  #all { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+  .evui-card { overflow: hidden; }
+  .evui-card b { display: block; font-size: 32px; overflow-wrap: anywhere; }
+  .evui-card.now { outline: 2px solid var(--evui-primary, currentColor); }
+</style>
+</head>
+<body>
+<main class="evui-stack">
+  <div class="evui-row" style="justify-content:space-between">
+    <h1 class="evui-title">家里的读数</h1>
+    <button class="evui-btn" id="link">选择消息服务器</button>
+  </div>
+  <p class="evui-muted" id="say" role="status"></p>
+  <div id="all"></div>
+</main>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const say = (t) => { $('say').textContent = t; };
+const bytes = new TextEncoder(), chars = new TextDecoder();
+
+// MQTT 3.1.1 的一小部分：登录、订阅、收消息。每个包是：种类、长度、内容。
+const text = (s) => { const b = bytes.encode(s); return [b.length >> 8, b.length & 255, ...b]; };
+function packet(kind, body) {
+  const len = [];
+  let n = body.length;
+  do { len.push((n & 127) | (n > 127 ? 128 : 0)); n >>= 7; } while (n);
+  return new Uint8Array([kind, ...len, ...body]);
+}
+const hello = ({ user, password }) => packet(0x10, [
+  ...text('MQTT'), 4, 2 | (user ? 0x80 | (password ? 0x40 : 0) : 0), 0, 60,
+  ...text(`evuios-${Math.random().toString(36).slice(2, 12)}`), ...(user ? [...text(user), ...(password ? text(password) : [])] : []),
+]);
+const subscribe = (topic) => packet(0x82, [0, 1, ...text(topic), 0]);
+
+/** 收到的字节怎么分段没有保证，攒够一个包再处理。 */
+function packets(each) {
+  let rest = new Uint8Array();
+  return (more) => {
+    const all = new Uint8Array(rest.length + more.length);
+    all.set(rest);
+    all.set(more, rest.length);
+    rest = all;
+    for (;;) {
+      let n = 0, i = 1;
+      do { if (i >= rest.length) return; n |= (rest[i] & 127) << (7 * (i - 1)); } while (rest[i++] & 128 && i < 5);
+      if (rest.length < i + n) return;
+      each(rest[0], rest.subarray(i, i + n));
+      rest = rest.slice(i + n);
+    }
+  };
+}
+
+const cards = new Map();
+function show(topic, value) {
+  let c = cards.get(topic);
+  if (!c) {
+    if (cards.size >= 200) return;
+    c = document.createElement('div');
+    c.className = 'evui-card';
+    c.append(document.createElement('b'), document.createElement('span'));
+    c.lastChild.className = 'evui-muted';
+    c.lastChild.textContent = topic;
+    cards.set(topic, c);
+    $('all').append(c);
+  }
+  c.firstChild.style.fontSize = value.length > 14 ? '20px' : '';
+  c.firstChild.textContent = value.length > 60 ? `${value.slice(0, 60)}…` : value || '（空）';
+  c.classList.add('now');
+  clearTimeout(c.timer);
+  c.timer = setTimeout(() => c.classList.remove('now'), 800);
+}
+
+const WHY = { 4: '用户名或密码不对，请在 EvuiOS 设置里修改', 5: '服务器不允许登录，请在 EvuiOS 设置里填写用户名和密码' };
+let stop = () => {};
+let latest = 0;
+async function start() {
+  // 接连改两项设置会走到这里两次，只有最后一次继续。
+  const me = ++latest;
+  stop();
+  $('all').replaceChildren();
+  cards.clear();
+  const { linked } = (await evuios.devices.list())[0];
+  $('link').textContent = linked ? '换一台服务器' : '选择消息服务器';
+  if (!linked) return say('先选定家里的 MQTT 消息服务器。');
+  const want = await evuios.settings.get();
+  if (me !== latest) return;
+  let refused = '';
+  stop = evuios.keepOpen(() => evuios.devices.connect('broker'), (s) => {
+    let alive;
+    if (!refused) say('正在连接……');
+    s.binaryType = 'arraybuffer';
+    s.onopen = () => {
+      s.send(hello(want));
+      alive = setInterval(() => s.send(new Uint8Array([0xc0, 0])), 30000);
+    };
+    const take = packets((kind, body) => {
+      if (kind === 0x20) {
+        refused = body[1] ? WHY[body[1]] ?? `服务器拒绝了连接（${body[1]}）` : '';
+        if (refused) return say(refused);
+        say('已连接，有新读数会立刻显示。');
+        s.send(subscribe(want.topic || '#'));
+      } else if (kind >> 4 === 3) {
+        const n = 2 + (body[0] << 8 | body[1]);
+        show(chars.decode(body.subarray(2, n)), chars.decode(body.subarray(n + (kind & 6 ? 2 : 0))));
+      }
+    });
+    s.onmessage = (e) => take(new Uint8Array(e.data));
+    s.onclose = (e) => {
+      clearInterval(alive);
+      if (!refused) say(`${s.failure?.message ?? (e.reason || '连接断了')}，会自动重连。`);
+    };
+  });
+}
+$('link').onclick = async () => {
+  $('link').disabled = true;
+  try { await evuios.devices.link('broker'); } catch (e) { say(e.message); }
+  $('link').disabled = false;
+};
+evuios.devices.onChange(start);
+evuios.settings.onChange(start);
+start();
+</script>
+</body>
+</html>

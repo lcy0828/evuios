@@ -1,0 +1,35 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.automation",
+  "name": "自动化",
+  "version": "1.1.0",
+  "author": "EvuiOS",
+  "summary": "到了某个时候，自动提醒你或替你完成一连串操作",
+  "icon": "icon.svg",
+  "category": "工具",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "network": { "domains": ["*"] },
+  "permissions": {
+    "required": [
+      { "cap": "vehicle.state", "reason": "判断挡位、车速、电量和天色，触发你设置的规则" },
+      { "cap": "notify", "reason": "显示你写的提醒" }
+    ],
+    "optional": [
+      { "cap": "places", "reason": "规则里要用“到家”“离开公司”这类时机时使用" },
+      { "cap": "signals", "reason": "规则里要用其他应用的读数时，列出可以选的读数" },
+      { "cap": "actions", "reason": "规则里选择了其他应用的动作时使用" },
+      { "cap": "body.windows", "reason": "规则里选择了关窗或通风时使用" },
+      { "cap": "body.charge_port", "reason": "规则里选择了打开充电口时使用" },
+      { "cap": "body.trunk", "reason": "规则里选择了打开后备箱时使用" },
+      { "cap": "body.locks", "reason": "规则里选择了锁车时使用" },
+      { "cap": "keep_awake", "reason": "规则里选择了保持唤醒时使用" },
+      { "cap": "network", "reason": "规则里要请求网站时使用，网址由你填写" },
+      { "cap": "network.local", "reason": "规则里要控制家里的设备时使用，地址由你填写" }
+    ]
+  },
+  "store": {
+    "description": "用“什么时候、如果、就”设置规则，例如晚上停好 10 分钟后关上车窗。时机可以有几个，条件可以加在每一步上，几步之间可以等一会儿，也可以等到某件事发生。\n\n规则能请求网站和家里的设备，把得到的内容写进提醒，或者用来决定后面做不做。也能让其他应用帮忙。\n\n每条规则都有一份完整说明，启用前由系统显示给你确认。随时可以点“执行一次”看看效果，执行过什么也能查到。\n\n动车窗、备箱、门锁这类操作，第一次启用时问你一次，之后自己执行，也可以改成每次都问。备箱、充电口和门锁只在停稳后执行。",
+    "changelog": "规则可以有几个时机，做几步，每一步可以有自己的条件；可以选星期、停稳多久以后、每隔多久；可以请求网站和家里的设备，用得到的内容；可以立即执行一次，正在做哪一步也看得到。"
+  }
+}

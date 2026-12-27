@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>发给车机</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f3f5f8; --card: #fff; --text: #0f172a; --muted: #64748b; --line: rgba(15,23,42,.1); --primary: #2563eb; --bad: #b91c1c; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111215; --card: #1e2128; --text: #f3f4f6; --muted: #9aa1ad; --line: rgba(255,255,255,.1); --primary: #3e6ae1; --bad: #fca5a5; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 22px 16px 40px; background: var(--bg); color: var(--text); font: 16px/1.5 -apple-system, "PingFang SC", sans-serif; }
+  main { max-width: 520px; margin: auto; display: grid; gap: 16px; }
+  h1 { font-size: 24px; margin: 0; overflow-wrap: anywhere; } p { margin: 0; color: var(--muted); }
+  form { display: grid; gap: 12px; padding: 18px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); }
+  textarea { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: inherit; font: inherit; }
+  button, .pick { display: grid; place-items: center; min-height: 52px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--primary); color: #fff; font: 600 17px sans-serif; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .pick:focus-within { outline: 3px solid var(--text); }
+  progress { width: 100%; }
+  #say:empty { display: none; } .bad { color: var(--bad); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <p id="who"></p>
+  <form id="text" hidden><textarea id="v" rows="3" aria-label="内容"></textarea><button>发给车机</button></form>
+  <form id="file" hidden><label class="pick"><span>选择文件</span><input type="file" id="f"></label></form>
+  <progress id="bar" max="1" hidden></progress>
+  <p id="say" role="status"></p>
+</main>
+<script>
+const A = window.__ASK__, $ = (id) => document.getElementById(id);
+$('title').textContent = A.title;
+$('who').textContent = `车机上的“${A.app}”在等你提供。只发送这一次，完成后链接失效。`;
+$('text').hidden = !(A.link || A.text);
+$('v').placeholder = A.link ? (A.text ? '粘贴网址，或输入文字' : '粘贴网址') : '输入或粘贴';
+if (A.link && !A.text) { $('v').inputMode = 'url'; $('v').autocapitalize = 'off'; }
+$('file').hidden = !A.files.length;
+$('f').accept = A.files.join(',');
+if (A.files.length && A.files.every((t) => t.startsWith('image/'))) document.querySelector('.pick span').textContent = '拍照或选择图片';
+const say = (t, bad) => { $('say').textContent = t; $('say').className = bad ? 'bad' : ''; };
+const busy = (on) => { document.querySelectorAll('button, input, textarea').forEach((e) => { e.disabled = on; }); $('bar').hidden = !on; };
+
+// 信号断了就自动再发。编号不变，车机知道是同一次，不会收两遍。
+const NAME = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const AGAIN_AFTER = [300, 1000, 2000, 4000, 6000];
+let sent = 0;
+
+function send(body, headers = {}, tries = 0) {
+  if (!tries) headers['X-EvuiOS-Once'] = `${NAME}.${++sent}`;
+  busy(true);
+  if (!tries) say('正在发送…');
+  const x = new XMLHttpRequest();
+  x.open('POST', location.pathname);
+  for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+  x.upload.onprogress = (e) => { $('bar').value = e.lengthComputable ? e.loaded / e.total : 0; };
+  x.onerror = () => {
+    if (AGAIN_AFTER[tries]) { say('信号不好，正在重发…'); return void setTimeout(() => send(body, headers, tries + 1), AGAIN_AFTER[tries]); }
+    busy(false); say('连不上车机，请确认手机和车机在同一个网络', true);
+  };
+  x.onload = () => {
+    busy(false);
+    if (x.status === 200) { $('text').hidden = $('file').hidden = true; return say('已发到车机，请看车上的屏幕。'); }
+    let m;
+    try { m = JSON.parse(x.responseText).error.message; } catch { m = x.responseText; }
+    say(m || '没有成功，请再试一次', true);
+  };
+  x.send(body);
+}
+$('text').onsubmit = (e) => {
+  e.preventDefault();
+  let v = $('v').value.trim();
+  if (!v) return say('请先填写内容', true);
+  // 分享出来的往往是“标题 + 网址”，只要网址时取出来。
+  if (A.link && !A.text) { v = v.match(/https?:\/\/[^\s，。）】]+/)?.[0] ?? v; if (!/^https?:/i.test(v)) v = `https://${v}`; }
+  send(v, { 'Content-Type': 'text/plain;charset=utf-8' });
+};
+$('f').onchange = () => {
+  const f = $('f').files[0];
+  if (!f) return;
+  if (A.max != null && f.size > A.max) return say(`车上放不下，现在最多还能收 ${Math.floor(A.max / 1048576)} MB`, true);
+  send(f, { 'Content-Type': f.type || 'application/octet-stream', 'X-EvuiOS-Name': encodeURIComponent(f.name) });
+};
+</script>
+</body>
+</html>

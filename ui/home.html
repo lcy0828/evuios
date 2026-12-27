@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/icon/evuios">
+<title>EvuiOS</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<link rel="stylesheet" href="/system.css">
+</head>
+<body>
+<header class="bar">
+  <a class="evui-btn" id="front" href="/" hidden></a>
+  <h1 class="evui-title">EvuiOS</h1>
+  <nav class="evui-tabs evui-grow" id="tabs"></nav>
+  <span class="evui-muted evui-num" id="soc"></span>
+  <button class="evui-btn" id="phone">手机发送</button>
+</header>
+<main class="main evui-stack" id="main"></main>
+<script src="/system.js"></script>
+<script>
+// EvuiOS 自带的首页。车主可以换成别的应用，这一个一直在：别的打不开时用它。
+let state, allNotices = false, updating = false;
+const FEW = 4; // 提醒多的时候先显示几条
+const main = $('#main');
+const TABS = { apps: '应用', updates: '更新' };
+const tab = () => (TABS[location.hash.slice(1)] ? location.hash.slice(1) : 'apps');
+const updates = () => state.apps.filter((a) => a.update);
+const deskPage = DESK?.Desk.page ?? SYS.page;
+const btn = (label, work, more) => h('button', { class: 'evui-btn', onclick: (e) => Sys.run(e.currentTarget, work), ...more }, label);
+
+function appButton(a) {
+  return h('button', { class: 'app', onclick: () => Sys.go(a.has_ui ? `/open/${a.app_id}` : `/settings#app/${a.app_id}`) },
+    a.update && h('span', { class: 'dot', title: '有新版本' }), h('img', { class: 'icon big', src: `/icon/${a.app_id}`, alt: '' }), h('span', { class: 'clip' }, a.name));
+}
+
+function banner(text, level, action) {
+  return h('div', { class: `notice ${level}` }, h('div', { class: 'evui-grow' }, text), action);
+}
+function banners() {
+  const out = [];
+  if (state.safe_mode) out.push(banner(`安全模式：${state.safe_mode}。应用和后台功能都没有启动。`, 'warning', btn('恢复运行', () => Sys.call('mode.leave_safe'))));
+  if (state.maintenance) out.push(banner('维护模式：应用和后台功能已暂停。', 'warning', btn('恢复运行', () => Sys.call('mode.maintenance', { on: false }))));
+  const stuck = state.home && DESK?.Desk.trouble(), why = stuck || (!state.safe_mode && !state.maintenance && state.home?.trouble);
+  if (why) out.push(banner(`你选的首页“${state.home.name}”没有正常打开：${why}。现在先用 EvuiOS 自带的。`, 'warning', [
+    stuck && btn('再试一次', () => DESK.Desk.retry()), btn('换回自带首页', () => Sys.call('home.set', { app_id: null }))]));
+  if (state.damaged.length) out.push(banner(`${state.damaged.join('、')}文件损坏，已用安全的默认值代替。`, 'warning'));
+  if (state.keep_awake) out.push(banner(`${state.keep_awake.app_name} 正在保持车机唤醒，到 ${until(state.keep_awake.until)}`, 'info', btn('结束', () => Sys.call('power.end_keep_awake'))));
+  for (const v of state.installs) out.push(banner([h('strong', {}, `${v.name}　`), v.replaces ? `可以更新到 ${v.version}，等你确认` : '已经收到，等你确认后安装'], 'info', btn('查看', () => reviewInstall(v))));
+  for (const w of state.wants) out.push(banner([h('strong', {}, `${w.app_name}　`), `在后台运行时要用“${w.titles.join('”“')}”，还没有得到你的同意`], 'info',
+    SYS.in_car ? btn('去决定', () => Sys.call('want.ask', { page: deskPage, app_id: w.app_id })) : btn('去设置', () => Sys.go(`/settings#app/${w.app_id}`))));
+  const seen = (list) => Promise.all(list.map((n) => Sys.call('notice.clear', { app_id: n.app_id, id: n.id }))).then(refresh);
+  const more = state.notices.length - FEW;
+  for (const n of more > 0 && !allNotices ? state.notices.slice(0, FEW) : state.notices) out.push(banner([h('strong', {}, `${n.app_name}　`), n.text], n.level, btn('知道了', () => seen([n]))));
+  if (more > 0) out.push(banner(allNotices ? `共 ${state.notices.length} 条提醒` : `还有 ${more} 条提醒`, 'info', [
+    btn(allNotices ? '收起' : '全部显示', () => { allNotices = !allNotices; draw(); }), btn('全部知道了', () => seen(state.notices))]));
+  return out;
+}
+
+/** 去哪里找更多应用：打开商店，或者先装一个。 */
+const toShop = (s) => (s.source_url ? installOffer(s.app_id, s.source_url) : Sys.go(`/open/${s.app_id}`));
+/** 一个装不上，不耽误别的。 */
+async function updateAll() {
+  updating = true;
+  draw();
+  for (const a of updates()) await installOffer(a.app_id, a.update.source_url).catch((e) => toast(`“${a.name}”没有更新：${e.message}`, 'warning'));
+  updating = false;
+  await refresh();
+}
+
+const views = {
+  apps() {
+    const list = state.apps.filter((a) => (a.has_ui || !a.theme) && !a.in_settings), shop = state.shop;
+    const tile = (work, icon, name) => h('button', { class: 'app', onclick: (e) => Sys.run(e.currentTarget, work) }, icon, h('span', { class: 'clip' }, name));
+    const letter = (text, color) => h('span', { class: 'icon big letter', style: color ? `background:${color}` : 'color:var(--evui-text)' }, text);
+    // 内置的和设置排在最前面，装多少应用都不会挪位置。
+    return h('div', { class: 'apps' }, list.filter((a) => !a.removable).map(appButton), tile(() => Sys.go('/settings'), h('img', { class: 'icon big', src: '/icon/settings', alt: '' }), '设置'),
+      list.filter((a) => a.removable).map(appButton), state.shortcuts.map((s) => tile(() => openShortcut(s), letter([...s.title][0], s.color), s.title)),
+      shop?.source_url && tile(() => toShop(shop), letter('＋'), `安装“${shop.name}”`));
+  },
+  updates() {
+    const list = updates();
+    const check = btn('检查更新', async () => { await Sys.call('store.sync'); await refresh(); }, { disabled: updating });
+    if (!list.length) return h('div', { class: 'evui-empty' }, '所有应用都是最新版本。', h('p', { style: 'margin-top:16px' }, check));
+    return [h('div', { class: 'evui-row evui-wrap' }, h('p', { class: 'evui-muted evui-grow' }, `${list.length} 个应用有新版本`), check,
+      list.length > 1 && btn(updating ? '正在更新…' : '全部更新', updateAll, { class: 'evui-btn evui-btn-primary', disabled: updating })),
+    h('div', { class: 'evui-list' }, list.map((a) => h('div', { class: 'evui-item' }, h('img', { class: 'icon', src: `/icon/${a.app_id}`, alt: '' }),
+      h('div', { class: 'evui-grow' }, h('strong', {}, a.name), h('div', { class: 'evui-small evui-muted' }, `${a.version} → ${a.update.version}`)),
+      btn('更新', async () => { if (await installOffer(a.app_id, a.update.source_url)) await refresh(); }, { class: 'evui-btn evui-btn-primary', disabled: updating }))))];
+  },
+};
+
+function draw() {
+  if (!state) return;
+  $('#front').hidden = !state.home || !!state.home.trouble || !!DESK?.Desk.trouble();
+  $('#front').textContent = `‹ ${state.home?.name}`;
+  $('#tabs').replaceChildren(...Object.entries(TABS).map(([k, t]) => h('button', { class: 'evui-tab', 'aria-pressed': String(k === tab()), onclick: () => { location.hash = k; } }, k === 'updates' && updates().length ? `${t} ${updates().length}` : t)));
+  main.replaceChildren(...banners(), ...[views[tab()]()].flat());
+}
+async function refresh() {
+  state = await Sys.call('overview');
+  draw();
+  offerFromPhone(state.phone_offer);
+  // 应用在后台用到、当时没有问的权限，车主看到首页时再问。
+  if (SYS.in_car && Sys.visible() && !document.querySelector('.veil') && state.wants.some((w) => w.due)) Sys.call('want.ask', { page: deskPage }).catch(() => {});
+}
+
+let scan; // 正在显示的二维码
+async function phoneDialog() {
+  const { url, qr_svg } = await Sys.call('phone.link');
+  const box = h('div', { class: 'qr' });
+  box.innerHTML = qr_svg; // 由 EvuiOS 自己生成
+  scan = dialog({ title: '用手机扫码', body: [h('p', { class: 'evui-muted' }, '手机要和车机在同一个网络，或连着车机热点。'), box, h('p', { class: 'evui-small evui-muted evui-text' }, url)], choices: [{ value: 'close', label: '关闭' }] });
+  await scan.answer;
+}
+let offering = false;
+async function offerFromPhone(o) {
+  if (!o || offering || !SYS.in_car || !Sys.visible()) return;
+  offering = true;
+  const isUrl = o.kind === 'url';
+  const ok = await ask({ title: isUrl ? '打开手机发来的网址？' : '添加手机发来的软件源？', body: h('p', { class: 'evui-text', style: 'word-break:break-all' }, o.value), ok: isUrl ? '打开' : '添加' });
+  await Sys.call('phone.dismiss').catch(() => {});
+  try {
+    if (ok && isUrl) { if (!(await Sys.call('window.open', { url: o.value })).opened) (DESK ?? window).location.href = o.value; }
+    if (ok && !isUrl) { const s = await Sys.call('store.add_source', { url: o.value }); toast(`已添加 ${s.name}，共 ${s.count} 个应用`); }
+  } catch (e) { toast(e.message, 'warning'); }
+  offering = false;
+}
+
+$('#phone').onclick = (e) => Sys.run(e.target, phoneDialog);
+Sys.on('car.view', (c) => { $('#soc').textContent = c.soc == null ? '' : `${c.soc}%`; });
+// 手机已经发来了，二维码不用再挡着。
+for (const e of ['phone.offer', 'install.review']) Sys.on(e, () => scan?.close());
+Sys.on('phone.offer', offerFromPhone);
+let due;
+const later = () => { clearTimeout(due); due = setTimeout(() => refresh().catch(() => {}), 200); };
+for (const e of ['shown', 'state.changed', 'notice', 'notice.cleared']) Sys.on(e, later);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') later(); });
+window.addEventListener('hashchange', draw);
+window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+Sys.connect();
+refresh().catch((e) => toast(e.message, 'warning'));
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>大图标首页</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  /* 屏幕最上面 26 像素归 EvuiOS，点那里会显示它的顶栏。 */
+  body { padding: 40px clamp(20px, 5vw, 90px) 40px; }
+  #time { font-size: clamp(64px, 12vh, 140px); font-weight: 200; line-height: 1; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 40vw), 1fr)); gap: 28px; margin-top: 6vh; }
+  .tile { position: relative; display: grid; justify-items: center; gap: 16px; padding: 26px 12px; border: 1px solid var(--evui-border); border-radius: 28px; background: var(--evui-card); font-size: 20px; font-weight: 600; cursor: pointer; }
+  .tile:active { background: var(--evui-card-active); }
+  .tile.off { opacity: .35; }
+  .icon { display: grid; place-items: center; width: 116px; height: 116px; border-radius: 28px; object-fit: cover; color: #fff; font-size: 52px; }
+  .badge { position: absolute; top: 14px; right: 14px; }
+</style>
+</head>
+<body>
+<header class="evui-row evui-wrap" style="align-items:end">
+  <div class="evui-grow"><div id="time" class="evui-num"></div><div id="date" class="evui-muted"></div></div>
+  <button class="evui-btn evui-btn-primary" id="use" hidden>设为首页</button>
+  <button class="evui-btn" id="edit">编辑</button>
+  <button class="evui-btn" id="settings">设置</button>
+</header>
+<main id="grid"></main>
+<script src="main.js"></script>
+</body>
+</html>

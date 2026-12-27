@@ -1,0 +1,339 @@
+//! What the owner decided, one file per subject under `state/`.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
+
+use evpkg_spec::automation::Automation;
+use evpkg_spec::{Cap, DrivingRule, Grant, Manifest};
+use evuios_store::{Loaded, load_json, save_json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use crate::privacy::PrivacyLockConfig;
+
+/// A value and its file. Changes are written before they take effect.
+pub struct Saved<T> {
+    path: PathBuf,
+    value: RwLock<T>,
+    pub damaged: bool,
+}
+
+impl<T: Clone + Default + Serialize + DeserializeOwned> Saved<T> {
+    pub fn open(path: PathBuf) -> Self {
+        let loaded = load_json(&path);
+        let damaged = matches!(loaded, Loaded::Damaged);
+        if damaged {
+            tracing::error!(?path, "state file and its backup are unreadable");
+        }
+        Self { path, value: RwLock::new(loaded.value().unwrap_or_default()), damaged }
+    }
+
+    pub fn get(&self) -> T {
+        self.value.read().unwrap().clone()
+    }
+
+    pub fn read<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        f(&self.value.read().unwrap())
+    }
+
+    pub fn change<R>(&self, f: impl FnOnce(&mut T) -> R) -> io::Result<R> {
+        let mut g = self.value.write().unwrap();
+        let mut next = g.clone();
+        let r = f(&mut next);
+        save_json(&self.path, &next).inspect_err(|e| tracing::error!(%e, path = ?self.path, "state not saved"))?;
+        *g = next;
+        Ok(r)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub driving: DrivingRule,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppRules {
+    /// Rule id -> fingerprint of what the owner agreed to. A changed rule is off again.
+    #[serde(default)]
+    pub enabled: BTreeMap<String, String>,
+    /// Rules made with `automation.put`.
+    #[serde(default)]
+    pub own: Vec<Automation>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// The app that the owner sees first, in the place of EvuiOS's own home page.
+    pub home: Option<String>,
+    pub theme: String,
+    pub theme_follows_day_night: bool,
+    pub developer_mode: bool,
+    /// Everything except the store and settings is stopped.
+    pub maintenance: bool,
+    /// Bundled apps that have been on this car. Each is installed once; removing one is respected.
+    pub bundled: BTreeSet<String>,
+    pub unfinished_starts: u32,
+    /// Why nothing but the store and the settings may run until the owner says otherwise.
+    pub held_back: Option<String>,
+    /// Did not start, or kept crashing. Offered again only when the owner looks for it.
+    pub failed_update: String,
+    /// The online source was added once; removing it is respected.
+    pub online_source_done: bool,
+    pub oem_extras: BTreeSet<String>,
+    pub app_settings: BTreeMap<String, BTreeMap<String, Value>>,
+    pub rules: BTreeMap<String, AppRules>,
+    pub shortcuts: BTreeMap<String, Vec<Shortcut>>,
+    pub background_off: BTreeSet<String>,
+    /// App -> what was said about it when a source had withdrawn it. The owner hears of it once.
+    pub withdrawn: BTreeMap<String, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            home: None,
+            theme: "theme.evui-projection".into(),
+            theme_follows_day_night: false,
+            developer_mode: false,
+            maintenance: false,
+            bundled: BTreeSet::new(),
+            unfinished_starts: 0,
+            held_back: None,
+            failed_update: String::new(),
+            online_source_done: false,
+            oem_extras: BTreeSet::new(),
+            app_settings: BTreeMap::new(),
+            rules: BTreeMap::new(),
+            shortcuts: BTreeMap::new(),
+            background_off: BTreeSet::new(),
+            withdrawn: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn values_for(&self, m: &Manifest) -> BTreeMap<String, Value> {
+        let saved = self.app_settings.get(&m.app_id);
+        m.settings
+            .iter()
+            .map(|s| {
+                let v = saved.and_then(|v| v.get(s.key())).filter(|v| s.accepts(v)).cloned();
+                (s.key().to_owned(), v.unwrap_or_else(|| s.default_value()))
+            })
+            .collect()
+    }
+
+    pub fn forget_app(&mut self, app_id: &str) {
+        self.app_settings.remove(app_id);
+        self.rules.remove(app_id);
+        self.shortcuts.remove(app_id);
+        self.background_off.remove(app_id);
+        self.withdrawn.remove(app_id);
+        self.home.take_if(|h| h == app_id);
+    }
+}
+
+pub type Grants = BTreeMap<String, BTreeMap<Cap, Grant>>;
+
+/// A choice that is no longer on offer counts as "not decided" for harmless permissions and "no" otherwise;
+/// that decision is made by the policy, not here.
+pub fn grant_of(g: &Grants, app_id: &str, cap: Cap) -> Grant {
+    g.get(app_id).and_then(|c| c.get(&cap)).copied().unwrap_or_else(|| cap.default_grant())
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub at: u64,
+    pub app_id: String,
+    pub app_name: String,
+    pub cap: Option<Cap>,
+    /// `allowed`, `denied`, `fuzzy`, `confirmed`, `cancelled`, `system`
+    pub decision: String,
+    pub detail: String,
+    /// Identical entries in a row are counted, not repeated.
+    #[serde(default = "one")]
+    pub times: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+const AUDIT_ENTRIES: usize = 300;
+
+/// Recent use of permissions. Written at most every few seconds: losing the last entries in a power
+/// cut is better than wearing out the car's storage.
+pub struct Audit {
+    path: PathBuf,
+    state: Mutex<(VecDeque<AuditEntry>, bool)>,
+}
+
+impl Audit {
+    pub fn open(path: PathBuf) -> Self {
+        let old = load_json(&path).value().unwrap_or_default();
+        Self { path, state: Mutex::new((old, false)) }
+    }
+
+    pub fn add(&self, e: AuditEntry) {
+        let mut g = self.state.lock().unwrap();
+        g.1 = true;
+        if let Some(last) = g.0.iter_mut().take(8).find(|x| {
+            (&x.app_id, x.cap, &x.decision, &x.detail) == (&e.app_id, e.cap, &e.decision, &e.detail) && e.at.saturating_sub(x.at) < 600
+        }) {
+            last.at = e.at;
+            last.times += 1;
+            return;
+        }
+        g.0.push_front(e);
+        if g.0.len() > AUDIT_ENTRIES {
+            // Whoever has most of them loses one, so that nobody can push out what others did.
+            let mut each = BTreeMap::<&str, usize>::new();
+            g.0.iter().for_each(|x| *each.entry(&x.app_id).or_default() += 1);
+            let most = each.into_iter().max_by_key(|(_, n)| *n).map(|(id, _)| id.to_owned());
+            if let Some(oldest) = g.0.iter().rposition(|x| Some(&x.app_id) == most.as_ref()) {
+                g.0.remove(oldest);
+            }
+        }
+    }
+
+    pub fn list(&self) -> Vec<AuditEntry> {
+        self.state.lock().unwrap().0.iter().cloned().collect()
+    }
+
+    pub fn clear(&self) {
+        *self.state.lock().unwrap() = (VecDeque::new(), true);
+    }
+
+    pub fn flush(&self) {
+        let list = {
+            let mut g = self.state.lock().unwrap();
+            if !std::mem::take(&mut g.1) {
+                return;
+            }
+            g.0.clone()
+        };
+        let _ = save_json(&self.path, &list);
+    }
+}
+
+/// `state/index.json` of version 1, split up once. Old packages cannot run any more; decisions,
+/// the passcode and changes still applied to the car are kept.
+pub fn migrate_v1(root: &Path, official_key: Option<&str>) {
+    let state = root.join("state");
+    let old = state.join("index.json");
+    if state.join("settings.json").exists() || !old.exists() {
+        return;
+    }
+    let Loaded::Ok(v) = load_json::<Value>(&old) else {
+        tracing::error!("old state is unreadable; starting fresh");
+        // An unreadable passcode must not turn into "no passcode".
+        let _ = std::fs::write(state.join("privacy.json"), "damaged");
+        let _ = std::fs::write(state.join("privacy.json.bak"), "damaged");
+        return;
+    };
+    let mut s = Settings {
+        theme_follows_day_night: v["theme_follow_car_day_night"] == true,
+        oem_extras: serde_json::from_value(v["oem_enhancements"].clone()).unwrap_or_default(),
+        ..Settings::default()
+    };
+    if let Some(t) = v["active_theme_id"].as_str().filter(|t| t.starts_with("theme.")) {
+        s.theme = t.into();
+    }
+    let lock: PrivacyLockConfig = serde_json::from_value(v["privacy_lock"].clone()).unwrap_or_default();
+    let mut ledger = BTreeMap::new();
+    let mut undo = |key: &str, value: &str| {
+        if evuios_vehicle::ledger::is_writable(key, value) {
+            let applied = String::new();
+            ledger.insert(key.to_owned(), evuios_vehicle::LedgerEntry { owner: "v1".into(), original: Some(value.into()), applied, restoring: true });
+        }
+    };
+    for e in v["vehicle_overrides"].as_array().into_iter().flatten() {
+        if let (Some(k), Some(o)) = (e["resource_key"].as_str(), e["original_value"].as_str()) {
+            undo(k, o);
+        }
+    }
+    for (k, o) in v["pending_rollbacks"].as_object().into_iter().flatten() {
+        undo(k, o.as_str().unwrap_or_default());
+    }
+    let saved = save_json(&state.join("privacy.json"), &lock)
+        .and_then(|()| save_json(&state.join("vehicle-ledger.json"), &ledger))
+        .and_then(|()| save_json(&state.join("settings.json"), &s));
+    if let Err(e) = saved {
+        tracing::error!(%e, "migration not finished; it is tried again at the next start");
+        let _ = std::fs::remove_file(state.join("settings.json"));
+        return;
+    }
+    if let Some(key) = official_key {
+        for e in std::fs::read_dir(root.join("data")).into_iter().flatten().flatten() {
+            if let Some(id) = e.file_name().to_string_lossy().strip_suffix("@official") {
+                let _ = std::fs::rename(e.path(), root.join("data").join(evuios_apps::data_dir_name(id, key)));
+            }
+        }
+    }
+    for id in v["installed_manifests"].as_object().into_iter().flat_map(|o| o.keys()) {
+        crate::launcher::remove_old(id);
+    }
+    let _ = std::fs::remove_dir_all(root.join("rollbacks"));
+    let _ = std::fs::rename(&old, state.join("index.v1.json"));
+    tracing::info!("state migrated from version 1");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn version_1_state_is_taken_over_once_and_an_unreadable_passcode_stays_locked() {
+        let root = std::env::temp_dir().join(format!("evuios-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        std::fs::create_dir_all(root.join("data/evui.sentry-viewer@official")).unwrap();
+        let v1 = json!({"privacy_lock": {"passcode_salt_hex": "aa", "passcode_hash_hex": "bb", "policy": "in_car_and_remote"},
+            "active_theme_id": "theme.v12-daylight", "installed_manifests": {"evui.theater": {"x": 1}},
+            "vehicle_overrides": [{"resource_key": "GUI_otaBlocked", "original_value": "false", "applied_value": "true"}]});
+        std::fs::write(root.join("state/index.json"), v1.to_string()).unwrap();
+        migrate_v1(&root, Some("0123456789abcdef0123"));
+        let s: Saved<Settings> = Saved::open(root.join("state/settings.json"));
+        assert_eq!(s.get().theme, "theme.v12-daylight");
+        let p: Saved<PrivacyLockConfig> = Saved::open(root.join("state/privacy.json"));
+        assert!(p.get().has_passcode());
+        assert_eq!(evuios_vehicle::Ledger::open(root.join("state/vehicle-ledger.json")).restores(), [("GUI_otaBlocked".into(), "false".into())]);
+        assert!(root.join("data/evui.sentry-viewer@0123456789abcdef").exists() && root.join("state/index.v1.json").exists());
+
+        for f in ["settings.json", "privacy.json", "privacy.json.bak"] {
+            let _ = std::fs::remove_file(root.join("state").join(f));
+        }
+        std::fs::write(root.join("state/index.json"), "{half").unwrap();
+        migrate_v1(&root, None);
+        assert!(Saved::<PrivacyLockConfig>::open(root.join("state/privacy.json")).damaged);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repeated_use_is_counted_instead_of_flooding_the_log() {
+        let a = Audit::open(std::env::temp_dir().join(format!("evuios-audit-{}.json", std::process::id())));
+        let e = |at, d: &str| AuditEntry { at, app_id: "a.x".into(), app_name: "x".into(), cap: Some(Cap::Location), decision: d.into(), detail: "".into(), times: 1 };
+        for t in 0..50 {
+            a.add(e(t, "allowed"));
+        }
+        a.add(e(60, "denied"));
+        a.add(e(2000, "allowed"));
+        let l = a.list();
+        assert_eq!(l.iter().map(|x| x.times).collect::<Vec<_>>(), [1, 1, 50]);
+        for n in 0..1000 {
+            a.add(AuditEntry { app_id: "a.y".into(), detail: n.to_string(), ..e(3000, "allowed") });
+        }
+        let l = a.list();
+        assert_eq!((l.len(), l.iter().filter(|x| x.app_id == "a.x").count(), l[0].detail.as_str()), (AUDIT_ENTRIES, 3, "999"));
+    }
+}

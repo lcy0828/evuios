@@ -1,0 +1,7 @@
+# TLS contains a little C and assembly. For the car (static musl) any clang can compile it; the headers of
+# that system are not needed. Values from the environment take precedence.
+[env]
+CC_x86_64_unknown_linux_musl = "clang"
+CFLAGS_x86_64_unknown_linux_musl = "-U__musl__ -D__MM_MALLOC_H -nostdlibinc -DRING_CORE_NOSTDLIBINC=1"
+CC_aarch64_unknown_linux_musl = "clang"
+CFLAGS_aarch64_unknown_linux_musl = "-U__musl__ -nostdlibinc -DRING_CORE_NOSTDLIBINC=1"

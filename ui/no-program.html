@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>程序没有运行</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  body { display: grid; place-content: center; justify-items: center; gap: 16px; min-height: 100vh; margin: 0; padding: 24px; text-align: center; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0; }
+  p { margin: 0; max-width: 34em; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1 id="title">正在启动</h1>
+<p class="evui-muted" id="why"></p>
+<button class="evui-btn" id="go" hidden></button>
+<p class="evui-muted" id="note"></p>
+<script>
+// 应用的页面由它自带的程序提供，而程序没有回答。程序一运行就重新打开原来的页面。
+const $ = (id) => document.getElementById(id);
+const { why } = window.__WHY__;
+let down = !why; // 没有在运行，而不是运行着却不回答
+function show(title, text, button) {
+  $('title').textContent = document.title = title;
+  $('why').textContent = text;
+  $('go').textContent = button;
+  $('go').hidden = false;
+}
+async function look() {
+  const s = await evuios.native.status().catch(() => null);
+  if (s?.running && down) return location.reload();
+  if (s) down = !s.running;
+  if (s?.running) show('程序没有回应', why, '再试一次');
+  else if (s?.waiting) show('需要最高权限', '允许后才能打开这个应用。', '去允许');
+  else if (s) show('程序没有在运行', s.reason ?? '', '启动');
+  setTimeout(look, 1000);
+}
+$('go').onclick = async () => {
+  if (!down) return location.reload();
+  $('go').disabled = true;
+  $('note').textContent = '';
+  await evuios.native.control('start').catch((e) => { $('note').textContent = e.message; });
+  $('go').disabled = false;
+};
+look();
+</script>
+</body>
+</html>

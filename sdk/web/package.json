@@ -1,0 +1,17 @@
+{
+  "name": "@evuios/sdk",
+  "version": "1.0.0",
+  "description": "EvuiOS 应用的网页 SDK",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/evuios.mjs",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/global.ts --bundle --minify --target=chrome120 --charset=utf8 --outfile=dist/evuios.js && esbuild src/index.ts --bundle --minify --target=chrome120 --charset=utf8 --format=esm --outfile=dist/evuios.mjs && tsc --emitDeclarationOnly --declaration --outDir dist && node surface.mjs && cp styles/evuios.css dist/evuios.css"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3"
+  }
+}

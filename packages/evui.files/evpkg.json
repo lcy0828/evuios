@@ -1,0 +1,27 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.files",
+  "name": "文件和终端",
+  "version": "1.0.1",
+  "author": "EvuiOS",
+  "summary": "看、改、复制车上和 U 盘里的文件，也能直接执行命令",
+  "icon": "icon.svg",
+  "category": "工具",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "accepts": [{ "id": "keep", "title": "存到车机或 U 盘", "types": ["image/*", "video/*", "audio/*", "text/*", "application/*"] }],
+  "gives": [{ "id": "pick", "title": "从车机或 U 盘里选一个", "types": ["image/*", "video/*", "audio/*", "text/*", "application/*"] }],
+  "native": { "service": "native/files", "root": true, "port": 49622 },
+  "permissions": {
+    "required": [
+      { "cap": "root", "reason": "管理车上和 U 盘里的文件，执行你输入的命令" }
+    ],
+    "optional": [
+      { "cap": "notify", "reason": "复制、解压完成时提醒你" }
+    ]
+  },
+  "store": {
+    "description": "把 U 盘里的录像拷到车机里，看一眼日志，改一个配置文件，从手机放几首歌进来，都在这里做。\n\n文件：复制、移动、改名、压缩和解压，删掉的先进回收站，30 天内都能放回去。图片、视频、音乐和文字点一下就能看，文字可以直接改。能算出每个文件夹占了多少空间，也能按名字查找。\n\n终端：在车机上用自带的整套键盘，可以同时开几个，关掉页面也不会断。常用的命令点一下就能运行，也能存自己的。\n\n车机上可以把两边并排放，手机和电脑上也能打开。\n\n能看到整台车机，所以要用最高权限。车机自己的系统文件夹、正在用的磁盘不会被误删。",
+    "changelog": "第一个版本"
+  }
+}

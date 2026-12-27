@@ -1,10 +1,12 @@
 #pragma once
-// MIT License - EvuiOS Native QtCar Bridge
-// Runtime ELF NT_GNU_BUILD_ID guard for Tesla INFOZ `2026.26.300.12` (`QtCar`, Qt 4.8.7).
+// EvuiOS native QtCar bridge.
+// Reads which build of the car's interface (`QtCar`, Qt 4.8.7) we are loaded into.
 
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+
+#include "car_table.hpp"
 
 #if defined(__linux__)
 #include <elf.h>
@@ -12,12 +14,6 @@
 #endif
 
 namespace evuios::qtcar {
-
-struct ExpectedBuildIds {
-    std::string_view qtcar_gui_hex;
-    std::string_view qtcar_framework_hex;
-    std::string_view qtcore_hex;
-};
 
 #if defined(__linux__)
 namespace detail {
@@ -54,38 +50,32 @@ inline bool read_gnu_build_id(const dl_phdr_info* info, char out[41]) noexcept {
     return false;
 }
 
-struct MatchCtx {
-    ExpectedBuildIds expected;
-    bool gui_ok = false;
-    bool fw_ok = false;
-    bool qt_ok = false;
+struct FindCtx {
+    HostBuildIds ids;
     bool bad = false;
 };
 
 inline int phdr_cb(dl_phdr_info* info, size_t, void* data) noexcept {
-    auto* ctx = static_cast<MatchCtx*>(data);
+    auto* ctx = static_cast<FindCtx*>(data);
     if (!info->dlpi_name || !info->dlpi_name[0]) return 0;
-    std::string_view p(info->dlpi_name);
-    char hex[41]{};
-    if (p.find("libQtCarGUI.so") != std::string_view::npos) {
-        if (read_gnu_build_id(info, hex) && ctx->expected.qtcar_gui_hex == hex) ctx->gui_ok = true;
-        else ctx->bad = true;
-    } else if (p.find("libQtCarUIFramework.so") != std::string_view::npos) {
-        if (read_gnu_build_id(info, hex) && ctx->expected.qtcar_framework_hex == hex) ctx->fw_ok = true;
-        else ctx->bad = true;
-    } else if (p.find("libQtCore.so.4") != std::string_view::npos) {
-        if (read_gnu_build_id(info, hex) && ctx->expected.qtcore_hex == hex) ctx->qt_ok = true;
-        else ctx->bad = true;
-    }
+    const std::string_view p(info->dlpi_name);
+    char* out = p.find("libQtCarGUI.so") != p.npos          ? ctx->ids.gui
+                : p.find("libQtCarUIFramework.so") != p.npos ? ctx->ids.framework
+                : p.find("libQtCore.so.4") != p.npos         ? ctx->ids.qt
+                                                             : nullptr;
+    if (!out) return 0;
+    // The same library twice: nobody knows which one is used.
+    ctx->bad = out[0] != '\0' || !read_gnu_build_id(info, out);
     return ctx->bad ? 1 : 0;
 }
 
 } // namespace detail
 
-inline bool verify_qtcar_build_ids(const ExpectedBuildIds& expected) noexcept {
-    detail::MatchCtx ctx{expected};
+inline bool read_host_build_ids(HostBuildIds& out) noexcept {
+    detail::FindCtx ctx;
     dl_iterate_phdr(detail::phdr_cb, &ctx);
-    return !ctx.bad && ctx.gui_ok && ctx.fw_ok && ctx.qt_ok;
+    out = ctx.ids;
+    return !ctx.bad && out.gui[0] && out.framework[0] && out.qt[0];
 }
 #endif
 

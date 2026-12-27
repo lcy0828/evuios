@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-MIT License - EvuiOS Offline ELF64 `.dynsym` Verifier against Tesla INFOZ `2026.26.300.12` RootFS.
+MIT License - EvuiOS Offline ELF64 `.dynsym` Verifier against Tesla INFOZ `2026.26.200.11` RootFS.
 Verifies `libEvuiOsHubView.so` exports ONLY `LoadPlugin` + `evuios_qtcar_register_apps_dir`
 and 100% of its undefined symbols exist in QtCar's loaded libraries.
 """
@@ -76,12 +76,12 @@ def main() -> int:
 
     missing = sorted(s for s in p_undef if s not in host_exports)
     if missing:
-        print(f"FAIL: {len(missing)} unresolved symbols against 2026.26.300.12 RootFS: {missing}", file=sys.stderr)
+        print(f"FAIL: {len(missing)} unresolved symbols against 2026.26.200.11 RootFS: {missing}", file=sys.stderr)
         return 1
 
     print(
         f"PASS: {plugin.name} exports {sorted(required)} and all {len(p_undef)} required "
-        f"C++/Qt4/QtCar/glibc symbols matched Tesla 2026.26.300.12 RootFS 100%."
+        f"C++/Qt4/QtCar/glibc symbols matched Tesla 2026.26.200.11 RootFS 100%."
     )
     return 0
 

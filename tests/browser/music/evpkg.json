@@ -1,0 +1,10 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.browser-music",
+  "name": "测试音乐",
+  "version": "1.0.0",
+  "platform": { "api": 1 },
+  "ui": { "driving": "allowed" },
+  "provides": { "actions": [{ "id": "add", "title": "加入播放列表", "input": { "type": "json" } }] },
+  "permissions": { "required": [{ "cap": "media_keys", "reason": "切歌" }, { "cap": "vin", "reason": "测试" }] }
+}

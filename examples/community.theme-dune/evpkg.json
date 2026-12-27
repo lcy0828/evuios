@@ -1,0 +1,28 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.theme-dune",
+  "name": "沙丘琥珀",
+  "version": "2.0.0",
+  "author": "EvuiOS 示例",
+  "summary": "暖褐底色配琥珀金，夜里不刺眼",
+  "icon": "icon.svg",
+  "category": "主题",
+  "platform": { "api": 1 },
+  "theme": {
+    "is_light": false,
+    "bg": "#14110e",
+    "surface": "#1c1713",
+    "card": "#251e18",
+    "card_active": "#322820",
+    "border": "rgba(251, 191, 36, 0.13)",
+    "text": "#faf5ef",
+    "muted": "#a89a8c",
+    "primary": "#d97706",
+    "radius_card": "16px",
+    "radius_btn": "10px"
+  },
+  "store": {
+    "description": "只有一个 evpkg.json 的主题示例。启用后，首页、设置和所有应用一起换色。",
+    "changelog": "改用 v2 格式"
+  }
+}

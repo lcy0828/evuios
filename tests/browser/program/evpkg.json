@@ -1,0 +1,11 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.browser-program",
+  "version": "1.0.0",
+  "name": "程序测试",
+  "summary": "只用于自动测试：页面由自带的程序提供",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "native": { "service": "service/run.mjs", "port": 49715 },
+  "provides": { "service": { "title": "问候", "paths": ["/hello", "/ws"] } }
+}

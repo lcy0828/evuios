@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "cars": [
+    {
+      "firmware": ["2026.26.200.11"],
+      "gui": "c21fcac2164ca9884cc31bef9b8083fc172442c0",
+      "framework": "53113154a44b964212a9d756792645ac682ded0b",
+      "qt": "118ff227547a3546149b26cb24839423503523a1",
+      "view_size": 2408,
+      "frame": [0, 60, 1920, 1040],
+      "wheel": { "next": 152, "prev": 256, "press": 360 },
+      "reads": {
+        "gear": ["VAPI_shiftState"],
+        "speed": ["VAPI_vehicleSpeed"],
+        "soc": ["VAPI_usableBatteryLevel", "VAPI_batteryLevel"],
+        "day_mode": ["GUI_dayMode"],
+        "display": ["CD_displayState"],
+        "blind_spot": ["GUI_blindspotCameraShowing"],
+        "latitude": ["LOC_estimatedLat"],
+        "longitude": ["LOC_estimatedLon"]
+      },
+      "acts": {
+        "vent_windows": { "write": ["GUI_windowRequest", "24320"] },
+        "close_windows": { "write": ["GUI_windowRequest", "12032"] },
+        "open_charge_port": { "write": ["GUI_chargePortDoorRequest", "true"], "done": ["VAPI_chargePortDoor", "true"] },
+        "open_rear_trunk": { "write": ["GUI_rearTrunkRequest", "Pressed"], "done": ["VAPI_doorState", "&32"] },
+        "open_frunk": { "write": ["GUI_frontTrunkRequest", "Pressed"], "done": ["VAPI_frontTrunkLatch", "true"] },
+        "lock_doors": { "write": ["GUI_lockRequest", "Lock"] },
+        "unlock_doors": { "write": ["GUI_lockRequest", "Unlock"] }
+      }
+    }
+  ]
+}

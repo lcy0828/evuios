@@ -1,0 +1,28 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.home-light",
+  "name": "家里的灯",
+  "version": "1.0.0",
+  "author": "EvuiOS 示例",
+  "summary": "在车里开关家里的一盏灯",
+  "icon": "icon.svg",
+  "category": "生活",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "permissions": {
+    "required": [{ "cap": "devices", "reason": "开关你选定的那一盏灯" }],
+    "optional": [{ "cap": "places", "reason": "打开“到家自动开灯”后，用来知道你到家了" }]
+  },
+  "devices": [{ "id": "light", "title": "智能开关", "find": ["_shelly._tcp", "_http._tcp"] }],
+  "automations": [{
+    "id": "arrive", "title": "天黑到家时自动开灯",
+    "on": { "signal": "place.home", "becomes": true },
+    "if": [{ "signal": "vehicle.day_mode", "eq": false }],
+    "do": [{ "call": "devices.fetch", "params": { "id": "light", "path": "/relay/0?turn=on", "wait_s": 180 } }],
+    "cooldown_s": 600
+  }],
+  "store": {
+    "description": "只用 HTML 写的示例：在清单里说明想连接什么设备，由车主选定是哪一台；“到家自动开灯”只在清单里写了一条规则，没有写后台程序。按 Shelly 智能开关公开的本地接口编写，换成别的设备只需改几行。",
+    "changelog": "首个版本"
+  }
+}

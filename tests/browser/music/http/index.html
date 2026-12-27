@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>测试音乐</title><link rel="stylesheet" href="/sdk/v1/evuios.css"></head>
+<body>
+<button id="play">播放</button>
+<script>
+// 只用网页标准写法，没有用到 EvuiOS 的接口。
+const rate = 8000, n = rate * 30, v = new DataView(new ArrayBuffer(44 + n));
+const text = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+text(0, 'RIFF'); v.setUint32(4, 36 + n, true); text(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); text(36, 'data'); v.setUint32(40, n, true);
+for (let i = 0; i < n; i++) v.setUint8(44 + i, 128 + 8 * Math.sin(i / 4));
+const audio = new Audio(URL.createObjectURL(new Blob([v], { type: 'audio/wav' })));
+let track = 1;
+const name = () => { navigator.mediaSession.metadata = new MediaMetadata({ title: `第 ${track} 首`, artist: '测试' }); };
+navigator.mediaSession.setActionHandler('nexttrack', () => { track++; name(); });
+document.querySelector('#play').onclick = () => { name(); audio.play(); };
+const seen = [];
+document.addEventListener('visibilitychange', () => seen.push(document.visibilityState));
+</script>
+</body>
+</html>

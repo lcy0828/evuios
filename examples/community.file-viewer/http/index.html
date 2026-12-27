@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>看文件</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  main { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  .scroll { overflow: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--evui-border); white-space: nowrap; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+  img, video { display: block; max-width: 100%; max-height: 72vh; margin: 0 auto; border-radius: 12px; }
+</style>
+</head>
+<body>
+<main class="evui-stack">
+  <header class="evui-row">
+    <h1 class="evui-title evui-grow" id="title">看文件</h1>
+    <button class="evui-btn evui-btn-primary" id="ask">打开手机里的</button>
+  </header>
+  <p class="evui-muted" id="from">在别的应用里点“导出”或“分享”，再选“看文件”，内容就会显示在这里。</p>
+  <div class="evui-card scroll" id="view" hidden></div>
+</main>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+
+/** 一行一行读，引号里的逗号和换行不算分隔。 */
+function csv(text) {
+  const rows = [[]];
+  for (const [, sep, quoted, plain] of text.replace(/^\ufeff/, '').matchAll(/(^|,|\r?\n)(?:"((?:[^"]|"")*)"|([^,\r\n]*))/g)) {
+    if (sep.includes('\n')) rows.push([]);
+    rows.at(-1).push(quoted?.replaceAll('""', '"') ?? plain);
+  }
+  return rows.filter((r) => r.length > 1 || r[0]);
+}
+
+function table(rows) {
+  const t = document.createElement('table');
+  rows.forEach((row, i) => {
+    const line = t.insertRow();
+    for (const cell of row) line.append(Object.assign(document.createElement(i ? 'td' : 'th'), { textContent: cell }));
+  });
+  return t;
+}
+
+async function show(item) {
+  const [group] = item.type.split('/');
+  $('title').textContent = item.title;
+  $('from').textContent = `来自“${item.from.name}”`;
+  $('view').hidden = false;
+  if (group === 'image' || group === 'video') {
+    $('view').replaceChildren(Object.assign(document.createElement(group === 'image' ? 'img' : 'video'), { src: item.file.url, controls: true }));
+    return;
+  }
+  const text = item.data ?? await (await fetch(item.file.url)).text();
+  $('view').replaceChildren(item.type === 'text/csv' ? table(csv(text)) : Object.assign(document.createElement('pre'), { textContent: text }));
+}
+
+$('ask').hidden = !evuios.app.inCar;
+$('ask').onclick = async () => {
+  try {
+    await show(await evuios.share.ask({ types: ['image/*', 'video/*', 'text/csv'], title: '照片、视频或表格' }));
+  } catch (e) {
+    if (e.code !== 'cancelled_by_owner') $('from').textContent = e.message;
+  }
+};
+const item = await evuios.share.receive();
+if (item) await show(item);
+</script>
+</body>
+</html>

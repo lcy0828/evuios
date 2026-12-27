@@ -1,0 +1,13 @@
+[package]
+name = "evuios-plugin"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "EvuiOS 插件的 Rust SDK"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Not part of the platform's workspace: it is compiled for wasm32 inside other people's projects.
+[workspace]

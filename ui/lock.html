@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/icon/evuios">
+<title>EvuiOS 已锁定</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<link rel="stylesheet" href="/system.css">
+</head>
+<body class="message">
+<h1 id="title">输入隐私密码</h1>
+<p class="evui-muted" id="text"></p>
+<form id="form" class="evui-stack" style="width:300px">
+  <input class="evui-input" id="pass" type="password" inputmode="numeric" autocomplete="off" aria-label="隐私密码" style="text-align:center;font-size:24px;letter-spacing:6px">
+  <div class="keys" id="keys"></div>
+  <button class="evui-btn evui-btn-primary">解锁</button>
+</form>
+<script src="/system.js"></script>
+<script>
+const say = (t) => { $('#text').textContent = t; };
+if (SYS.reason === 'setup_in_car') {
+  $('#title').textContent = '还不能远程打开';
+  say('请先设一个隐私密码：在车机的 EvuiOS 设置里，或者用同一个 Tailscale 网络里的手机、电脑打开。');
+  $('#form').hidden = true;
+} else if (SYS.reason === 'setup') {
+  $('#title').textContent = '设一个隐私密码';
+  say('以后从手机或电脑打开都要输入它，4 到 32 位。忘了只能用电脑连上车机重设。');
+  const [one, two] = ['新密码', '再输一次'].map((t) => h('input', { class: 'evui-input', type: 'password', autocomplete: 'new-password', 'aria-label': t, placeholder: t }));
+  const go = h('button', { class: 'evui-btn evui-btn-primary' }, '设好并打开');
+  $('#form').replaceChildren(one, two, go);
+  $('#form').onsubmit = async (e) => {
+    e.preventDefault();
+    const pass = one.value.trim();
+    if ([...pass].length < 4 || [...pass].length > 32) return say('隐私密码应为 4 到 32 位');
+    if (pass !== two.value.trim()) return say('两次输入的不一样，请再输一次');
+    go.disabled = true;
+    const r = await fetch('/api/v2/privacy/first', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passcode: pass }) }).catch(() => null);
+    if (r?.ok) return location.reload();
+    go.disabled = false;
+    say((await r?.json().catch(() => null))?.error?.message ?? '连接断开，请重试');
+  };
+} else if (SYS.reason === 'damaged') {
+  $('#title').textContent = '隐私密码文件已损坏';
+  say('为了安全，EvuiOS 保持锁定。请通过 SSH 删除 state/privacy.json 和 state/privacy.json.bak，再在车机上重新设置。');
+  $('#form').hidden = true;
+} else {
+  const input = $('#pass');
+  for (const k of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '清空', '0', '⌫']) {
+    $('#keys').append(h('button', { type: 'button', class: 'evui-btn', onclick: () => {
+      input.value = k === '清空' ? '' : k === '⌫' ? input.value.slice(0, -1) : input.value + k;
+    } }, k));
+  }
+  $('#form').onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await fetch('/api/v2/privacy/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passcode: input.value }) }).catch(() => null);
+    if (r?.ok) return location.reload();
+    say((await r?.json().catch(() => null))?.error?.message ?? '连接断开，请重试');
+    input.value = '';
+  };
+}
+</script>
+</body>
+</html>

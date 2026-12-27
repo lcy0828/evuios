@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>文件和终端</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="modes" id="modes" role="tablist" aria-label="看什么">
+    <button role="tab" data-mode="files">文件</button>
+    <button role="tab" data-mode="term">终端</button>
+    <button role="tab" data-mode="both">并排</button>
+  </div>
+</header>
+<main id="main" data-mode="files">
+  <section id="files"></section>
+  <div id="split" role="separator" aria-label="拖动改变两边的宽度"><i></i></div>
+  <section id="term"></section>
+  <button id="tasks" hidden></button>
+  <div id="offline" hidden>和车机断开了，正在重新连接…</div>
+  <div id="stop" hidden></div>
+</main>
+<div id="keys" hidden></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

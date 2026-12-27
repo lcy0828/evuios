@@ -1,0 +1,22 @@
+# “文件和终端”里的终端打开时先读这个文件。想加自己的设置，写在 $EVUI_OWN 指的文件里。
+[ -r ~/.bashrc ] && . ~/.bashrc
+# 打中文不错位，要有 UTF-8 的语言环境。没有 C.UTF-8 的系统上换一个有的。
+x=中
+if [ ${#x} -ne 1 ]; then for LANG in $(ls /usr/lib/locale 2>/dev/null) en_US.UTF-8 zh_CN.UTF-8 C.UTF-8; do [ ${#x} -eq 1 ] && break; done; fi
+unset x
+PS1='\[\e[1;32m\]\u@tesla\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+HISTSIZE=5000 HISTFILESIZE=5000 HISTCONTROL=ignoreboth
+shopt -s histappend checkwinsize 2>/dev/null
+# 每条命令执行完就记下来，几个终端都能翻到。
+PROMPT_COMMAND='history -a'
+export LS_COLORS='di=1;34:ln=36:ex=32:*.zip=31:*.gz=31:*.tar=31:*.jpg=35:*.png=35:*.mp4=35' LESS='-R'
+if ls --color=auto / >/dev/null 2>&1; then alias ls='ls --color=auto'; fi
+if echo x | grep --color=auto x >/dev/null 2>&1; then alias grep='grep --color=auto'; fi
+alias ll='ls -alh' la='ls -A'
+bind 'set enable-bracketed-paste on' 2>/dev/null
+# 填进来的命令不要反白，看着像选中了。
+bind 'set enable-active-region off' 2>/dev/null
+bind '"\e[5~": history-search-backward' 2>/dev/null
+bind '"\e[6~": history-search-forward' 2>/dev/null
+[ -r "$EVUI_OWN" ] && . "$EVUI_OWN"
+unset EVUI_OWN

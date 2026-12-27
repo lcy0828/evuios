@@ -1,0 +1,25 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.camp-panel",
+  "name": "露营面板",
+  "version": "2.0.0",
+  "author": "EvuiOS 示例",
+  "summary": "一键通风、关窗和打开充电口",
+  "icon": "icon.svg",
+  "category": "生活",
+  "platform": { "api": 1, "features": ["vehicle.body"] },
+  "ui": { "entry": "index.html" },
+  "permissions": {
+    "required": [
+      { "cap": "vehicle.state", "reason": "显示电量，没停稳时不能点“打开充电口”" }
+    ],
+    "optional": [
+      { "cap": "body.windows", "reason": "点“通风”或“关窗”时使用" },
+      { "cap": "body.charge_port", "reason": "点“打开充电口”时使用" }
+    ]
+  },
+  "store": {
+    "description": "用 TypeScript 写的示例：读车辆状态、按需申请权限、执行车身动作。每类动作第一次执行时，由系统问车主。",
+    "changelog": "用 v2 接口重写"
+  }
+}

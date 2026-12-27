@@ -1,0 +1,35 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.remote",
+  "name": "远程",
+  "version": "1.0.2",
+  "author": "EvuiOS",
+  "summary": "在手机和电脑上看车机屏幕、看哨兵、用命令行",
+  "icon": "icon.svg",
+  "category": "工具",
+  "platform": {
+    "api": 1
+  },
+  "ui": {
+    "entry": "index.html"
+  },
+  "native": {
+    "service": "native/remote",
+    "root": true,
+    "port": 49603
+  },
+  "permissions": {
+    "required": [
+      {
+        "cap": "root",
+        "reason": "让你的手机和电脑连进来，把车机屏幕传过去，打开命令行"
+      }
+    ],
+    "optional": [
+      {
+        "cap": "apps",
+        "reason": "从这里打开哨兵记录仪、文件和终端"
+      }
+    ]
+  }
+}

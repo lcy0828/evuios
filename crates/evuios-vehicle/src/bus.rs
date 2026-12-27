@@ -1,0 +1,544 @@
+//! The car without anything of ours inside its own interface. Its system has a service, `com.tesla.Debug`,
+//! that reads and writes every signal by name; the car's own scripts go through it too. It does not say when
+//! one changes, so this looks again and again.
+//!
+//! For the rest of EvuiOS it is one more plugin, with the same words on the same kind of connection. As soon
+//! as the real one is there, it steps back.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Error, ErrorKind, Read, Result};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use evpkg_spec::car::{READS, bit};
+use evpkg_spec::{Act, CarModel};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+
+use crate::dbus::{Answer, Bus, Whom};
+use crate::{VehicleService, WRITABLE_SIGNALS};
+
+const SOCKET: &str = "var/run/dbus/system_bus_socket";
+const CAR: Whom = Whom { service: "com.tesla.Debug", path: "/Debug", interface: "com.tesla.Debug" };
+/// As often as the plugin looks.
+const TURN: Duration = Duration::from_millis(250);
+/// Every so many turns: whatever is not gear or speed, all there is while the car sleeps, and what the car
+/// did not have before, because its parts start one after the other.
+const REST: u32 = 8;
+const ASLEEP: u32 = 4;
+const MISSING: u32 = 240;
+const LATE: Duration = Duration::from_secs(1);
+/// The state of sentry mode. Only to read: written, it would say so and nobody would keep watch.
+const SENTRY: &str = "GUI_sentryModeState";
+/// Why the car would not switch it on now, or nothing.
+const SENTRY_REFUSED: &str = "GUI_sentryModeUnavailableReason";
+/// Those of its words an owner can do something about.
+const REASONS: &[&str] = &["low_soc", "updating", "dog_mode", "party", "valet_mode", "not_parked"];
+/// Where the car's voice assistant has it switched.
+const ASSISTANT: Whom = Whom { service: "com.tesla.CarAssistControls", path: "/CarAssistControls", interface: "com.tesla.CarAssistControls" };
+/// What it says instead of where the car is. The car's own interface knows, so the plugin does.
+const HIDDEN: &str = "<redacted>";
+const RETRY: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(5) };
+
+pub fn is_there(root: &Path) -> bool {
+    root.join(SOCKET).exists()
+}
+
+/// Until the process ends. `which`: the car, and the number of the table it is from.
+pub async fn run(service: Arc<VehicleService>, root: PathBuf, which: impl Fn() -> (u32, CarModel)) {
+    let mut told = String::new();
+    loop {
+        let since = Instant::now();
+        if !service.is_connected()
+            && let Err(e) = report(&service, &root, &which).await
+        {
+            // The same every few seconds would only fill the log.
+            let e = e.to_string();
+            if e != told {
+                tracing::info!(e, "no signals from the car's system bus");
+                told = e;
+            }
+        }
+        // What has worked until now deserves another try at once.
+        tokio::time::sleep(if since.elapsed() > RETRY { TURN } else { RETRY }).await;
+    }
+}
+
+/// Ends without an error when somebody else reports.
+async fn report(service: &Arc<VehicleService>, root: &Path, which: &impl Fn() -> (u32, CarModel)) -> Result<()> {
+    let bus = in_time(Bus::connect(&root.join(SOCKET))).await?;
+    let (table, model) = which();
+    let mut car = Car { bus, table, model, has: BTreeSet::new(), said: BTreeMap::new(), dark_since: None, vin: vin(&root.join("var/etc/vin")) };
+    car.find(4).await?;
+    let (ours, theirs) = UnixStream::pair()?;
+    tokio::spawn(service.clone().serve(theirs, true));
+    let (rd, mut wr) = ours.into_split();
+    let mut orders = BufReader::new(rd).lines();
+    let mut turns = tokio::time::interval(TURN);
+    turns.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (mut turn, mut tell) = (0, vec![car.hello()]);
+    loop {
+        for v in tell.drain(..) {
+            if wr.write_all(format!("{v}\n").as_bytes()).await.is_err() {
+                return Ok(());
+            }
+        }
+        tell = tokio::select! {
+            order = orders.next_line() => {
+                let Ok(Some(order)) = order else { return Ok(()) };
+                let order: Value = serde_json::from_str(&order).unwrap_or_default();
+                if order["cmd"] == "table" {
+                    (car.table, car.model) = which();
+                    car.has.clear();
+                    car.said.clear();
+                    car.find(4).await?;
+                    vec![car.hello()]
+                } else {
+                    vec![car.obey(&order).await?]
+                }
+            }
+            _ = turns.tick() => {
+                turn += 1;
+                car.look(turn).await?
+            }
+        };
+    }
+}
+
+async fn in_time<T>(f: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(LATE, f).await.unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))
+}
+
+struct Car {
+    bus: Bus,
+    table: u32,
+    model: CarModel,
+    /// The signals that are really there.
+    has: BTreeSet<String>,
+    /// What each of [`READS`] was the last time.
+    said: BTreeMap<&'static str, Option<String>>,
+    dark_since: Option<Instant>,
+    vin: String,
+}
+
+impl Car {
+    async fn ask(&mut self, member: &str, each: &[&[&str]]) -> Result<Vec<Answer>> {
+        let said = in_time(self.bus.ask(&CAR, member, each)).await?;
+        said.into_iter().collect::<Option<_>>().ok_or_else(|| Error::new(ErrorKind::NotConnected, "com.tesla.Debug does not answer"))
+    }
+
+    /// Looks for what it does not know of yet and answers whether there was any. The car's own scripts try
+    /// four times before they say that something does not exist.
+    async fn find(&mut self, tries: u32) -> Result<bool> {
+        let acts = self.model.acts.values().flat_map(|a| std::iter::once(&a.write).chain(&a.done)).map(|s| s[0].as_str());
+        let all = self.model.reads.values().flatten().map(String::as_str).chain(acts).chain(WRITABLE_SIGNALS.iter().map(|(k, _)| *k)).chain([SENTRY]);
+        let mut left: BTreeSet<String> = all.filter(|n| !self.has.contains(*n)).map(str::to_owned).collect();
+        let before = self.has.len();
+        for i in 0..tries {
+            if left.is_empty() {
+                break;
+            }
+            if i > 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let names: Vec<[&str; 1]> = left.iter().map(|n| [n.as_str()]).collect();
+            let said = self.ask("get_data_value", &names.iter().map(|n| &n[..]).collect::<Vec<_>>()).await?;
+            let there: BTreeSet<String> = left.iter().zip(said).filter(|(_, a)| a.yes && a.text != HIDDEN).map(|(n, _)| n.clone()).collect();
+            left.retain(|n| !there.contains(n));
+            self.has.extend(there);
+        }
+        Ok(self.has.len() > before)
+    }
+
+    /// What this one is called here.
+    fn name(&self, what: &str) -> Option<&str> {
+        self.model.reads.get(what)?.iter().find(|n| self.has.contains(*n)).map(String::as_str)
+    }
+
+    fn can(&self, a: &Act) -> bool {
+        self.has.contains(&a.write[0]) && a.done.as_ref().is_none_or(|d| self.has.contains(&d[0]))
+    }
+
+    fn hello(&self) -> Value {
+        let missing = READS.iter().copied().filter(|w| self.name(w).is_none());
+        let settings = WRITABLE_SIGNALS.iter().map(|(k, _)| *k).filter(|k| !self.has.contains(*k));
+        // The buttons on the steering wheel can only be heard inside the car's interface.
+        let missing: Vec<&str> = missing.chain(["wheel"]).chain(settings).collect();
+        let sentry = self.has.contains(SENTRY).then_some(["sentry_on", "sentry_off"]);
+        let actions = self.model.acts.iter().filter(|(_, a)| self.can(a)).map(|(name, _)| name.as_str());
+        let actions: Vec<&str> = actions.chain(sentry.into_iter().flatten()).collect();
+        json!({"type": "hello", "table": self.table, "source": "bus", "frame": self.model.frame, "missing": missing, "actions": actions})
+    }
+
+    /// `None` for what the car does not know itself.
+    async fn read(&mut self, names: &[&str]) -> Result<Vec<Option<String>>> {
+        let each: Vec<[&str; 1]> = names.iter().map(|n| [*n]).collect();
+        let said = self.ask("get_data_value", &each.iter().map(|n| &n[..]).collect::<Vec<_>>()).await?;
+        Ok(said.into_iter().map(|a| Some(a.text).filter(|t| a.yes && !matches!(t.as_str(), "" | "<invalid>" | "@invalid" | HIDDEN))).collect())
+    }
+
+    async fn write(&mut self, name: &str, value: &str) -> Result<bool> {
+        // It takes them the way they stand in web addresses. The last two would be conditions.
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-.~".contains(&b);
+        let value: String = value.bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
+        Ok(self.ask("set_data_value", &[&[name, &value, "", ""]]).await?.iter().all(|a| a.yes))
+    }
+
+    async fn look(&mut self, turn: u32) -> Result<Vec<Value>> {
+        let mut tell = Vec::new();
+        if turn.is_multiple_of(MISSING) && self.find(1).await? {
+            tell.push(self.hello());
+        }
+        let is_known = |what| self.said.get(what).is_some_and(Option::is_some);
+        if turn > 1 && !is_known("gear") && !turn.is_multiple_of(ASLEEP) {
+            return Ok(tell);
+        }
+        let all = turn == 1 || turn.is_multiple_of(REST);
+        let mut wanted: Vec<(&'static str, String)> =
+            READS.iter().filter(|w| all || matches!(**w, "gear" | "speed")).filter_map(|w| Some((*w, self.name(w)?.to_owned()))).collect();
+        if all && self.has.contains(SENTRY) {
+            wanted.push(("sentry", SENTRY.into()));
+        }
+        let now = self.read(&wanted.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>()).await?;
+        self.said.extend(wanted.into_iter().map(|(what, _)| what).zip(now));
+
+        let said = |what: &str| self.said.get(what).and_then(Option::as_deref);
+        let on = said("display").and_then(lit);
+        self.dark_since = if on == Some(false) { self.dark_since.or_else(|| Some(Instant::now())) } else { None };
+        let degrees = |what| (said(what).and_then(number).unwrap_or(0.0) * 1e6).round() as i64;
+        tell.push(json!({
+            "type": "telemetry",
+            "gear": said("gear").map_or("unknown", gear),
+            "speed_kph": said("speed").and_then(kph),
+            "battery_soc_percent": said("soc").and_then(number).filter(|n| *n >= 0.0).map(|n| n.min(100.0).round() as u8),
+            "day_mode": said("day_mode").and_then(yes),
+            "display_on": on,
+            "display_off_seconds": self.dark_since.map_or(0, |t| t.elapsed().as_secs()),
+            "sentry": said("sentry").map(is_watching),
+            "vin": self.vin,
+            "lat_e6": degrees("latitude"),
+            "lon_e6": degrees("longitude"),
+        }));
+        Ok(tell)
+    }
+
+    async fn obey(&mut self, order: &Value) -> Result<Value> {
+        let text = |k: &str| order[k].as_str().unwrap_or_default();
+        if order["cmd"] == "body_action" {
+            let done = self.act(text("action")).await?;
+            return Ok(json!({"type": "body_ack", "id": order["id"], "ok": done.is_ok(), "done": done == Ok(true), "reason": done.err().unwrap_or_default()}));
+        }
+        let (key, value) = (text("key"), text("value"));
+        if !self.has.contains(key) {
+            return Ok(json!({"type": "dv_ack", "ok": false, "key": key, "reason": "dv_not_found"}));
+        }
+        let before = self.read(&[key]).await?.pop().flatten();
+        let ok = self.write(key, value).await?;
+        let now = self.read(&[key]).await?.pop().flatten();
+        Ok(json!({"type": "dv_ack", "ok": ok, "key": key, "reason": if ok { "" } else { "refused" }, "prev_known": before.is_some(), "prev": before.unwrap_or_default(),
+            "now_known": now.is_some(), "now": now.unwrap_or_default()}))
+    }
+
+    /// Whether it was so already, or why not.
+    async fn act(&mut self, action: &str) -> Result<std::result::Result<bool, &'static str>> {
+        if matches!(action, "sentry_on" | "sentry_off") {
+            return self.watch(action == "sentry_on").await;
+        }
+        let Some(Act { write: [signal, value], done }) = self.model.acts.get(action).filter(|a| self.can(a)).cloned() else {
+            return Ok(Err("signal_unavailable"));
+        };
+        // All of it now: whatever was so when the owner said yes may have changed since.
+        let ours = |what| self.name(what).map(str::to_owned);
+        let wanted = [ours("gear"), ours("speed"), done.as_ref().map(|d| d[0].clone())];
+        let mut said = self.read(&wanted.iter().flatten().map(String::as_str).collect::<Vec<_>>()).await?.into_iter();
+        let [in_gear, speed, state] = wanted.map(|name| name.and_then(|_| said.next().flatten()));
+        let is_parked = in_gear.as_deref().map(gear) == Some("park") && speed.as_deref().and_then(kph) == Some(0);
+        if !is_parked && evuios_api::body_action(action).is_none_or(|a| a.cap.requires_park()) {
+            return Ok(Err("interlock_not_parked"));
+        }
+        if let Some([_, want]) = &done {
+            match state.and_then(|t| says(&t, want)) {
+                Some(true) => return Ok(Ok(true)),
+                Some(false) => {}
+                // It could close what is open.
+                None => return Ok(Err("state_unknown")),
+            }
+        }
+        Ok(if self.write(&signal, &value).await? { Ok(false) } else { Err("refused") })
+    }
+
+    /// Not tried on a car yet (2026-12-27): the call and what it takes are read out of the car's own interface.
+    async fn watch(&mut self, on: bool) -> Result<std::result::Result<bool, &'static str>> {
+        let (Some(g), Some(s)) = (self.name("gear").map(str::to_owned), self.name("speed").map(str::to_owned)) else {
+            return Ok(Err("interlock_not_parked"));
+        };
+        let now = self.read(&[&g, &s, SENTRY]).await?;
+        if now[0].as_deref().map(gear) != Some("park") || now[1].as_deref().and_then(number) != Some(0.0) {
+            return Ok(Err("interlock_not_parked"));
+        }
+        let Some(current) = now[2].as_deref() else { return Ok(Err("state_unknown")) };
+        if is_watching(current) == on {
+            return Ok(Ok(true));
+        }
+        let done = in_time(self.bus.request(&ASSISTANT, "uiSentryModeSetting", &[("setting", if on { "enable" } else { "disable" })])).await?;
+        // The assistant would say it aloud, so ask what was in the way.
+        let refused = if on { self.read(&[SENTRY_REFUSED]).await?.pop().flatten() } else { None };
+        Ok(match REASONS.iter().find(|r| refused.as_deref() == Some(**r)) {
+            Some(&"not_parked") => Err("interlock_not_parked"),
+            Some(r) => Err(r),
+            None if done => Ok(false),
+            None => Err("refused"),
+        })
+    }
+}
+
+/// `Off`, or one of several ways to keep watch.
+fn is_watching(t: &str) -> bool {
+    t != "Off"
+}
+
+// The same as in `qtcar-bridge/evuios_hub_view.cpp`. What nobody can make sense of is not known.
+
+fn gear(t: &str) -> &'static str {
+    match t {
+        "P" => "park",
+        "R" => "reverse",
+        "N" => "neutral",
+        "D" => "drive",
+        _ => [("Park", "park"), ("Reverse", "reverse"), ("Neutral", "neutral"), ("Drive", "drive")].iter().find(|(w, _)| t.contains(w)).map_or("unknown", |(_, g)| g),
+    }
+}
+
+fn number(t: &str) -> Option<f64> {
+    t.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+/// From miles per hour.
+fn kph(t: &str) -> Option<u16> {
+    number(t).filter(|n| *n >= 0.0).map(|n| (n * 1.609_344).round() as u16)
+}
+
+fn yes(t: &str) -> Option<bool> {
+    match t {
+        "true" | "True" | "1" | "On" | "Active" => Some(true),
+        "false" | "False" | "0" | "Off" | "Inactive" => Some(false),
+        _ => None,
+    }
+}
+
+fn lit(t: &str) -> Option<bool> {
+    number(t).map(|n| n != 0.0).or_else(|| yes(t))
+}
+
+/// Whether it is what `done` in the car table asks for.
+fn says(t: &str, want: &str) -> Option<bool> {
+    match (bit(want), yes(want)) {
+        (Some(b), _) => t.parse::<u32>().ok().map(|n| n & b != 0),
+        (None, Some(w)) => yes(t).map(|t| t == w),
+        (None, None) => Some(t == want),
+    }
+}
+
+/// What the car has written down about itself.
+fn vin(file: &Path) -> String {
+    let mut text = Vec::new();
+    let _ = std::fs::File::open(file).and_then(|f| f.take(31).read_to_end(&mut text));
+    if text.len() < 11 { String::new() } else { text.into_iter().filter(u8::is_ascii_graphic).map(char::from).collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use evuios_api::FeatureReason::SignalMissing;
+    use tokio::task::JoinHandle;
+
+    use super::*;
+    use crate::dbus::fake::{self, Signals};
+    use crate::{Gear, Outcome};
+
+    struct Bench {
+        service: Arc<VehicleService>,
+        signals: Arc<Mutex<Signals>>,
+        bus: JoinHandle<()>,
+        dir: PathBuf,
+    }
+
+    impl Bench {
+        fn new(now: &[(&str, &str)]) -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let dir = PathBuf::from(format!("/tmp/evb-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("var/etc")).unwrap();
+            std::fs::write(dir.join("var/etc/vin"), "LRW00000000000001\n").unwrap();
+            let service = VehicleService::new(dir.join("ledger.json"));
+            service.listen(&dir.join("v.sock")).unwrap();
+            let signals = Arc::new(Mutex::new(Signals::default()));
+            let b = Self { bus: fake::start(&dir.join(SOCKET), signals.clone()), service, signals, dir };
+            b.car(&[("VAPI_shiftState", "P"), ("VAPI_vehicleSpeed", "0")]);
+            b.car(now);
+            let model = crate::table::builtin().cars[0].clone();
+            tokio::spawn(run(b.service.clone(), b.dir.clone(), move || (3, model.clone())));
+            b
+        }
+
+        fn car(&self, now: &[(&str, &str)]) {
+            self.signals.lock().unwrap().now.extend(now.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        }
+
+        async fn until(&self, what: &str, f: impl Fn(&VehicleService) -> bool) {
+            let t = Instant::now();
+            while !f(&self.service) {
+                assert!(t.elapsed() < Duration::from_secs(6), "timed out: {what}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        fn written(&self) -> Vec<(String, String)> {
+            std::mem::take(&mut self.signals.lock().unwrap().written)
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_car_is_known_from_its_own_system() {
+        let b = Bench::new(&[("VAPI_usableBatteryLevel", "69.1"), ("GUI_dayMode", "false"), ("CD_displayState", "3"), ("LOC_estimatedLat", "31.230416"), ("LOC_estimatedLon", "121.473701")]);
+        b.until("parked", |v| v.is_parked()).await;
+        let s = b.service.snapshot();
+        assert_eq!((s.soc_percent, s.day_mode, s.display_on, s.vin.as_deref()), (Some(69), Some(false), Some(true), Some("LRW00000000000001")));
+        assert_eq!(s.location, Some((31.230416, 121.473701)));
+        assert_eq!(b.service.hello().map(|h| (h.table, h.source)), Some((3, "bus".into())));
+
+        b.car(&[("VAPI_shiftState", "D"), ("VAPI_vehicleSpeed", "62.1"), ("CD_displayState", "0")]);
+        b.until("speed", |v| v.snapshot().speed_kph == Some(100)).await;
+        assert_eq!(b.service.snapshot().gear, Some(Gear::Drive), "both are of the same moment");
+        b.until("dark", |v| v.snapshot().display_on == Some(false) && v.snapshot().display_off_s > 0).await;
+
+        // A car that sleeps has the signals and no value for them.
+        b.car(&[("VAPI_shiftState", "<invalid>"), ("VAPI_vehicleSpeed", "<invalid>")]);
+        b.until("asleep", |v| v.snapshot().gear.is_none() && v.snapshot().speed_kph.is_none()).await;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(2600) {
+            assert!(b.service.snapshot().is_fresh(Instant::now()) && !b.service.is_parked());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(b.service.unavailable("vehicle.state"), None);
+        b.car(&[("VAPI_shiftState", "P"), ("VAPI_vehicleSpeed", "0.2")]);
+        b.until("awake", |v| v.is_parked()).await;
+    }
+
+    #[tokio::test]
+    async fn whatever_breaks_it_comes_back() {
+        let b = Bench::new(&[]);
+        b.until("parked", |v| v.is_parked()).await;
+        let mut b = b;
+        b.bus.abort();
+        b.until("nothing to ask", |v| !v.is_connected() && !v.is_parked()).await;
+        b.bus = fake::start(&b.dir.join(SOCKET), b.signals.clone());
+        b.until("the bus to be back", |v| v.is_parked()).await;
+        b.signals.lock().unwrap().is_away = true;
+        b.until("the service to be gone", |v| !v.is_connected()).await;
+        b.signals.lock().unwrap().is_away = false;
+        b.until("the service to be back", |v| v.is_parked()).await;
+        b.signals.lock().unwrap().hangs = true;
+        b.until("silence", |v| !v.is_connected() && !v.is_parked()).await;
+        b.signals.lock().unwrap().hangs = false;
+        b.until("an answer again", |v| v.is_parked()).await;
+    }
+
+    #[tokio::test]
+    async fn what_is_open_is_not_pressed_again() {
+        let b = Bench::new(&[("GUI_rearTrunkRequest", "None"), ("VAPI_doorState", "3"), ("GUI_lockRequest", "None"), ("GUI_windowRequest", "0")]);
+        b.until("parked", |v| v.is_parked()).await;
+        let refused = |why: &str| Outcome::Rejected { reason: why.into() };
+        assert_eq!(b.service.body("open_rear_trunk").await, Outcome::Written);
+        assert_eq!(b.written(), [("GUI_rearTrunkRequest".to_owned(), "Pressed".to_owned())]);
+        b.car(&[("VAPI_doorState", "35")]);
+        assert_eq!(b.service.body("open_rear_trunk").await, Outcome::Confirmed);
+        b.car(&[("VAPI_doorState", "<invalid>")]);
+        assert_eq!(b.service.body("open_rear_trunk").await, refused("state_unknown"));
+        assert_eq!(b.written(), []);
+        assert_eq!(b.service.body("unlock_doors").await, Outcome::Written);
+        assert_eq!(b.written(), [("GUI_lockRequest".to_owned(), "Unlock".to_owned())]);
+
+        // The one that writes looks for itself: what the rest was told is up to a quarter of a second old.
+        b.car(&[("VAPI_doorState", "0"), ("VAPI_vehicleSpeed", "4")]);
+        assert_eq!(b.service.body("open_rear_trunk").await, refused("interlock_not_parked"));
+        b.car(&[("VAPI_shiftState", "<invalid>"), ("VAPI_vehicleSpeed", "0")]);
+        assert_eq!(b.service.body("unlock_doors").await, refused("interlock_not_parked"));
+        assert_eq!(b.written(), []);
+        assert_eq!(b.service.body("close_windows").await, Outcome::Written, "windows may move at any time");
+        assert_eq!(b.written(), [("GUI_windowRequest".to_owned(), "12032".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn sentry_waits_for_a_confirmed_stop_and_reports_the_result() {
+        let b = Bench::new(&[("VAPI_shiftState", "<invalid>"), ("VAPI_vehicleSpeed", "<invalid>"), (SENTRY, "Off"), (SENTRY_REFUSED, "")]);
+        b.until("the state", |v| v.snapshot().sentry == Some(false)).await;
+        assert_eq!((b.service.is_parked(), b.service.unavailable("vehicle.body.sentry_on")), (false, None));
+        let blocked = Outcome::Rejected { reason: "interlock_not_parked".into() };
+        assert_eq!(b.service.body("sentry_on").await, blocked);
+        b.car(&[("VAPI_shiftState", "P"), ("VAPI_vehicleSpeed", "0.2")]);
+        b.until("P", |v| v.is_parked()).await;
+        assert_eq!(b.service.body("sentry_on").await, blocked);
+        assert_eq!(b.written(), []);
+        b.car(&[("VAPI_vehicleSpeed", "0")]);
+        assert_eq!(b.service.body("sentry_on").await, Outcome::Written);
+        assert_eq!(b.written(), [("sentry".to_owned(), "Armed".to_owned())]);
+        b.until("the watch", |v| v.snapshot().sentry == Some(true)).await;
+        assert_eq!((b.service.body("sentry_on").await, b.written()), (Outcome::Confirmed, vec![]));
+        assert_eq!((b.service.body("sentry_off").await, b.written()), (Outcome::Written, vec![("sentry".to_owned(), "Off".to_owned())]));
+        for (says, reason) in [("low_soc", "low_soc"), ("theater_mode", "refused")] {
+            b.car(&[(SENTRY_REFUSED, says)]);
+            assert_eq!(b.service.body("sentry_on").await, Outcome::Rejected { reason: reason.into() });
+        }
+        assert_eq!(b.written(), []);
+    }
+
+    #[tokio::test]
+    async fn what_this_car_does_not_have_is_said_and_looked_for_again() {
+        let b = Bench::new(&[("GUI_frontTrunkRequest", "None"), ("LOC_estimatedLat", HIDDEN), ("LOC_estimatedLon", HIDDEN)]);
+        b.until("hello", |v| v.is_parked() && v.hello().is_some()).await;
+        let v = &b.service;
+        for f in ["media.keys", "vehicle.location", "system.ota_block", "vehicle.body", "vehicle.body.sentry_on", "vehicle.body.open_frunk", "vehicle.body.close_windows"] {
+            assert_eq!(v.unavailable(f), Some(SignalMissing), "{f}");
+        }
+        assert_eq!(v.set("a.x", "GUI_otaBlocked", "true").await, Outcome::Rejected { reason: "dv_not_found".into() });
+        assert_eq!((v.changed_by("GUI_otaBlocked"), b.written()), (None, vec![]));
+        assert_eq!(v.body("open_frunk").await, Outcome::Rejected { reason: "signal_unavailable".into() }, "nobody could say whether it is open");
+
+        b.car(&[("VAPI_frontTrunkLatch", "false"), ("GUI_otaBlocked", "false")]);
+        v.table_changed();
+        b.until("the frunk", |v| v.unavailable("vehicle.body.open_frunk").is_none()).await;
+        assert_eq!((v.unavailable("vehicle.body"), v.unavailable("system.ota_block")), (None, None));
+        assert_eq!(v.set("a.x", "GUI_otaBlocked", "true").await, Outcome::Confirmed);
+        v.release("a.x");
+        b.until("undone", |_| b.signals.lock().unwrap().now["GUI_otaBlocked"] == "false").await;
+    }
+
+    #[tokio::test]
+    async fn it_steps_back_for_the_plugin() {
+        let b = Bench::new(&[]);
+        b.until("parked", |v| v.is_parked()).await;
+        let mut plugin = UnixStream::connect(b.dir.join("v.sock")).await.unwrap();
+        let line = json!({"type": "telemetry", "gear": "drive", "speed_kph": 30, "battery_soc_percent": 50, "day_mode": true, "display_on": true});
+        for _ in 0..12 {
+            plugin.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(b.service.snapshot().speed_kph, Some(30));
+        let calls = b.signals.lock().unwrap().calls;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(b.signals.lock().unwrap().calls, calls, "nobody asks twice");
+        drop(plugin);
+        b.until("parked again", |v| v.is_parked()).await;
+    }
+}

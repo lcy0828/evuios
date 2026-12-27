@@ -2,28 +2,47 @@
 name = "evuios-daemon"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
+
+[lib]
+name = "evuios_daemon"
+path = "src/lib.rs"
 
 [[bin]]
 name = "evuios-daemon"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
-ed25519-dalek.workspace = true
+chacha20poly1305.workspace = true
 evpkg-spec = { path = "../evpkg-spec" }
-evuios-sandbox = { path = "../evuios-sandbox" }
+evuios-api = { path = "../evuios-api" }
+evuios-apps = { path = "../evuios-apps" }
+evuios-plugin-host = { path = "../evuios-plugin-host" }
+evuios-policy = { path = "../evuios-policy" }
 evuios-scanner = { path = "../evuios-scanner" }
+evuios-store = { path = "../evuios-store" }
+evuios-vehicle = { path = "../evuios-vehicle" }
 flate2.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 libc.workspace = true
+md-5.workspace = true
+png.workspace = true
 qrcodegen.workspace = true
-semver.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+evuios-vehicle = { path = "../evuios-vehicle", features = ["fake"] }
+tokio = { workspace = true, features = ["test-util"] }
+wat = "1"

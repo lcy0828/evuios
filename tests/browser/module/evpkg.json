@@ -1,0 +1,11 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.browser-module",
+  "version": "1.0.0",
+  "name": "模块测试",
+  "summary": "只用于自动测试：修改车机系统",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "permissions": { "required": [{ "cap": "root", "reason": "测试" }] },
+  "module": { "files": "module/files", "start": "module/start" }
+}

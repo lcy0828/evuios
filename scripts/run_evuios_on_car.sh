@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Start `evuios-daemon` + stage `libEvuiOsHubView.so` Dock container on Tesla INFOZ (`x86_64`).
-# Respects `/opt/games` `noexec,nosymfollow` by staging executables & `.so` aliases into `/run/evuios` tmpfs,
-# and checks physical USB escape hatch (`EVUIOS_SAFE_MODE`) before startup.
+# Runs on the car: starts EvuiOS and its keeper, which starts it again after a crash. /opt/games is noexec and nosymfollow, so programs run from /run/evuios.
+# A file named EVUIOS_SAFE_MODE on a USB drive keeps EvuiOS from starting.
 set -euo pipefail
 exec 6>&- 7>&- 8>&- 9>&- 2>/dev/null || true
+PATH="$PATH:/usr/sbin:/sbin"
 
 STORE_ROOT="${EVUIOS_STORE_ROOT:-/opt/games/usr/evuios}"
 RUN_ROOT="${EVUIOS_RUN_ROOT:-/run/evuios}"
 BIND_ADDR="${EVUIOS_BIND_ADDR:-0.0.0.0:49600}"
-LOCAL_HUB_URL="http://127.0.0.1:${BIND_ADDR##*:}/"
 
 for usb in /mnt/usb /mnt/media /media /run/media; do
     if [ -e "$usb/EVUIOS_SAFE_MODE" ]; then
@@ -16,6 +15,15 @@ for usb in /mnt/usb /mnt/media /media /run/media; do
         exit 0
     fi
 done
+
+if kill -0 "$(cat "$RUN_ROOT/daemon.pid" 2>/dev/null)" 2>/dev/null; then
+    echo "[EvuiOS] It is running already." >&2
+    exit 1
+fi
+
+# Whoever comes over SSH has 200 MB on the car, together with everybody else who does. Also what they
+# copy to /run counts, and what they leave running.
+{ echo $$ >/sys/fs/cgroup/memory/cgroup.procs; } 2>/dev/null || true
 
 mkdir -p "$RUN_ROOT/bin" "$RUN_ROOT/inst" "$RUN_ROOT/quarantine" "$RUN_ROOT/apps/EvuiOSHub" "$STORE_ROOT/state"
 
@@ -31,7 +39,7 @@ if [ -f "$STORE_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so" ]; then
 fi
 
 if [ -d "$STORE_ROOT/apps/evuios.hub" ]; then
-    for WA_ROOT in /run/appstore/merged-webapps /usr/tesla/UI/assets/web-apps; do
+    for WA_ROOT in ${EVUIOS_ICON_ROOTS:-/run/appstore/merged-webapps /usr/tesla/UI/assets/web-apps}; do
         if [ -d "$WA_ROOT" ] && [ -w "$WA_ROOT" ]; then
             mkdir -p "$WA_ROOT/evuios.hub/http"
             cp -rf "$STORE_ROOT/apps/evuios.hub/"* "$WA_ROOT/evuios.hub/"
@@ -39,48 +47,35 @@ if [ -d "$STORE_ROOT/apps/evuios.hub" ]; then
     done
 fi
 
-if [ -f "$RUN_ROOT/hub-browser.pid" ]; then
-    OLD_BPID="$(cat "$RUN_ROOT/hub-browser.pid" 2>/dev/null || true)"
-    if [ -n "$OLD_BPID" ] && kill -0 "$OLD_BPID" 2>/dev/null; then
-        kill -TERM "$OLD_BPID" 2>/dev/null || true
-    fi
-fi
-
-if [ -f "$RUN_ROOT/daemon.pid" ]; then
-    OLD_PID="$(cat "$RUN_ROOT/daemon.pid" 2>/dev/null || true)"
-    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-        kill -TERM "$OLD_PID" 2>/dev/null || true
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-            kill -0 "$OLD_PID" 2>/dev/null || break
-            sleep 0.1
-        done
-    fi
-fi
-
-nohup "$RUN_ROOT/bin/evuios-daemon" \
-    --bind "$BIND_ADDR" \
-    --store-root "$STORE_ROOT" \
-    --run-root "$RUN_ROOT" \
-    </dev/null >>"$RUN_ROOT/evuios-daemon.log" 2>&1 &
-echo $! >"$RUN_ROOT/daemon.pid"
-
-# Optional standalone X11 kiosk host window (only when EVUIOS_SPAWN_RAW_KIOSK=1 is explicitly requested)
-if [ "${EVUIOS_SPAWN_RAW_KIOSK:-0}" = "1" ] && { [ -n "${DISPLAY:-}" ] || [ -S /tmp/.X11-unix/X0 ]; }; then
-    for CHROMIUM_BIN in /usr/lib/tesla-chromium/tesla-chromium /usr/tesla/UI/bin/tesla-chromium /usr/bin/tesla-chromium /usr/bin/chromium; do
-        if [ -x "$CHROMIUM_BIN" ]; then
-            DISPLAY="${DISPLAY:-:0}" nohup "$CHROMIUM_BIN" \
-                --app="$LOCAL_HUB_URL" \
-                --window-position=0,60 \
-                --window-size=1920,1040 \
-                --no-first-run \
-                --disable-infobars \
-                --disable-session-crashed-bubble \
-                --user-data-dir="$RUN_ROOT/hub-browser-profile" \
-                </dev/null >>"$RUN_ROOT/hub-browser.log" 2>&1 &
-            echo $! >"$RUN_ROOT/hub-browser.pid"
-            break
-        fi
+KEEPER=("$RUN_ROOT/bin/evuios-daemon" --role keeper --bind "$BIND_ADDR" --store-root "$STORE_ROOT" --run-root "$RUN_ROOT")
+LOG="$RUN_ROOT/evuios-daemon.log"
+rm -f "$RUN_ROOT/daemon.pid"
+if command -v runsvdir >/dev/null && command -v runsv >/dev/null; then
+    # Locked with Sentry Mode on, or low on power, the car changes its run mode. Its `runmode_helper` then
+    # kills everything directly below process 1 except a runsvdir, and every service that the new mode
+    # does not have, as long as there are only letters in its name. So EvuiOS has a runsvdir of its own.
+    SERVICE="$RUN_ROOT/sv/evuios.keeper"
+    mkdir -p "$SERVICE"
+    {
+        echo '#!/usr/bin/env bash'
+        # Whoever wants EvuiOS to end has to tell its runsv, or that starts the next one.
+        printf 'echo "$PPID" >%q\n' "$RUN_ROOT/daemon.pid"
+        printf 'exec%s </dev/null >>%q 2>&1\n' "$(printf ' %q' "${KEEPER[@]}")" "$LOG"
+    } >"$SERVICE/run"
+    chmod 755 "$SERVICE/run"
+    $(command -v setsid || true) runsvdir "$RUN_ROOT/sv" </dev/null >>"$LOG" 2>&1 &
+    for _ in $(seq 1 50); do
+        [ ! -s "$RUN_ROOT/daemon.pid" ] || break
+        sleep 0.1
     done
+    if [ ! -s "$RUN_ROOT/daemon.pid" ]; then
+        kill -HUP $! 2>/dev/null || true
+        echo "[EvuiOS] The car's runsvdir did not start it." >&2
+        exit 1
+    fi
+else
+    nohup "${KEEPER[@]}" </dev/null >>"$LOG" 2>&1 &
+    echo $! >"$RUN_ROOT/daemon.pid"
 fi
 
-echo "EvuiOS started (pid=$(cat "$RUN_ROOT/daemon.pid"), car_browser=http://192.168.93.141:${BIND_ADDR##*:}/ , local=http://127.0.0.1:${BIND_ADDR##*:}/)"
+echo "EvuiOS started"

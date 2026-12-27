@@ -2,12 +2,14 @@
 name = "evuios-scanner"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 evpkg-spec = { path = "../evpkg-spec" }
+evuios-api = { path = "../evuios-api" }
+evuios-store = { path = "../evuios-store" }
 flate2.workspace = true
+memchr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
-thiserror.workspace = true

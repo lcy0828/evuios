@@ -1,0 +1,17 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.file-viewer",
+  "name": "看文件",
+  "version": "1.0.0",
+  "author": "EvuiOS 示例",
+  "summary": "打开手机里或其他应用交来的表格、图片和视频",
+  "icon": "icon.svg",
+  "category": "工具",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "accepts": [{ "id": "view", "title": "打开看看", "types": ["text/*", "image/*", "video/*"] }],
+  "store": {
+    "description": "只用 HTML 写的示例：在清单里声明能接收什么，车主从别的应用交内容过来时就会打开它。也可以扫码打开手机里的照片和表格。不需要任何权限，也不保存内容。",
+    "changelog": "首个版本"
+  }
+}

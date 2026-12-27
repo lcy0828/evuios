@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/icon/evuios">
+<title>EvuiOS 设置</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<link rel="stylesheet" href="/system.css">
+<style>
+  .layout { display: grid; grid-template-columns: 240px 1fr; gap: 28px; align-items: start; }
+  .side { position: sticky; top: 100px; display: grid; gap: 4px; }
+  .side .evui-tab { text-align: left; min-height: 50px; }
+  .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+  .theme { display: grid; align-content: start; gap: 8px; text-align: left; cursor: pointer; color: inherit; }
+  .theme[aria-pressed="true"] { border-color: var(--evui-primary); outline: 2px solid var(--evui-primary); }
+  .theme i { display: flex; gap: 6px; padding: 12px; height: 64px; border-radius: 10px; }
+  .theme i b { flex: 1; border-radius: 6px; }
+  select.evui-input { width: auto; min-width: 160px; }
+  textarea.evui-input { width: 420px; max-width: 60%; resize: vertical; white-space: pre; }
+  .dots { -webkit-text-security: disc; }
+  @media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } .side { position: static; display: flex; overflow-x: auto; scrollbar-width: none; } .evui-item > .evui-row { flex-wrap: wrap; } }
+  .pick { user-select: text; color: var(--evui-text); }
+  .code { font: 700 26px ui-monospace, monospace; letter-spacing: 2px; text-align: center; user-select: text; }
+</style>
+</head>
+<body>
+<header class="bar"><button class="evui-btn" id="back">‹ 返回</button><h1 class="evui-title evui-grow">设置</h1></header>
+<div class="main layout"><nav class="side" id="side"></nav><main class="evui-stack" id="main"></main></div>
+<script src="/system.js"></script>
+<script>
+const SECTIONS = { apps: '应用与权限', usage: '内存与空间', places: '常去的地方', privacy: '隐私与远程', theme: '外观', sources: '软件源', car: '车辆与系统', backup: '备份与转让', log: '使用记录', about: '高级' };
+const GRANTS = { ask: '用到时问我', while_using: '使用时允许', always: '始终允许', every_time: '每次都问我', fuzzy: '给一个虚构的值', deny: '不允许' };
+const main = $('#main');
+const section = (title, ...body) => h('section', { class: 'evui-stack', style: 'gap:10px' }, h('h2', { class: 'evui-heading' }, title), ...body);
+const list = (...items) => h('div', { class: 'evui-list' }, items.flat().filter(Boolean));
+const item = (title, sub, control) => h('div', { class: 'evui-item' }, h('div', { class: 'evui-grow' }, h('strong', {}, title), sub && h('div', { class: 'evui-small evui-muted' }, sub)), control);
+const button = (label, work, style = '') => h('button', { class: `evui-btn ${style}`, onclick: (e) => Sys.run(e.target, async () => { await work(); await draw(); }) }, label);
+const pick = (options, value, change, label) => {
+  const s = h('select', { class: 'evui-input', 'aria-label': label, onchange: () => { s.blur(); Sys.run(s, () => change(s.value)); } }, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)));
+  return s;
+};
+const meter = (title, a, text) => h('div', { class: 'evui-item' }, h('div', { class: 'evui-grow evui-stack', style: 'gap:10px' },
+  h('div', { class: 'evui-row' }, h('strong', { class: 'evui-grow' }, title), h('span', { class: 'evui-muted evui-num' }, a ? text(a) : '读不到')),
+  a && h('div', { class: `meter ${a.free < a.kept ? 'low' : ''}` }, h('i', { style: `width:${100 * (1 - a.free / a.total)}%` }))));
+
+/** 选定应用要连接的设备。在手机上打开设置也能用，打字更方便。 */
+async function chooseDevice(a, d) {
+  const { found } = await Sys.call('app.find_devices', { app_id: a.app_id, id: d.id });
+  let [value, caution] = [d.address ?? '', null];
+  for (;;) {
+    const box = dialog({
+      title: `“${a.name}”连接哪一台：${d.title}`, caution, input: { label: '设备地址', placeholder: '例如 192.168.1.20', value },
+      body: [h('p', {}, found.length ? '请选择是哪一台，或者填写地址。' : '附近没有自动找到，请填写它的地址。通常能在设备自己的应用或路由器里查到。')],
+      choices: [...found.map((f) => ({ value: f.address, label: f.name, note: f.shown })), { value: 'cancel', label: '取消' }, { value: 'typed', label: '连接', style: 'primary' }],
+    });
+    const picked = await box.answer;
+    if (picked === 'cancel') return;
+    value = picked === 'typed' ? box.text() : picked;
+    try {
+      const more = { app_id: a.app_id, id: d.id, address: value };
+      let r = await Sys.call('app.link_device', more);
+      if (!r.linked) {
+        const sure = await dialog({ title: `连接 ${value} 吗？`, caution: r.doubts.join('\n'), choices: [{ value: 'cancel', label: '取消' }, { value: 'ok', label: '仍然连接', style: 'danger' }] }).answer;
+        if (sure !== 'ok') return;
+        r = await Sys.call('app.link_device', { ...more, agreed: r.doubts });
+        if (!r.linked) throw new Error('设备刚刚有变化，请重试');
+      }
+      toast(`${d.title}已连接`);
+      return draw();
+    } catch (e) { caution = e.message; }
+  }
+}
+
+/** 应用正在保存的内容：下载、另存的录像。进度一直在变，只改文字，正要点的按钮不会被换掉。 */
+function saving(a) {
+  const rows = new Map();
+  const stop = (label, path) => button(label, () => Sys.call('app.stop_saving', { app_id: a.app_id, path }));
+  const [these, more] = [list(), h('div', { class: 'evui-row' }, h('span', { class: 'evui-small evui-muted evui-grow' }), stop('全部停止'))];
+  const box = section('正在保存', h('p', { class: 'evui-small evui-muted evui-text' }, '它的页面关掉以后也会继续，直到存完。'), these, more);
+  const show = (all) => {
+    box.style.display = all.length ? '' : 'none';
+    const first = all.slice(0, 10);
+    for (const [path, row] of rows) if (!first.some((s) => s.path === path)) { row.remove(); rows.delete(path); }
+    for (const s of first) {
+      if (!rows.has(s.path)) {
+        rows.set(s.path, item(s.path, ' ', stop('停止', s.path)));
+        these.append(rows.get(s.path));
+      }
+      rows.get(s.path).querySelector('.evui-small').textContent = s.all === null ? `已有 ${mb(s.have)}` : `${mb(s.have)}，共 ${mb(s.all)}`;
+    }
+    more.style.display = all.length > 1 ? '' : 'none';
+    more.firstChild.textContent = all.length > first.length ? `还有 ${all.length - first.length} 个` : '';
+    if (all.length) setTimeout(() => box.isConnected && Sys.call('app.saving', { app_id: a.app_id }).then((r) => show(r.saving), () => {}), 1000);
+  };
+  show(a.saving);
+  return box;
+}
+
+const views = {
+  async apps() {
+    const { apps } = await Sys.call('overview');
+    return section('应用与权限', apps.length ? list(apps.map((a) => h('button', { class: 'evui-item', onclick: () => { location.hash = `app/${a.app_id}`; } },
+      h('img', { class: 'icon', src: `/icon/${a.app_id}`, alt: '' }), h('div', { class: 'evui-grow' }, h('strong', {}, a.name), ' ', highTag(a), a.withdrawn && h('span', { class: 'evui-tag evui-tag-warning' }, '已被撤下'), h('div', { class: 'evui-small evui-muted' }, `${a.version} · ${a.publisher}`)), '›'))) : h('div', { class: 'evui-empty' }, '还没有安装应用。'));
+  },
+
+  async app(id) {
+    const a = await Sys.call('app.detail', { app_id: id });
+    const on = (method, more) => Sys.call(method, { app_id: id, ...more });
+    const setting = (s) => {
+      const change = (value) => on('app.set_setting', { key: s.key, value });
+      const v = a.values[s.key];
+      if (s.control === 'toggle') return item(s.title, s.subtitle, toggle(v === true, change, s.title));
+      if (s.control === 'select') return item(s.title, s.subtitle, pick(s.options.map((o) => [o.value, o.label]), v, change, s.title));
+      const field = { class: 'evui-input', autocomplete: 'off', 'aria-label': s.title, onchange: (e) => Sys.run(e.target, () => change(e.target.value)) };
+      if (s.multiline) return item(s.title, s.subtitle, h('textarea', { ...field, class: `evui-input ${s.secret ? 'dots' : ''}`, rows: 5, spellcheck: 'false' }, v ?? ''));
+      return item(s.title, s.subtitle, h('input', { ...field, style: 'width:300px', type: s.secret ? 'password' : 'text', value: v ?? '' }));
+    };
+    const permission = (p) => item(p.title, `用途：${p.reason}`,
+      pick(p.choices.map((g) => [g, GRANTS[g]]), p.grant, (grant) => on('app.set_grant', { cap: p.cap, grant }), p.title));
+    // 需要车主同意的先问，其余没有在工作的可以再试一次。
+    const again = (p, label) => (p.waiting ? SYS.in_car && button('现在决定', () => Sys.call('want.ask', { page: DESK?.Desk.page ?? SYS.page, app_id: id }), 'evui-btn-primary')
+      : a.background_on && !p.refused && button(label, () => on('app.set_background', { on: true })));
+    const part = (name, p) => p && item(name, p.running ? '正在运行' : p.reason ?? '没有运行', !p.running && again(p, '重新启动'));
+    const module = (x) => x && [
+      item('对车机系统的修改', x.busy ? '正在处理…' : x.on ? '已生效' : x.reason ?? '没有生效', !x.busy && !x.on && again(x, '再试一次')),
+      x.on && x.car_table != null && item('车辆对照表', x.car_table ? '读车况、控制车身用的是它带的那份' : '现在用的是另一个应用带的那份'),
+      x.files.length > 0 && h('div', { class: 'evui-item' }, h('details', { class: 'evui-grow' }, h('summary', { class: 'evui-muted' }, `改了 ${x.files.length} 处`),
+        h('ul', { class: 'evui-small' }, x.files.map((f) => h('li', { class: 'pick' }, f.path, f.new && '（新增）')))))];
+    // 谁可以请谁帮忙：在两个应用的页面里都看得到，也都能改。
+    const pair = (x, asks, helps) => item(x.name, null, pick(['ask', 'always', 'every_time', 'deny'].map((g) => [g, GRANTS[g]]), x.grant, (grant) => Sys.call('app.set_partner', { app_id: asks, other: helps, grant }), x.name));
+    const asked = (confirm) => (confirm === 'every_time' ? '每次都会先问你' : confirm ? '别的应用第一次用到时问你' : '不用问你');
+    const { signals, actions, service, used_by: users } = a.provides;
+    const device = (d) => item(d.title, d.address ? [d.name, d.address].filter(Boolean).join(' · ') : '还没有选定，应用现在连不上它',
+      h('div', { class: 'evui-row' }, d.address && button('断开', async () => { await on('app.unlink_device', { id: d.id }); draw(); }), button(d.address ? '更换' : '选择', () => chooseDevice(a, d), d.address ? '' : 'evui-btn-primary')));
+    return [
+      h('div', { class: 'evui-row' }, h('img', { class: 'icon big', src: `/icon/${id}`, alt: '' }), h('div', { class: 'evui-grow' }, h('h2', { class: 'evui-title' }, a.name, ' ', highTag(a)), h('p', { class: 'evui-muted' }, [a.version, a.publisher, DRIVING[a.driving]].filter(Boolean).join(' · '))),
+        a.has_ui && h('a', { class: 'evui-btn evui-btn-primary', href: `/open/${id}` }, '打开')),
+      a.withdrawn && h('p', { class: 'caution' }, `软件源“${a.withdrawn.by}”撤下了这个版本：${a.withdrawn.reason}`),
+      a.settings.length > 0 && section('应用设置', list(a.settings.map(setting))),
+      a.permissions.length > 0 && section('权限', list(a.permissions.map(permission)), a.domains.length > 0 && h('p', { class: 'evui-small evui-muted evui-text' }, `能连接的网站：${a.domains.map((d) => (d === '*' ? '任何网站' : d)).join('、')}`)),
+      a.devices.length > 0 && section('连接的设备', h('p', { class: 'evui-small evui-muted evui-text' }, '只能连接你选定的这几台，看不到家里的其他设备。换了 Wi-Fi 时自动停用，回到家自动恢复。'), list(a.devices.map(device))),
+      a.partners.length > 0 && section('请哪些应用帮忙', h('p', { class: 'evui-small evui-muted evui-text' }, '决定一次，对方提供的功能就都算在内。'), list(a.partners.map((x) => pair(x, id, x.app_id)))),
+      (signals.length > 0 || actions.length > 0 || service) && section('提供给其他应用', list(
+        signals.map((x) => item(x.title, '读数', h('span', { class: 'evui-num' }, x.text))),
+        actions.map((x) => item(x.title, `动作，${asked(x.confirm)}`)),
+        service && item(service.title, `服务，由它自带的程序提供，${asked(service.confirm)}`))),
+      users.length > 0 && section('哪些应用用到了它', list(users.map((x) => pair(x, x.app_id, id)))),
+      a.accepts.length > 0 && section('接收其他应用的内容', list(a.accepts.map((x) => item(x.title, `${x.kinds.join('、')}。每次都由你选择交给它`)))),
+      a.rules.length > 0 && section('自动化', list(a.rules.map((r) => item(r.rule.title, r.text.split('\n').map((t) => h('div', {}, t)), toggle(r.enabled, (v) => on('app.set_rule', { id: r.rule.id, on: v }), r.rule.title)))),
+        a.runs.length > 0 && h('details', {}, h('summary', { class: 'evui-muted' }, '最近执行'), list(a.runs.map((r) => item(r.title, `${when(Date.parse(r.at) / 1000)} · ${r.detail}`, r.ok === null ? h('span', { class: 'evui-tag' }, '正在执行') : !r.ok && h('span', { class: 'evui-tag evui-tag-warning' }, '未完成')))))),
+      (a.plugin || a.native || a.module) && section('后台运行', list(
+        item('允许在后台运行', `关闭页面后继续工作${a.while_off ? '，屏幕关着时也不停' : ''}${a.module ? '。关掉后，被它替换的系统文件会恢复原样' : ''}`, toggle(a.background_on, async (v) => { await on('app.set_background', { on: v }); setTimeout(draw, 600); }, '后台运行')),
+        part('插件', a.plugin), part('自带的程序', a.native), ...(module(a.module) || []))),
+      a.saving.length > 0 && saving(a),
+      section('管理', list(
+        a.update && item(`有新版本 ${a.update.version}`, '', button('更新', () => installOffer(id, a.update.source_url), 'evui-btn-primary')),
+        a.home && item('用作首页', '打开 EvuiOS 时先看到它', toggle(a.is_home, (on) => Sys.call('home.set', { app_id: on ? id : null }), '用作首页')),
+        a.previous && item(`退回到 ${a.previous}`, '新版本有问题时使用，数据会保留', button('退回', () => on('app.roll_back'))),
+        item('占用', [`程序 ${mb(a.program_bytes)}`, `数据 ${mb(a.data_bytes)}`, a.memory_bytes != null && `内存 ${mb(a.memory_bytes)}`].filter(Boolean).join(' · ')),
+        item('运行日志', '出问题时可以看这里', button('查看', () => logs(id, a.name))),
+        a.removable ? item('卸载', '数据会保留 30 天，重新安装后可以继续使用', button('卸载', () => uninstall(a), 'evui-btn-danger'))
+          : item('不能卸载', '它是 EvuiOS 的一部分。不想让它在后台运行，可以在上面关掉'))),
+      h('p', { class: 'evui-small evui-muted evui-text' }, `${id} · 发布者公钥 ${a.publisher_key}`),
+    ];
+  },
+
+  async usage() {
+    const u = await Sys.call('usage.view');
+    const space = (a) => a.program_bytes + a.data_bytes;
+    const apps = u.apps.sort((a, b) => (b.memory_bytes ?? 0) - (a.memory_bytes ?? 0) || space(b) - space(a));
+    const stop = async (a) => { await Sys.call('app.set_background', { app_id: a.app_id, on: false }); toast(`已停止“${a.name}”，它的后台运行也关掉了`); };
+    return [
+      section('内存与空间', h('p', { class: 'evui-muted evui-text' }, '快用完时，EvuiOS 会先停下占用最多的应用，不让车机变卡。'), list(
+        meter('内存', u.memory, (m) => `已用 ${mb(m.total - m.free)}，共 ${mb(m.total)}`), meter('存储空间', u.space, (s) => `剩余 ${mb(s.free)}，共 ${mb(s.total)}`))),
+      section('各个应用', apps.length ? list(apps.map((a) => h('div', { class: 'evui-item' }, h('img', { class: 'icon', src: `/icon/${a.app_id}`, alt: '' }),
+        h('button', { class: 'evui-btn-quiet evui-grow plain', onclick: () => { location.hash = `app/${a.app_id}`; } }, h('strong', {}, a.name),
+          h('div', { class: 'evui-small evui-muted evui-num' }, [a.memory_bytes != null && `内存 ${mb(a.memory_bytes)}`, `空间 ${mb(space(a))}`, a.running && '正在后台运行', a.saving > 0 && `正在保存 ${a.saving} 个文件`].filter(Boolean).join(' · '))),
+        a.running && button('停止', () => stop(a))))) : h('div', { class: 'evui-empty' }, '还没有安装应用。'),
+        h('p', { class: 'evui-small evui-muted evui-text' }, '打开着的应用页面由车机自带的浏览器运行，占用的内存不在这里面。')),
+    ];
+  },
+
+  async places() {
+    const { places, radii, located } = await Sys.call('place.list');
+    const status = (p) => (!p.set ? '还没有设置' : [p.here === true ? '车现在就在这里' : p.here === false ? '车现在不在这里' : '现在不知道在不在', p.wifi && '也认得这里的 Wi-Fi'].filter(Boolean).join('，'));
+    const save = async (p) => {
+      if (p.set && !(await ask({ title: `把“${p.name}”改成车现在的位置？`, body: h('p', {}, '原来的位置会被替换。'), ok: '改成这里' }))) return;
+      await Sys.call('place.save_here', { id: p.id });
+      toast(`已保存“${p.name}”`);
+    };
+    const add = async () => {
+      const box = dialog({ title: '车现在的位置叫什么？', input: { label: '名称', placeholder: '例如 学校、岳母家', maxlength: 24 }, choices: [{ value: 'cancel', label: '取消' }, { value: 'ok', label: '保存', style: 'primary' }] });
+      if ((await box.answer) !== 'ok') return;
+      await Sys.call('place.save_here', { name: box.text() });
+    };
+    return section('常去的地方',
+      h('p', { class: 'evui-muted evui-text' }, '给车停过的地方起个名字，规则就能写“到家时”“离开公司时”。得到允许的应用只知道你在不在，不知道地址。位置只保存在车上。'),
+      !located && h('p', { class: 'evui-small evui-muted' }, '现在读不到车的位置，暂时不能保存新的地方。'),
+      list(places.map((p) => item(p.name, status(p), h('div', { class: 'evui-row' },
+        p.set && pick(radii.map((r) => [r, `${r} 米以内`]), p.radius_m, (r) => Sys.call('place.set_radius', { id: p.id, radius_m: Number(r) }), `${p.name}的范围`),
+        located && button(p.set ? '改成这里' : '设为这里', () => save(p), p.set ? '' : 'evui-btn-primary'),
+        p.set && button('移除', async () => { if (await ask({ title: `移除“${p.name}”？`, body: h('p', {}, '用到它的规则不会再执行。'), ok: '移除', style: 'danger' })) await Sys.call('place.remove', { id: p.id }); }))))),
+      located && h('div', {}, button('保存别的地方', add)));
+  },
+
+  async backup() {
+    const { waiting, opened } = await Sys.call('backup.view');
+    if (opened) setTimeout(() => confirmRestore(opened));
+    if (!SYS.in_car) return section('备份与转让', h('p', { class: 'evui-muted' }, '请在车机屏幕上操作。'));
+    return [
+      section('备份', h('p', { class: 'evui-muted evui-text' }, '把你的设置、授权、规则、常去的地方和应用数据存成一个加密文件，保存到手机。换车、车机维修或重装以后，可以原样恢复。车架号、隐私密码和使用记录不会放进去。'),
+        h('div', {}, button('备份到手机', makeBackup, 'evui-btn-primary'))),
+      section('恢复', h('p', { class: 'evui-muted evui-text' }, '用手机把备份文件发到车上。确认之前会先告诉你里面有什么。'),
+        h('div', {}, button('从备份恢复', receiveBackup)),
+        waiting.length > 0 && list(item('等着装回的应用', `${waiting.map((w) => w.name).join('、')}。数据已经在车上，保留 30 天。从商店装上同一个发布者的版本后自动接上`, button('再试一次', async () => { toast('正在查找…'); await Sys.call('store.sync'); })))),
+      section('转让前清空', h('p', { class: 'evui-muted evui-text' }, '卖车或还车之前使用。先恢复 EvuiOS 对车辆做过的改动，再删除所有应用、数据、照片、账号、密码和记录，回到刚装好的样子。'),
+        h('div', {}, button('清空并重新开始', eraseAll, 'evui-btn-danger')))];
+  },
+
+  async pair() {
+    await Sys.call('remote.pair', { check: true });
+    const checkbox = (label) => h('input', { type: 'checkbox', class: 'evui-switch', role: 'switch', 'aria-label': label });
+    const connect = checkbox('独立 Tailscale'), screen = checkbox('车机屏幕'), camera = checkbox('哨兵实时画面');
+    const password = h('input', { type: 'password', class: 'evui-input', placeholder: '再次输入隐私密码', autocomplete: 'current-password', 'aria-label': '再次输入隐私密码' });
+    const save = h('button', { class: 'evui-btn evui-btn-primary', type: 'submit' }, '确认所选设置');
+    const message = h('p', { role: 'status', class: 'evui-muted' });
+    const form = h('form', { class: 'evui-card evui-stack', style: 'max-width:600px' }, password, save, message);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const opts = { connect: connect.checked, screen: screen.checked, camera: camera.checked, current_passcode: password.value };
+      if (!opts.screen && !opts.connect && !opts.camera) { message.textContent = '请至少选择一项'; return; }
+      if (!password.value) { password.focus(); return; }
+      password.value = '';
+      const controls = [save, password, camera, screen, connect];
+      controls.forEach((x) => { x.disabled = true; });
+      message.textContent = opts.connect ? '正在向 Tailscale 请求登录链接…' : '正在保存…';
+      try {
+        const r = await Sys.call('remote.pair', opts);
+        const next = { login: '点下面的按钮，在 Tailscale 官网登录自己的账号。完成后回到这里。', on: 'Tailscale 已连接。', approve: '请在 Tailscale 后台批准新设备。', saved: '已保存所选权限。' };
+        form.replaceChildren(h('strong', {}, '一次性设置已结束'), h('p', {}, next[r.phase] ?? '暂时没有获取到登录链接。请查看远程服务状态，必要时重新发起一次设置。'),
+          r.phase === 'login' && r.login?.startsWith('https://login.tailscale.com/') && h('a', { class: 'evui-btn evui-btn-primary', target: '_blank', rel: 'noopener noreferrer', href: r.login }, '去 Tailscale 登录'),
+          opts.camera && button('看哨兵实时画面', () => Sys.go('/open/evui.sentry-viewer')),
+          button('查看远程状态', () => Sys.go('/open/evui.remote')));
+      } catch (e) {
+        message.textContent = e.message;
+        controls.forEach((x) => { x.disabled = false; });
+      }
+    };
+    return section('一次性远程设置',
+      h('p', { class: 'evui-muted' }, '只有这台通过 SSH 验证的电脑可以提交一次。选中的功能会持续开启，未选的保留原设置。'),
+      list(item('独立 Tailscale', '用自己的账号登录，不影响原来的连接。', connect),
+        item('车机屏幕', '允许已解锁的远程网页查看整个屏幕。熄屏时可能是黑屏。', screen),
+        item('哨兵实时画面', '打开远程摄像头，允许哨兵记录仪在使用时看画面。其他已取得摄像头权限的应用也受此开关影响。', camera)),
+      h('p', { class: 'evui-small evui-muted' }, 'SSH 和控车权限保持不变。可在车机的「远程」和「隐私与远程」关闭观看权限。'), form);
+  },
+
+  async privacy() {
+    const [s, { system }] = await Promise.all([Sys.call('privacy.view'), Sys.call('system.snapshot')]);
+    const field = (label, auto = 'new-password') => h('input', { class: 'evui-input', type: 'password', inputmode: 'numeric', autocomplete: auto, placeholder: label, 'aria-label': label });
+    const [now, next] = [field('当前密码', 'current-password'), field('新密码，4 到 32 位')];
+    const save = (more) => Sys.call('privacy.configure', { current_passcode: now.value, new_passcode: null, policy: null, remote_access: null, ...more });
+    return [
+      section('隐私密码', h('p', { class: 'evui-muted' }, '从手机或电脑远程打开 EvuiOS 时需要输入。车机屏幕默认不用。'),
+        h('div', { class: 'evui-card evui-stack', style: 'max-width:420px' }, s.has_passcode && now, next,
+          button(s.has_passcode ? '修改密码' : '设置密码', async () => { if (!next.value.trim()) throw new Error('请先填写新密码'); await save({ new_passcode: next.value }); toast('密码已保存'); }, 'evui-btn-primary'))),
+      s.has_passcode && section('什么时候要密码', h('p', { class: 'evui-small evui-muted' }, '修改下面的选项前，先在上面输入当前密码。'), list(
+        item('车机屏幕也要密码', '洗车、代驾时打开，别人看不到你的应用和录像', toggle(s.policy === 'in_car_and_remote', (v) => save({ policy: v ? 'in_car_and_remote' : 'remote_only' }), '车机屏幕也要密码')),
+        item('允许远程打开', '从手机或电脑打开，要先输密码。半小时没有操作会自动锁上', toggle(s.remote_access_enabled, (v) => save({ remote_access: v }), '允许远程打开')),
+        SYS.in_car && item('远程摄像头', '允许从已解锁的远程页面看哨兵实时画面，仍需给应用摄像头权限', toggle(s.remote_camera, (v) => save({ remote_camera: v }), '远程摄像头')),
+        item('立即锁定', '所有已解锁的设备都要重新输入密码', button('锁定', () => Sys.call('privacy.lock'))),
+        SYS.in_car && item('不再使用密码', '以后不能从手机或电脑打开', button('取消密码', async () => { await save({ new_passcode: '' }); toast('已取消密码'); })))),
+      section('怎样远程打开', !s.remote_port ? h('p', { class: 'evui-muted' }, '远程入口没有打开，可能是端口被别的程序占用。重启 EvuiOS 后再试。') : list(
+        pages.some((a) => a.app_id === 'evui.remote') && item('远程', '用 EvuiOS 自带的 Tailscale、看车机屏幕、设置 SSH', button('打开', () => Sys.go('/open/evui.remote'))),
+        item('系统网卡上的 Tailscale', system.tailscale_ip ? ['在加入同一个网络的手机或电脑上打开 ', h('span', { class: 'evui-num pick' }, `http://${system.tailscale_ip}:${s.remote_port}`)] : '车机上没有运行 Tailscale'),
+        item('内网穿透', ['转发到车机的 ', h('span', { class: 'evui-num pick' }, `127.0.0.1:${s.remote_port}`), '。任何人都能打开输入密码的页面，密码请设长一些。连续输错 5 次要等 5 分钟，使用记录里能看到'])),
+        !s.has_passcode && h('p', { class: 'evui-small evui-muted' }, '先设置隐私密码，才能远程打开。')),
+    ];
+  },
+
+  async theme() {
+    const [t, o] = await Promise.all([Sys.call('theme.list'), Sys.call('overview')]);
+    const homes = o.apps.filter((a) => a.home);
+    return section('外观', list(
+      item('首页', homes.length ? '打开 EvuiOS 时先看到什么。自带的首页一直都在，点屏幕最上面可以找到' : '打开 EvuiOS 时先看到什么。装上能当首页的应用后，可以在这里换',
+        pick([['', 'EvuiOS 自带'], ...homes.map((a) => [a.app_id, a.name])], o.home?.app_id ?? '', (id) => Sys.call('home.set', { app_id: id || null }), '首页')),
+      item('白天自动用浅色', '跟随车辆的日夜模式', toggle(t.follow, (on) => Sys.call('theme.follow', { on }), '白天自动用浅色'))),
+      h('div', { class: 'themes' }, t.themes.map((x) => h('button', { class: 'evui-card theme', 'aria-pressed': String(x.active), onclick: (e) => Sys.run(e.currentTarget, async () => { await Sys.call('theme.set', { theme_id: x.theme_id }); await draw(); }) },
+        h('i', { style: `background:${x.tokens.bg}` }, h('b', { style: `background:${x.tokens.card}` }), h('b', { style: `background:${x.tokens.card_active}` }), h('b', { style: `background:${x.tokens.primary}` })), h('strong', {}, x.name), h('span', { class: 'evui-small evui-muted' }, x.summary)))));
+  },
+
+  async sources() {
+    const { sources } = await Sys.call('store.sources');
+    const url = h('input', { class: 'evui-input', type: 'url', placeholder: 'https://…/repo.json', 'aria-label': '软件源地址' });
+    return section('软件源', h('p', { class: 'evui-muted' }, '应用由各软件源提供，EvuiOS 会核对签名。只添加你信任的软件源。'),
+      sources.length > 0 && list(sources.map((s) => item([s.name || s.url, ' ', s.official && h('span', { class: 'evui-tag' }, '官方')], `${s.count} 个应用 · ${s.error ? `更新失败：${s.error}` : `更新于 ${when(s.synced_at)}`}${s.unreadable ? ` · ${s.unreadable} 个需要更新 EvuiOS 才能显示` : ''} · 公钥 ${s.key}`,
+        !s.url.startsWith('local') && button('移除', async () => { if (await ask({ title: `移除 ${s.name || s.url}？`, body: h('p', {}, '已安装的应用不受影响，但不再收到更新。'), ok: '移除', style: 'danger' })) await Sys.call('store.remove_source', { url: s.url }); })))),
+      h('div', { class: 'evui-row' }, h('div', { class: 'evui-grow' }, url), button('添加', async () => { const s = await Sys.call('store.add_source', { url: url.value }); toast(`已添加 ${s.name}，共 ${s.count} 个应用`); }, 'evui-btn-primary')));
+  },
+
+  async car() {
+    const [o, s, p] = await Promise.all([Sys.call('overview'), Sys.call('system.snapshot'), Sys.call('platform.view')]);
+    const REASON = { firmware_unsupported: '还没有适配这个车机系统', plugin_not_connected: '现在读不到车况', signal_missing: '读不到需要的信号', platform_too_old: '需要更新 EvuiOS', disabled_by_owner: '已被你关闭' };
+    const NAMES = { 'vehicle.state': '车辆状态', 'vehicle.body': '车窗、车门、备箱', 'vehicle.location': '车辆位置', 'vehicle.vin': '车架号', 'camera.live': '实时摄像头', dashcam: '记录仪录像', 'media.keys': '方向盘按键', 'power.keep_awake': '保持唤醒', 'system.ota_block': '暂缓系统升级' };
+    const t = p.car_table;
+    const from = { update: '单独更新', fallback: '更新的那份让车机界面反复重启，已停用，现在用自带的' }[t.source] ?? '随 EvuiOS 附带';
+    const table = !t.from ? `第 ${t.version} 版，${from}` : t.source === 'builtin' ? `“${t.from}”带的那份和这台车对不上，现在用自带的` : `用的是“${t.from}”带的那份`;
+    const why = (f, v) => (f === 'media.keys' && !t.plugin ? '要靠车机界面里的组件，现在没有装' : REASON[v.reason] ?? v.reason);
+    const fits = t.fits ? '已适配' : o.features['vehicle.state'].available ? '还没有适配，先照最接近的版本来，读不到的写在上面' : '还没有适配，适配后会自动更新';
+    const held = o.updates_held;
+    const disk = (d) => (d.mounted ? `剩余 ${d.free_gb.toFixed(1)} GB，共 ${d.total_gb.toFixed(1)} GB` : '没有接入');
+    return [
+      section('车辆功能', list(Object.entries(o.features).filter(([f]) => !f.startsWith('vehicle.body.')).map(([f, v]) => item(NAMES[f] ?? f, v.available ? (f === 'vehicle.body' && t.missing_actions.length ? `还不支持：${t.missing_actions.join('、')}` : '') : why(f, v), h('span', { class: `evui-tag ${v.available ? 'evui-tag-success' : ''}` }, v.available ? '可用' : '不可用'))),
+        item('车辆对照表', `${table}。${p.firmware ? `车机系统 ${p.firmware}，${fits}` : '读不到车机系统版本'}`))),
+      section('耗电与升级', list(
+        o.keep_awake ? item(`${o.keep_awake.app_name} 正在保持唤醒`, `到 ${until(o.keep_awake.until)}`, button('结束', () => Sys.call('power.end_keep_awake')))
+          : o.features['power.keep_awake'].available && item('锁车后保持唤醒', o.battery_known ? '期间会持续耗电，到时间或电量降到 20% 自动结束' : '现在读不到电量，一次最多 1 小时。期间会持续耗电，到时间自动结束', h('div', { class: 'evui-row' }, (o.battery_known ? [60, 240, 1440] : [60]).map((m) => button(m < 1440 ? `${m / 60} 小时` : '1 天', () => Sys.call('power.keep_awake', { minutes: m }))))),
+        held.by ? item('系统升级已暂缓', `由“${held.by}”设置`, button('恢复升级', () => Sys.call('ota.hold', { on: false })))
+          : (held.on || held.possible) && item('暂缓系统升级', '打开后车机先不接收升级，安全更新也会错过。建议只短期使用', toggle(held.on, (on) => Sys.call('ota.hold', { on }), '暂缓系统升级')),
+        s.extras_available && s.extras.map((x) => item(x.title, x.description, x.once ? button('清理', async () => toast((await Sys.call('system.extra', { key: x.key, on: true })).message)) : toggle(x.on, (on) => Sys.call('system.extra', { key: x.key, on }), x.title))))),
+      section('恢复', list(item('恢复原厂默认', '撤销 EvuiOS 和应用改过的全部车辆设置。卸载 EvuiOS 或送修前请先点这里', button('恢复', async () => {
+        if (await ask({ title: '恢复原厂默认？', body: h('p', {}, '会结束保持唤醒、恢复系统升级，并关闭上面打开的选项。应用和数据不受影响。'), ok: '恢复' })) { await Sys.call('system.restore_car'); toast('已恢复'); }
+      })))),
+      section('网络与存储', list(
+        s.extras_available && item('原厂热点', s.system.wlan_ip ? `车机地址 ${s.system.wlan_ip}` : '', toggle(s.system.oem_hotspot_enabled, async (on) => { toast(`正在${on ? '打开' : '关闭'}，要等十几秒`); toast((await Sys.call('system.hotspot', { on })).message); }, '原厂热点')),
+        item('Tailscale', s.system.tailscale_ip ? `已连接 ${s.system.tailscale_ip}` : '没有运行'),
+        item('记录仪 U 盘', s.dashcam_drive ? disk(s.system.usb_disk) : '没有找到 TeslaCam 文件夹'),
+        s.plugins_strict != null && item('插件隔离', s.plugins_strict ? '完整' : '部分。这台车的系统不支持过滤系统调用，插件仍然碰不到文件、网络和车辆'),
+        s.system.cpu_temp_c != null && item('处理器温度', `${s.system.cpu_temp_c.toFixed(0)} ℃`))),
+    ];
+  },
+
+  async log() {
+    const { entries } = await Sys.call('audit.list');
+    const WORDS = { allowed: '已允许', fuzzy: '给了虚构的值', denied: '已拒绝', confirmed: '你已确认', cancelled: '你已取消', shared: '你已交出', waiting: '等你决定', system: '' };
+    return section('使用记录', h('p', { class: 'evui-muted' }, '应用读取隐私数据、请求危险动作、互相交接内容和系统变更都会记在这里，只保存在车上。'),
+      entries.length ? list(entries.map((e) => item(`${e.app_name}${e.cap ? ` · ${e.cap}` : ''}`, `${when(e.at)} · ${e.detail}${e.times > 1 ? ` · ${e.times} 次` : ''}`, WORDS[e.decision] && h('span', { class: 'evui-tag' }, WORDS[e.decision])))) : h('div', { class: 'evui-empty' }, '还没有记录。'),
+      entries.length > 0 && h('div', {}, button('清空记录', async () => { if (await ask({ title: '清空使用记录？', ok: '清空', style: 'danger' })) await Sys.call('audit.clear'); })));
+  },
+
+  async about() {
+    const [o, p] = await Promise.all([Sys.call('overview'), Sys.call('platform.view')]);
+    const update = p.update && item(`可以升级到 ${p.update.version}`,
+      [p.update.failed && '上次升级到这一版没有成功', p.update.notes, p.update.fits === false && `这一版还没有适配你的车机系统 ${p.firmware}，升级后商店和应用能用，车辆控制可能不可用`, `下载 ${mb(p.update.size_bytes)}`].filter(Boolean).join('。'),
+      SYS.in_car && button('升级', async () => {
+        if (!(await ask({ title: `升级到 EvuiOS ${p.update.version}？`, body: h('p', {}, '请停稳并挂 P 挡。会关闭所有应用并重新启动。没有启动成功时会自动恢复现在的版本。'), ok: '升级' }))) return;
+        await Sys.call('platform.update');
+      }, 'evui-btn-primary'));
+    return [section('EvuiOS', list(
+      item(`版本 ${p.version}`, p.busy ?? (p.firmware ? `车机系统 ${p.firmware}` : ''), p.possible && !p.busy && !p.update && button('检查更新', async () => {
+        const { sources } = await Sys.call('store.sync');
+        const after = await Sys.call('platform.view');
+        toast(after.update ? `找到新版本 ${after.update.version}` : sources.some((s) => s.official && !s.url.startsWith('file:')) ? '已经是最新版本' : '还没有添加提供 EvuiOS 更新的官方软件源');
+      })),
+      !p.busy && update,
+      p.previous && !p.busy && SYS.in_car && item(`退回到 ${p.previous}`, '新版本有问题时使用。设置和应用数据也会回到升级之前', button('退回', async () => {
+        if (await ask({ title: `退回到 EvuiOS ${p.previous}？`, caution: '升级之后改过的设置、新保存的应用数据都会丢失。', ok: '退回', style: 'danger' })) await Sys.call('platform.roll_back');
+      })))), section('高级', list(
+      item('开发者模式', '可以安装没有签名的应用。只在自己开发应用时打开', toggle(o.developer_mode, async (on) => {
+        if (on && !(await ask({ title: '打开开发者模式？', caution: '打开后，没有签名的应用包也能安装，EvuiOS 无法确认它是谁做的、有没有被改过。', ok: '打开', style: 'danger' }))) throw new Error('没有打开');
+        await Sys.call('mode.developer', { on });
+      }, '开发者模式')),
+      item('维护模式', '暂停所有应用和后台功能，只保留自带的首页和设置', toggle(o.maintenance, (on) => Sys.call('mode.maintenance', { on }), '维护模式'))))];
+  },
+};
+
+async function uninstall(a) {
+  const wipe = h('input', { type: 'checkbox', class: 'evui-switch' });
+  if (!(await ask({ title: `卸载“${a.name}”？`, body: h('label', { class: 'evui-row' }, wipe, '同时立即删除它的数据'),
+    caution: a.cleanup === 'root' && '卸载前会以最高权限运行它自带的收尾程序，把它在车机里改过的东西改回去。', ok: '卸载', style: 'danger' }))) return;
+  if (a.cleanup) toast('正在收尾，最多两分钟…');
+  const { left } = await Sys.call('app.uninstall', { app_id: a.app_id, delete_data: wipe.checked });
+  location.hash = 'apps';
+  if (left) await dialog({ title: `“${a.name}”已卸载`, body: h('p', {}, `${left}。`), choices: [{ value: 'close', label: '知道了' }] }).answer;
+}
+async function logs(id, name) {
+  const { lines } = await Sys.call('app.logs', { app_id: id });
+  await dialog({ title: `${name} 的运行日志`, body: h('pre', { class: 'evui-text' }, lines.map((l) => `${new Date(l.at_ms).toLocaleTimeString('zh-CN')} [${l.from}] ${l.text}`).join('\n') || '还没有日志'), choices: [{ value: 'close', label: '关闭' }] }).answer;
+}
+async function makeBackup() {
+  toast('正在备份…');
+  const b = await Sys.call('backup.make');
+  const qr = h('div', { class: 'qr' });
+  qr.innerHTML = b.qr_svg; // 由 EvuiOS 自己生成
+  await dialog({ title: '用手机扫码，保存备份', body: [qr, h('p', { class: 'code' }, b.code), h('p', {}, `恢复码只显示这一次，请拍照保存。没有它，谁也打不开这份备份，包括我们。文件 ${mb(b.size)}，二维码 20 分钟内有效。`),
+    b.left_out.length > 0 && h('p', {}, h('strong', {}, '太大，没有放进去：'), b.left_out.map((l) => l.own ? `“${l.name}”的程序存的 ${mb(l.bytes)}` : `“${l.name}”的 ${l.files} 个文件（${mb(l.bytes)}）`).join('、'), '。以后恢复到这台车上时，它们会原样留着。')],
+    choices: [{ value: 'close', label: '我已保存文件和恢复码' }] }).answer;
+}
+let receiving;
+async function receiveBackup() {
+  const r = await Sys.call('backup.receive');
+  const qr = h('div', { class: 'qr' });
+  qr.innerHTML = r.qr_svg; // 由 EvuiOS 自己生成
+  const mine = receiving = dialog({ title: '用手机扫码，发送备份文件', body: [qr, h('p', {}, '手机和车机要在同一个网络。发送完成后，这里会显示里面有什么。')], choices: [{ value: 'cancel', label: '取消' }] });
+  await mine.answer;
+  // 收到以后由 confirmRestore 收起，不算取消。
+  if (receiving === mine) { receiving = undefined; await Sys.call('backup.cancel'); }
+}
+let confirming = false;
+async function confirmRestore(o) {
+  if (confirming) return;
+  confirming = true;
+  try {
+    const waited = receiving;
+    receiving = undefined;
+    waited?.close();
+    const of = (state) => o.apps.filter((a) => a.state === state).map((a) => a.name).join('、');
+    const line = (t, v) => v && h('p', {}, h('strong', {}, t), v);
+    const ok = await ask({
+      title: `恢复 ${new Date(o.made_at * 1000).toLocaleString('zh-CN', { dateStyle: 'long', timeStyle: 'short' })} 的备份？`,
+      body: h('div', { class: 'evui-stack', style: 'gap:8px;text-align:left' },
+        line('替换设置和数据：', of('installed')), line('重新安装：', of('missing')),
+        line('只恢复数据，应用要你自己装：', of('unsigned')), line('不恢复，车上的同名应用来自别人：', of('other_publisher')),
+        line('常去的地方：', o.places.join('、')), o.rules > 0 && line('自动化规则：', `${o.rules} 条会立即生效`),
+        line('始终允许：', o.always.map((x) => `${x.app}（${x.title}）`).join('、')),
+        line('软件源：', o.sources.map((s) => `${s.name}（${s.url}）`).join('、')),
+        o.unreadable > 0 && line('读不懂，会跳过：', `${o.unreadable} 个应用`)),
+      caution: '现在的设置和这些应用的数据会被替换。只恢复你自己保存的备份：别人的备份可以让他的应用不经询问读取你的位置，也可以让你的应用把内容发给他。',
+      ok: '恢复', style: 'primary',
+    });
+    if (!ok) return void (await Sys.call('backup.cancel'));
+    toast('正在恢复…');
+    await Sys.call('backup.restore', { id: o.id });
+    toast('已恢复');
+    if (location.hash === '#backup') await draw();
+  } catch (e) { toast(e.message, 'warning'); } finally { confirming = false; }
+}
+async function eraseAll() {
+  if (!(await ask({ title: '清空这台车上的 EvuiOS？', caution: '所有应用、数据、照片、账号、密码和记录都会删除，不能撤销。需要的话先备份到手机。', ok: '继续', style: 'danger' }))) return;
+  if (!(await ask({ title: '最后确认：全部清空', body: h('p', {}, '完成后 EvuiOS 会重新启动，像刚装好时一样。'), caution: '车机自带浏览器里的网页登录不归 EvuiOS 管理，请在车机里另外恢复出厂设置。', ok: '全部清空', style: 'danger' }))) return;
+  toast('正在清空…');
+  const { left } = await Sys.call('backup.erase');
+  if (left.length > 0) {
+    // 只有应用自己知道改过什么。
+    const list = left.map((x) => h('p', {}, h('strong', {}, x.name), `：${x.why}。`));
+    if (!(await ask({ title: '还没有清空', body: [h('p', {}, '有应用没能把自己改过的东西改回去：'), ...list], caution: '清空以后就没有机会再改回去了。', ok: '仍然清空', style: 'danger' }))) return;
+    await Sys.call('backup.erase', { anyway: true });
+  }
+  toast('正在清空，EvuiOS 会重新启动');
+}
+
+const place = () => {
+  const [name, id] = location.hash.slice(1).split('/');
+  return { name: name === 'app' && id ? 'app' : name === 'pair' || SECTIONS[name] ? name : 'apps', id };
+};
+// 别处发生的变化这里也看得到：系统弹窗里做的决定、手机上改的授权、自己停下的程序、升级的进度。
+const LIVE = { 'state.changed': ['apps', 'app', 'usage', 'theme', 'about'], 'places.changed': ['places'] };
+const busy = () => document.querySelector('.veil') || document.activeElement?.matches('#main select, #main textarea, #main input:not([type="checkbox"])');
+let due;
+function later() {
+  clearTimeout(due);
+  // 正在填写或挑选时，不要把控件换掉。
+  due = setTimeout(() => (busy() ? later() : draw()), 300);
+}
+for (const [event, names] of Object.entries(LIVE)) Sys.on(event, () => { if (names.includes(place().name)) later(); });
+Sys.on('backup.opened', confirmRestore);
+
+let pages = []; // 放在设置里的应用，例如自动化
+function side() {
+  const now = place().name;
+  const tab = (label, here, open) => h('button', { class: 'evui-tab', 'aria-pressed': String(here), onclick: open }, label);
+  $('#side').replaceChildren(...Object.entries(SECTIONS).flatMap(([k, t]) => [
+    tab(t, k === (now === 'app' ? 'apps' : now), () => { location.hash = k; }),
+    ...(k === 'apps' ? pages.map((a) => tab(`${a.name} ›`, false, () => Sys.go(`/open/${a.app_id}`))) : [])]));
+  $('#side [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+/** 这台车上还用不了的先不列，例如读不到车况时的行程记录。 */
+async function findPages() {
+  const { apps } = await Sys.call('overview').catch(() => ({ apps: [] }));
+  pages = apps.filter((a) => a.in_settings && !a.missing.length);
+  side();
+}
+for (const e of ['shown', 'state.changed']) Sys.on(e, findPages);
+let turn = 0;
+async function draw() {
+  const mine = ++turn;
+  const { name, id } = place();
+  try {
+    const body = await views[name](id);
+    if (mine === turn) main.replaceChildren(...[body].flat(9).filter(Boolean));
+  } catch (e) {
+    if (mine === turn) main.replaceChildren(h('div', { class: 'evui-empty' }, e.message));
+  }
+}
+$('#back').onclick = () => { if (location.hash.startsWith('#app/')) location.hash = 'apps'; else Sys.go('/'); };
+window.addEventListener('hashchange', () => { scrollTo(0, 0); side(); draw(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+Sys.connect();
+side();
+findPages();
+draw();
+</script>
+</body>
+</html>

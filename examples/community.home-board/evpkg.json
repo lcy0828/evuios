@@ -1,0 +1,25 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.home-board",
+  "name": "家里的读数",
+  "version": "1.0.0",
+  "author": "EvuiOS 示例",
+  "summary": "实时看家里传感器的读数",
+  "icon": "icon.svg",
+  "category": "生活",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "permissions": {
+    "required": [{ "cap": "devices", "reason": "接收家里消息服务器推送的读数" }]
+  },
+  "devices": [{ "id": "broker", "title": "MQTT 消息服务器", "speaks": "tcp", "port": 1883, "find": ["_mqtt._tcp"] }],
+  "settings": [
+    { "control": "text", "key": "topic", "title": "订阅主题", "subtitle": "只看哪些消息，# 表示全部", "default": "#" },
+    { "control": "text", "key": "user", "title": "用户名", "subtitle": "服务器不要求登录时留空" },
+    { "control": "text", "key": "password", "title": "密码", "secret": true }
+  ],
+  "store": {
+    "description": "只用 HTML 写的示例：和家里的 MQTT 消息服务器保持连接，有新读数立刻显示，断线自动重连。Home Assistant、zigbee2mqtt 等都可以把读数发到这种服务器。",
+    "changelog": "首个版本"
+  }
+}

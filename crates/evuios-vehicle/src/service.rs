@@ -1,0 +1,474 @@
+//! Connection to the plugin inside the car's own interface: line-separated JSON over a Unix socket.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use evuios_api::FeatureReason;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+use crate::ledger::{Ledger, is_writable};
+use crate::snapshot::{Gear, Snapshot};
+
+/// Afterwards the result is unknown. Nothing is ever repeated automatically.
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
+const TICK: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Outcome {
+    /// Read back from the car: it is really so.
+    Confirmed,
+    /// Written, but nothing can be read back. "Sent", not "done".
+    Written,
+    Rejected { reason: String },
+    Timeout,
+    Offline,
+}
+
+/// What the plugin made of the car it is in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    /// Version of the car table in use.
+    pub table: u32,
+    /// `builtin`, `update`, or `fallback`: an update was left out because the car's interface kept crashing with it.
+    /// `bus`: there is no plugin, and [`crate::bus`] stands in for it.
+    pub source: String,
+    /// Where our window is on this car's screen: left, top, width, height.
+    #[serde(default)]
+    pub frame: Option<[u32; 4]>,
+    /// Uses of a signal, `wheel` for the buttons on it, and settings of the car by their own names.
+    pub missing: Vec<String>,
+    pub actions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Inbound {
+    Hello(Hello),
+    Telemetry {
+        gear: String,
+        speed_kph: Option<u16>,
+        battery_soc_percent: Option<u8>,
+        day_mode: Option<bool>,
+        display_on: Option<bool>,
+        #[serde(default)]
+        display_off_seconds: u64,
+        #[serde(default)]
+        sentry: Option<bool>,
+        #[serde(default)]
+        vin: String,
+        #[serde(default)]
+        lat_e6: i64,
+        #[serde(default)]
+        lon_e6: i64,
+    },
+    SteeringKey {
+        key: String,
+    },
+    DvAck {
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        key: String,
+        #[serde(default)]
+        prev: String,
+        #[serde(default)]
+        prev_known: bool,
+        #[serde(default)]
+        now: String,
+        #[serde(default)]
+        now_known: bool,
+        #[serde(default)]
+        reason: String,
+    },
+    BodyAck {
+        #[serde(default)]
+        ok: bool,
+        /// It was so already, and nothing has been done.
+        #[serde(default)]
+        done: bool,
+        /// Plugins built before 2026-12 do not send it.
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        reason: String,
+    },
+}
+
+struct Write {
+    value: String,
+    restore: bool,
+    /// Dropped after a timeout. The entry stays, so a late answer is not taken for the next one's.
+    done: Option<oneshot::Sender<Outcome>>,
+}
+
+struct Inner {
+    ledger: Ledger,
+    link: Option<(u64, mpsc::UnboundedSender<String>)>,
+    /// `None` also for older plugins, which do not say.
+    hello: Option<Hello>,
+    link_seq: u64,
+    command_seq: u64,
+    commands: BTreeMap<String, oneshot::Sender<Outcome>>,
+    writes: BTreeMap<String, VecDeque<Write>>,
+}
+
+pub struct VehicleService {
+    inner: Mutex<Inner>,
+    state: watch::Sender<Snapshot>,
+    keys: broadcast::Sender<String>,
+}
+
+/// Only root and the car's own interface may say what the car is doing: with a false "parked" a trunk
+/// could open on the road. The program is what the kernel says it is, from the read-only part of the system.
+fn is_car(stream: &UnixStream) -> bool {
+    let Ok(peer) = stream.peer_cred() else { return false };
+    // SAFETY: always succeeds, no arguments.
+    if peer.uid() == 0 || peer.uid() == unsafe { libc::geteuid() } {
+        return true;
+    }
+    let exe = peer.pid().and_then(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok()).unwrap_or_default();
+    let ok = exe.starts_with("/usr") && exe.file_name().is_some_and(|n| n == "QtCar");
+    if !ok {
+        tracing::warn!(uid = peer.uid(), ?exe, "refused a program that wanted to report vehicle data");
+    }
+    ok
+}
+
+impl VehicleService {
+    pub fn new(ledger_path: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(Inner {
+                ledger: Ledger::open(ledger_path),
+                link: None,
+                hello: None,
+                link_seq: 0,
+                command_seq: 0,
+                commands: BTreeMap::new(),
+                writes: BTreeMap::new(),
+            }),
+            state: watch::Sender::new(Snapshot::default()),
+            keys: broadcast::Sender::new(32),
+        })
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.state.borrow().clone()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.inner.lock().unwrap().link.is_some()
+    }
+
+    pub fn is_parked(&self) -> bool {
+        self.state.borrow().is_parked(Instant::now())
+    }
+
+    /// Wakes on every change, including the car falling silent.
+    pub fn watch(&self) -> watch::Receiver<Snapshot> {
+        self.state.subscribe()
+    }
+
+    pub fn media_keys(&self) -> broadcast::Receiver<String> {
+        self.keys.subscribe()
+    }
+
+    pub fn ledger_damaged(&self) -> bool {
+        self.inner.lock().unwrap().ledger.damaged
+    }
+
+    /// Who currently holds a changed setting, for the owner to see.
+    pub fn changed_by(&self, key: &str) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        g.ledger.entries().get(key).filter(|e| !e.restoring && e.applied != "false").map(|e| e.owner.clone())
+    }
+
+    /// `None` when usable.
+    pub fn unavailable(&self, feature: &str) -> Option<FeatureReason> {
+        // Never both locks at once.
+        let hello = self.hello();
+        let s = self.state.borrow();
+        let need = |there: bool| match (s.is_fresh(Instant::now()), there) {
+            (false, _) => Some(FeatureReason::PluginNotConnected),
+            (true, false) => Some(FeatureReason::SignalMissing),
+            (true, true) => None,
+        };
+        // While the car sleeps most signals have no value, and are there all the same. An older plugin does
+        // not say what it has, so for that one only a value counts.
+        let has = |what: &str, known: bool| hello.as_ref().map_or(known, |h| !h.missing.iter().any(|m| m == what));
+        let can = |f: &dyn Fn(&Hello) -> bool| hello.as_ref().is_none_or(f);
+        if let Some(action) = feature.strip_prefix("vehicle.body.") {
+            return need(has("gear", s.gear.is_some()) && can(&|h| h.actions.iter().any(|a| a == action)));
+        }
+        match feature {
+            "vehicle.state" => need(has("gear", s.gear.is_some())),
+            "vehicle.body" => need(has("gear", s.gear.is_some()) && can(&|h| !h.actions.is_empty())),
+            "media.keys" => need(has("gear", s.gear.is_some()) && has("wheel", true)),
+            "vehicle.location" => need(has("latitude", s.location.is_some()) && has("longitude", true)),
+            "vehicle.vin" => need(s.vin.is_some()),
+            "system.ota_block" => need(has("GUI_otaBlocked", true)),
+            _ => None,
+        }
+    }
+
+    pub fn hello(&self) -> Option<Hello> {
+        self.inner.lock().unwrap().hello.clone()
+    }
+
+    /// The file with the car table changed; the plugin reads it itself.
+    pub fn table_changed(&self) {
+        let mut g = self.inner.lock().unwrap();
+        // It has given up the one before, and goes by its own until it answers.
+        if let Some(h) = g.hello.as_mut().filter(|h| h.source == "fallback") {
+            h.source = "builtin".into();
+        }
+        if let Some((_, link)) = &g.link {
+            let _ = link.send(format!("{}\n", json!({"cmd": "table"})));
+        }
+    }
+
+    /// Listen for the plugin until the process ends.
+    pub fn listen(self: &Arc<Self>, path: &Path) -> std::io::Result<()> {
+        let _ = std::fs::remove_file(path);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let listener = UnixListener::bind(path)?;
+        // The car's interface may not run as root. Who is really calling is checked below.
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Ok((stream, _)) = listener.accept().await
+                    && is_car(&stream)
+                {
+                    tokio::spawn(me.clone().serve(stream, false));
+                }
+            }
+        });
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(TICK).await;
+                let Some(me) = me.upgrade() else { return };
+                me.state.send_if_modified(|s| {
+                    let silent = s.connected && !s.stale && s.received.is_some() && !s.is_fresh(Instant::now());
+                    if silent {
+                        tracing::warn!("no signals from the car");
+                        s.stale = true;
+                    }
+                    silent
+                });
+            }
+        });
+        Ok(())
+    }
+
+    /// `stands_in`: only as long as there is nobody better.
+    pub(crate) async fn serve(self: Arc<Self>, stream: UnixStream, stands_in: bool) {
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let id = {
+            let mut g = self.inner.lock().unwrap();
+            if stands_in && g.link.is_some() {
+                return;
+            }
+            // Answers to an earlier connection will never arrive on this one.
+            g.abandon();
+            g.link_seq += 1;
+            let id = g.link_seq;
+            g.hello = None;
+            g.link = Some((id, tx));
+            for (key, value) in g.ledger.restores() {
+                g.write(&key, &value, true, None);
+            }
+            for (key, value) in g.ledger.active() {
+                g.write(&key, &value, false, None);
+            }
+            id
+        };
+        self.state.send_modify(|s| *s = Snapshot { connected: true, ..Default::default() });
+        tracing::info!("vehicle plugin connected");
+        let (rd, mut wr) = stream.into_split();
+        let mut lines = BufReader::new(rd).lines();
+        loop {
+            tokio::select! {
+                out = rx.recv() => {
+                    // `None`: a newer connection took over.
+                    let Some(line) = out else { break };
+                    if wr.write_all(line.as_bytes()).await.is_err() { break }
+                }
+                line = lines.next_line() => match line {
+                    Ok(Some(l)) => self.receive(&l),
+                    _ => break,
+                }
+            }
+        }
+        let mut g = self.inner.lock().unwrap();
+        if g.link.as_ref().is_some_and(|(i, _)| *i == id) {
+            g.link = None;
+            g.hello = None;
+            g.abandon();
+            drop(g);
+            tracing::warn!("vehicle plugin disconnected");
+            self.state.send_modify(|s| *s = Snapshot::default());
+        }
+    }
+
+    fn receive(&self, line: &str) {
+        let Ok(msg) = serde_json::from_str::<Inbound>(line.trim()) else {
+            tracing::debug!("unreadable message from the vehicle plugin");
+            return;
+        };
+        match msg {
+            Inbound::Hello(h) => {
+                tracing::info!(table = h.table, source = h.source, missing = ?h.missing, "vehicle plugin");
+                self.inner.lock().unwrap().hello = Some(h);
+                self.state.send_modify(|_| {});
+            }
+            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6 } => {
+                self.state.send_modify(|s| {
+                    *s = Snapshot {
+                        connected: true,
+                        received: Some(Instant::now()),
+                        stale: false,
+                        gear: match gear.as_str() {
+                            "park" => Some(Gear::Park),
+                            "reverse" => Some(Gear::Reverse),
+                            "neutral" => Some(Gear::Neutral),
+                            "drive" => Some(Gear::Drive),
+                            _ => None,
+                        },
+                        speed_kph,
+                        soc_percent: battery_soc_percent.filter(|p| *p <= 100),
+                        day_mode,
+                        display_on,
+                        display_off_s: display_off_seconds,
+                        sentry,
+                        vin: (!vin.is_empty()).then_some(vin),
+                        location: (lat_e6 != 0 || lon_e6 != 0).then_some((lat_e6 as f64 / 1e6, lon_e6 as f64 / 1e6)),
+                    }
+                });
+            }
+            Inbound::SteeringKey { key } => {
+                let _ = self.keys.send(key);
+            }
+            Inbound::DvAck { ok, key, prev, prev_known, now, now_known, reason } => {
+                let mut g = self.inner.lock().unwrap();
+                let Some(w) = g.writes.get_mut(&key).and_then(VecDeque::pop_front) else { return };
+                let outcome = if ok {
+                    g.ledger.accepted(&key, prev_known.then_some(prev), w.restore);
+                    if now_known && now == w.value { Outcome::Confirmed } else { Outcome::Written }
+                } else {
+                    g.ledger.refused(&key, w.restore);
+                    Outcome::Rejected { reason }
+                };
+                tracing::info!(%key, ?outcome, restore = w.restore, "vehicle setting");
+                if let Some(tx) = w.done {
+                    let _ = tx.send(outcome);
+                }
+            }
+            Inbound::BodyAck { ok, done, id, reason } => {
+                let mut g = self.inner.lock().unwrap();
+                g.commands.retain(|_, tx| !tx.is_closed());
+                // Without an id the answer is only clear while a single command is waiting.
+                let id = if id.is_empty() && g.commands.len() == 1 { g.commands.keys().next().cloned().unwrap_or_default() } else { id };
+                if let Some(tx) = g.commands.remove(&id) {
+                    let _ = tx.send(match (ok, done) {
+                        (true, true) => Outcome::Confirmed,
+                        (true, false) => Outcome::Written,
+                        (false, _) => Outcome::Rejected { reason },
+                    });
+                }
+            }
+        }
+    }
+
+    /// Callers must have gone through the permission check and asked the owner. "Parked" is checked
+    /// again here because the owner may have taken a while to answer.
+    pub async fn body(&self, action: &str) -> Outcome {
+        let Some(known) = evuios_api::body_action(action) else {
+            return Outcome::Rejected { reason: "unknown_action".into() };
+        };
+        let rx = {
+            let mut g = self.inner.lock().unwrap();
+            let Some(link) = g.link.as_ref().map(|(_, tx)| tx.clone()) else { return Outcome::Offline };
+            if known.cap.requires_park() && !self.is_parked() {
+                return Outcome::Rejected { reason: "interlock_not_parked".into() };
+            }
+            g.command_seq += 1;
+            let (id, (tx, rx)) = (format!("c{}", g.command_seq), oneshot::channel());
+            let _ = link.send(format!("{}\n", json!({"cmd": "body_action", "id": id, "action": action})));
+            g.commands.insert(id, tx);
+            rx
+        };
+        wait(rx).await
+    }
+
+    /// Change a car setting on behalf of `owner`; undone by [`Self::release`].
+    pub async fn set(&self, owner: &str, key: &str, value: &str) -> Outcome {
+        if !is_writable(key, value) {
+            return Outcome::Rejected { reason: "not_writable".into() };
+        }
+        let rx = {
+            let mut g = self.inner.lock().unwrap();
+            if g.link.is_none() {
+                return Outcome::Offline;
+            }
+            if let Err(holder) = g.ledger.begin(owner, key, value) {
+                return Outcome::Rejected { reason: format!("held_by:{holder}") };
+            }
+            let (tx, rx) = oneshot::channel();
+            g.write(key, value, false, Some(tx));
+            rx
+        };
+        wait(rx).await
+    }
+
+    /// Undo everything `owner` changed, now or as soon as the car is connected again.
+    pub fn release(&self, owner: &str) {
+        let mut g = self.inner.lock().unwrap();
+        for (key, value) in g.ledger.release(owner) {
+            g.write(&key, &value, true, None);
+        }
+    }
+
+    pub fn release_all(&self) {
+        let owners: Vec<String> = self.inner.lock().unwrap().ledger.entries().values().map(|e| e.owner.clone()).collect();
+        for o in owners {
+            self.release(&o);
+        }
+    }
+
+    /// Feed signals without a car. For tests and the developer simulator.
+    pub fn simulate(&self, s: Snapshot) {
+        self.state.send_replace(s);
+    }
+}
+
+async fn wait(rx: oneshot::Receiver<Outcome>) -> Outcome {
+    match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
+        Ok(Ok(o)) => o,
+        _ => Outcome::Timeout,
+    }
+}
+
+impl Inner {
+    fn write(&mut self, key: &str, value: &str, restore: bool, done: Option<oneshot::Sender<Outcome>>) {
+        let Some((_, link)) = &self.link else { return };
+        if link.send(format!("{}\n", json!({"cmd": "set_dv", "key": key, "value": value}))).is_ok() {
+            self.writes.entry(key.into()).or_default().push_back(Write { value: value.into(), restore, done });
+        }
+    }
+
+    /// Dropping the senders makes every waiting caller report "timeout": the result is unknown.
+    fn abandon(&mut self) {
+        self.commands.clear();
+        self.writes.clear();
+    }
+}

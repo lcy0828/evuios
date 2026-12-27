@@ -1,6 +1,6 @@
 #pragma once
-// MIT License - EvuiOS Native QtCar Bridge
-// Minimal Qt 4.8.7 (`libQtCore.so.4.8.7`) and Tesla `QtCar` (`2026.26.300.12`) ABI declarations
+// EvuiOS native QtCar bridge.
+// Minimal Qt 4.8.7 (`libQtCore.so.4.8.7`) and Tesla `QtCar` (`2026.26.200.11`) ABI declarations
 // verified directly against the vehicle's `.dynsym` exports.
 
 #include <cstddef>
@@ -177,11 +177,6 @@ class VehicleUtils {
 public:
     static bool isGearReverse();
     static bool inDrivingGear(bool includeReverse);
-};
-
-class QtCarTouchDriver {
-public:
-    static bool isDisplayOn();
 };
 
 class SteeringWheelControlsManager : public QObject {

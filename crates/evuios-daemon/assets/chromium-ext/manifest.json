@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "EvuiOS 网页窗口",
+  "version": "2.0.0",
+  "description": "返回按钮、方向盘按键，按应用的要求在行驶中遮住",
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "evuios-background.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": ["http://127.0.0.1/*"],
+      "css": ["evuios-car-inject.css"],
+      "js": ["evuios-car-inject.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

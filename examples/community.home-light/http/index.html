@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>家里的灯</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  main { max-width: 560px; margin: 0 auto; padding: 48px 24px; text-align: center; justify-items: center; }
+  #switch { width: 220px; height: 220px; border-radius: 50%; font-size: 28px; }
+</style>
+</head>
+<body>
+<main class="evui-stack">
+  <h1 class="evui-title">家里的灯</h1>
+  <button class="evui-btn" id="switch" hidden></button>
+  <p class="evui-muted" id="say" role="status"></p>
+  <button class="evui-btn" id="link"></button>
+  <label class="evui-row" id="auto" style="justify-content:center" hidden><input type="checkbox" class="evui-switch" role="switch" id="arrive"> 天黑到家时自动开灯</label>
+</main>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const get = async (path) => {
+  const r = await evuios.devices.fetch('light', path);
+  if (!r.ok) throw new Error(`开关返回 ${r.status}`);
+  return r.json();
+};
+
+// 新旧两代 Shelly 的接口不同，它会自己说明是哪一代。
+let paths;
+async function isOn() {
+  paths ??= (await get('/shelly')).gen >= 2
+    ? { state: '/rpc/Switch.GetStatus?id=0', toggle: '/rpc/Switch.Toggle?id=0' }
+    : { state: '/relay/0', toggle: '/relay/0?turn=toggle' };
+  const s = await get(paths.state);
+  return s.output ?? s.ison;
+}
+
+async function show(before = async () => {}) {
+  const { linked } = (await evuios.devices.list()).find((d) => d.id === 'light');
+  $('link').textContent = linked ? '换一台' : '选择智能开关';
+  $('switch').hidden = $('auto').hidden = !linked;
+  if (!linked) return void ($('say').textContent = '先选定家里的一台智能开关。');
+  $('switch').disabled = true;
+  try {
+    await before();
+    const on = await isOn();
+    $('switch').textContent = on ? '开着' : '关着';
+    $('switch').classList.toggle('evui-btn-primary', on);
+    $('say').textContent = on ? '点一下关灯' : '点一下开灯';
+    $('switch').disabled = false;
+  } catch (e) {
+    $('switch').textContent = '连不上';
+    $('say').textContent = e.message;
+  }
+}
+
+$('switch').onclick = () => show(() => get(paths.toggle));
+$('link').onclick = async () => { $('link').disabled = true; try { await evuios.devices.link('light'); } catch (e) { $('say').textContent = e.message; } $('link').disabled = false; };
+// 规则写在清单里，由系统说明内容并请车主确认，页面关着也会执行。
+const rule = async () => { $('arrive').checked = (await evuios.automation.list()).find((r) => r.rule.id === 'arrive').enabled; };
+$('arrive').onchange = async () => {
+  $('arrive').disabled = true;
+  try { await evuios.automation.enable('arrive', $('arrive').checked); } catch (e) { $('say').textContent = e.message; }
+  await rule();
+  $('arrive').disabled = false;
+};
+rule();
+evuios.devices.onChange(() => { paths = undefined; show(); });
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && show());
+show();
+</script>
+</body>
+</html>

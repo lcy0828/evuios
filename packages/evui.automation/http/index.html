@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>自动化</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  main { max-width: 1100px; margin: 0 auto; }
+  .text { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; }
+  .said { margin-top: 4px; }
+  .bad { color: var(--evui-danger); }
+  .missing { border-color: var(--evui-danger); outline: 1px solid var(--evui-danger); }
+  .top { position: sticky; top: 8px; z-index: 1; gap: 10px; padding: 12px 20px 12px 12px; margin-top: -12px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card); background: var(--evui-surface); }
+  .line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .word { width: 40px; }
+  .last { display: flex; margin-left: auto; }
+  .last .evui-btn, .line > .evui-btn-quiet { padding: 0 14px; }
+  .add { padding: 0; }
+  .line > .evui-btn-quiet:last-child { margin-left: auto; }
+  .in { padding-left: 52px; }
+  .step + .step { border-top: 1px solid var(--evui-border); padding-top: 16px; }
+  .from { gap: 10px; }
+  .now { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  select.evui-input { width: auto; min-width: 180px; max-width: 100%; }
+  input.number { width: 110px; }
+  input.time { width: auto; }
+  input.name { width: 170px; }
+  span.line { min-width: 280px; }
+  summary { cursor: pointer; padding: 6px 0; }
+  .days { display: inline-flex; gap: 6px; border-radius: 24px; }
+  .days button { width: 44px; height: 44px; padding: 0; border: 1px solid var(--evui-border); border-radius: 50%; background: var(--evui-surface); cursor: pointer; }
+  .days [aria-pressed="true"] { background: var(--evui-primary); border-color: transparent; color: #fff; }
+  dialog { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 24px; border: 1px solid var(--evui-border); border-radius: 22px; background: var(--evui-bg); color: var(--evui-text); }
+  dialog::backdrop { background: rgba(4, 7, 12, .66); }
+  @media (max-width: 640px) {
+    .in { padding-left: 0; }
+    .word:empty, .top h1 { display: none; }
+    .top .evui-btn-primary, .rule > .evui-switch { margin-left: auto; }
+    .rule > .text, .line > .line { flex-basis: 100%; }
+    .line > .line { order: 1; }
+    .days { gap: 4px; }
+    .days button { width: 40px; height: 40px; }
+  }
+</style>
+</head>
+<body>
+<main class="evui-page">
+  <div id="home" class="evui-stack" style="gap:28px">
+    <header class="evui-row">
+      <h1 class="evui-title evui-grow">自动化</h1>
+      <button class="evui-btn evui-btn-primary" id="add">新建规则</button>
+    </header>
+    <p class="evui-card evui-small" id="offline" hidden>现在读不到车辆状态，和挡位、车速、电量有关的规则暂时不会执行。</p>
+    <section id="rules" class="evui-stack"></section>
+    <section id="ideas" class="evui-stack"></section>
+    <section id="history" class="evui-stack"></section>
+  </div>
+  <div id="form" class="evui-stack" hidden></div>
+</main>
+<dialog id="pick"></dialog>
+<script type="module" src="main.js"></script>
+</body>
+</html>

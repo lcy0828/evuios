@@ -2,17 +2,24 @@
 name = "evpkg-cli"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [[bin]]
 name = "evpkg"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 evpkg-spec = { path = "../evpkg-spec" }
+evuios-apps = { path = "../evuios-apps" }
+evuios-daemon = { path = "../evuios-daemon" }
+evuios-api = { path = "../evuios-api" }
+evuios-plugin-host = { path = "../evuios-plugin-host" }
 evuios-scanner = { path = "../evuios-scanner" }
-flate2.workspace = true
+evuios-store = { path = "../evuios-store" }
 hex.workspace = true
-serde.workspace = true
+memchr.workspace = true
 serde_json.workspace = true
-tar.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true
+resvg = { version = "0.51.0", default-features = false }

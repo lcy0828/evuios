@@ -1,0 +1,10 @@
+[package]
+name = "evuios-policy"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+evpkg-spec = { path = "../evpkg-spec" }
+evuios-api = { path = "../evuios-api" }
+serde.workspace = true

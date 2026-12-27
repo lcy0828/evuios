@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>常用地点</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px; }
+  .place { width: 100%; font: inherit; text-align: left; }
+  input { flex: 1; min-width: 0; }
+</style>
+</head>
+<body>
+<main class="evui-stack">
+  <header class="evui-row">
+    <h1 class="evui-title evui-grow" id="title">常用地点</h1>
+    <button class="evui-btn evui-btn-primary" id="add">添加地点</button>
+  </header>
+  <p class="evui-muted" id="say" role="status"></p>
+  <div class="evui-list" id="list"></div>
+</main>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const quiet = (e) => { if (e.code !== 'cancelled_by_owner') $('say').textContent = e.message; };
+
+let places = (await evuios.storage.get('places')) ?? [];
+const save = async () => { await evuios.storage.set('places', places); draw(); };
+
+/** 别的应用在等一个地点时，点一下就交给它；平时可以改名和删除。 */
+const request = await evuios.share.request();
+
+function row(p) {
+  const where = `${p.latitude.toFixed(5)}, ${p.longitude.toFixed(5)}`;
+  if (request) {
+    const give = () => request.answer({ type: 'evuios/place', title: p.name, data: p }).catch(quiet);
+    return el('button', { className: 'evui-item place', onclick: give }, el('span', { className: 'evui-grow' }, el('strong', { textContent: p.name }), el('div', { className: 'evui-small evui-muted', textContent: p.address ?? where })), '›');
+  }
+  const name = el('input', { className: 'evui-input', value: p.name, maxLength: 30, ariaLabel: '名称', onchange: () => { p.name = name.value.trim() || p.name; save(); } });
+  return el('div', { className: 'evui-item' }, name, el('span', { className: 'evui-small evui-muted', textContent: where }), el('button', { className: 'evui-btn', textContent: '删除', onclick: () => { places = places.filter((x) => x !== p); save(); } }));
+}
+function draw() {
+  $('list').replaceChildren(...places.map(row));
+  $('list').hidden = !places.length;
+  $('say').textContent = places.length ? '' : '还没有地点。';
+}
+async function add(item) {
+  const { name, latitude, longitude, address } = item.data;
+  places.unshift({ name: name === '车的位置' ? `停车点 ${new Date().toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}` : name, latitude, longitude, ...(address && { address }) });
+  await save();
+}
+
+$('add').hidden = !evuios.app.inCar;
+$('add').onclick = () => evuios.share.ask({ types: ['evuios/place'], title: '地点' }).then(add).catch(quiet);
+if (request) $('title').textContent = `选择：${request.title}`;
+draw();
+const item = await evuios.share.receive();
+if (item) await add(item);
+</script>
+</body>
+</html>

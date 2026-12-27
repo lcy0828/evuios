@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>发送到车机</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f3f5f8; --card: #fff; --text: #0f172a; --muted: #64748b; --line: rgba(15,23,42,.1); --primary: #2563eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111215; --card: #1e2128; --text: #f3f4f6; --muted: #9aa1ad; --line: rgba(255,255,255,.1); --primary: #3e6ae1; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 22px 16px 40px; background: var(--bg); color: var(--text); font: 16px/1.5 -apple-system, "PingFang SC", sans-serif; }
+  main { max-width: 520px; margin: auto; display: grid; gap: 16px; }
+  h1 { font-size: 24px; margin: 0; } h2 { font-size: 17px; margin: 0; } p { margin: 0; color: var(--muted); font-size: 14px; }
+  form { display: grid; gap: 12px; padding: 18px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); }
+  input { width: 100%; min-height: 48px; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: inherit; font: inherit; }
+  button { min-height: 48px; border: 0; border-radius: 10px; background: var(--primary); color: #fff; font: 600 16px sans-serif; }
+  button:disabled { opacity: .5; }
+  output { display: block; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>发送到车机</h1>
+  <p>发送后需要在车机屏幕上确认才会生效。</p>
+  <form data-kind="url"><h2>打开网址</h2><input name="v" type="url" inputmode="url" placeholder="https://" required><button>发送</button><output></output></form>
+  <form data-kind="source"><h2>添加软件源</h2><input name="v" type="url" inputmode="url" placeholder="https://…/repo.json" required><button>发送</button><output></output></form>
+  <form data-kind="package"><h2>安装应用包</h2><input name="f" type="file" accept=".evpkg" required><p>签名文件（.sig.json），开发者模式下可以不选</p><input name="s" type="file" accept=".json"><button>上传</button><output></output></form>
+</main>
+<script>
+const KEY = '__PHONE_KEY__';
+/** 应用包可能很大，写明发到哪里了。 */
+const send = (path, headers, body, say) => new Promise((ok, no) => {
+  const x = new XMLHttpRequest();
+  x.open('POST', path);
+  for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+  x.upload.onprogress = (e) => say(e.loaded < e.total ? `正在发送 ${Math.floor((100 * e.loaded) / e.total)}%` : '已发送，等车机回答…');
+  x.onload = () => ok([x.status === 200, x.responseText]);
+  x.onerror = no;
+  x.send(body);
+});
+// 信号断了就自动再发。编号不变，车机知道是同一次，不会收两遍。
+const NAME = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+let sent = 0;
+async function post(path, headers, body, say) {
+  headers['X-EvuiOS-Once'] = `${NAME}.${++sent}`;
+  for (const wait of [300, 1000, 2000, 4000, 6000, 0]) {
+    try { return await send(path, headers, body, say); } catch (e) {
+      if (!wait) throw e;
+      say('信号不好，正在重发…');
+      await new Promise((ok) => setTimeout(ok, wait));
+    }
+  }
+}
+const base64 = (b) => btoa(Array.from(new Uint8Array(b), (c) => String.fromCharCode(c)).join(''));
+for (const f of document.forms) f.onsubmit = async (e) => {
+  e.preventDefault();
+  const kind = f.dataset.kind, out = f.querySelector('output'), button = f.querySelector('button');
+  const headers = { 'X-EvuiOS-Phone': KEY };
+  let path = 'send', body;
+  const say = (t) => { out.textContent = t; };
+  button.disabled = true;
+  say('正在发送…');
+  try {
+    if (kind === 'package') {
+      path = 'package';
+      body = f.f.files[0];
+      if (f.s.files[0]) headers['X-EvuiOS-Signature'] = base64(await f.s.files[0].arrayBuffer());
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify({ kind, value: f.v.value.trim() });
+    }
+    const [ok, text] = await post(`/api/v2/phone/${path}`, headers, body, say);
+    let v = {};
+    try { v = JSON.parse(text); } catch { /* 下面统一说明 */ }
+    say(ok ? v.message ?? '已上传，请在车机屏幕上确认安装' : v.error?.message ?? '链接已失效，请重新扫码');
+  } catch { say('连不上车机，请确认手机和车机在同一个网络'); }
+  button.disabled = false;
+};
+</script>
+</body>
+</html>

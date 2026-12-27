@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>露营面板</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  main { max-width: 900px; margin: 0 auto; }
+  .actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  .actions .evui-btn { min-height: 110px; font-size: 22px; }
+</style>
+</head>
+<body>
+<main class="evui-page evui-stack">
+  <header class="evui-row">
+    <h1 class="evui-title evui-grow">露营面板</h1>
+    <span class="evui-heading evui-num" id="soc"></span>
+  </header>
+  <div class="actions" id="actions"></div>
+  <p class="evui-muted" id="status" role="status"></p>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>

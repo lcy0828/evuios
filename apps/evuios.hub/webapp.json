@@ -8,10 +8,7 @@
       "krk2e"
     ],
     "useBrowserDeepLink": false,
-    "allowedUrls": [
-      "^http[s]*://127\\.0\\.0\\.1(:[0-9]+)?/.*",
-      "^http[s]*://localhost(:[0-9]+)?/.*"
-    ],
+    "allowedUrls": ["^https?://.*"],
     "showLoading": false,
     "iconImage": "./icon.png",
     "buttonImage": "",

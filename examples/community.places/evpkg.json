@@ -1,0 +1,18 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "community.places",
+  "name": "常用地点",
+  "version": "1.0.0",
+  "author": "EvuiOS 示例",
+  "summary": "记住停车位、营地和常去的地方，其他应用需要地点时直接来选",
+  "icon": "icon.svg",
+  "category": "工具",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "accepts": [{ "id": "save", "title": "存到常用地点", "types": ["evuios/place"] }],
+  "gives": [{ "id": "pick", "title": "从常用地点里选一个", "types": ["evuios/place"] }],
+  "store": {
+    "description": "一个 HTML 文件写成的示例，演示应用之间怎样要东西、给东西。点“添加地点”时，由你决定是用车现在的位置，还是从别的应用里选。它没有申请位置权限，平时不知道车在哪里。地点只保存在车机里。",
+    "changelog": "首个版本"
+  }
+}

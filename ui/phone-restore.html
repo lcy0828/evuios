@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>恢复 EvuiOS</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f3f5f8; --card: #fff; --text: #0f172a; --muted: #64748b; --line: rgba(15,23,42,.1); --primary: #2563eb; --bad: #b91c1c; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111215; --card: #1e2128; --text: #f3f4f6; --muted: #9aa1ad; --line: rgba(255,255,255,.1); --primary: #3e6ae1; --bad: #fca5a5; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 22px 16px 40px; background: var(--bg); color: var(--text); font: 16px/1.5 -apple-system, "PingFang SC", sans-serif; }
+  main { max-width: 520px; margin: auto; display: grid; gap: 16px; }
+  h1 { font-size: 24px; margin: 0; overflow-wrap: anywhere; } p { margin: 0; color: var(--muted); }
+  form { display: grid; gap: 12px; padding: 18px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); }
+  textarea, .code { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: inherit; font: inherit; }
+  button, .pick { display: grid; place-items: center; min-height: 52px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--primary); color: #fff; font: 600 17px sans-serif; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .pick:focus-within { outline: 3px solid var(--text); }
+  progress { width: 100%; }
+  .code { text-transform: uppercase; font-size: 17px; }
+  #name { color: var(--text); overflow-wrap: anywhere; }
+  #say:empty { display: none; } .bad { color: var(--bad); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>恢复备份</h1>
+  <p id="how">选择以前保存的备份文件（.evbackup），再填写备份时车机屏幕上显示的恢复码。发送后还要在车机屏幕上确认。</p>
+  <form id="form">
+    <label class="pick"><span>选择备份文件</span><input type="file" id="f"></label>
+    <p id="name" hidden></p>
+    <input class="code" id="code" aria-label="恢复码" placeholder="恢复码，20 个字母和数字" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="40">
+    <button id="go">发给车机</button>
+  </form>
+  <progress id="bar" max="1" value="0" hidden></progress>
+  <p id="say" role="status"></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const say = (t, bad) => { $('say').textContent = t; $('say').className = bad ? 'bad' : ''; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const PIECE = 2 * 1024 * 1024;
+const AGAIN_AFTER = [300, 1000, 2000, 4000, 6000];
+let sent; // 已经完整发过的文件：恢复码填错时不用重发
+
+/** 信号断了就再发。分段带位置，车机只接正好接得上的那一段，重发不会弄乱。 */
+async function post(body, headers = {}) {
+  for (let i = 0; ; i++) {
+    let r;
+    try { r = await fetch(location.pathname, { method: 'POST', headers, body }); } catch {
+      if (AGAIN_AFTER[i] === undefined) throw new Error('连不上车机，请确认手机和车机在同一个网络');
+      say('信号不好，正在重发…');
+      await sleep(AGAIN_AFTER[i]);
+      continue;
+    }
+    const text = await r.text();
+    let v;
+    try { v = JSON.parse(text); } catch { v = {}; }
+    if (!r.ok) throw new Error(v.error?.message ?? text);
+    return v;
+  }
+}
+async function send(f) {
+  let at = 0;
+  while (at < f.size) {
+    const { have } = await post(await f.slice(at, at + PIECE).arrayBuffer(), { 'X-EvuiOS-At': String(at) });
+    at = have;
+    $('bar').value = at / f.size;
+    say(`正在发送 ${Math.floor((at / f.size) * 100)}%`);
+  }
+}
+$('f').onchange = () => { const f = $('f').files[0]; $('name').hidden = !f; $('name').textContent = f?.name ?? ''; sent = undefined; say(''); };
+$('form').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = $('f').files[0];
+  const code = $('code').value.replace(/[^a-z0-9]/gi, '');
+  if (!f?.size) return say('请先选择备份文件', true);
+  if (code.length !== 20) return say('恢复码是 20 个字母和数字，请检查一下', true);
+  $('go').disabled = $('f').disabled = $('code').disabled = true;
+  $('bar').hidden = false;
+  try {
+    if (sent !== f) await send(f);
+    sent = f;
+    say('正在打开…');
+    try { await post(code); } catch (x) {
+      // 已经打开但回答丢了：链接只能用一次。
+      if (!/链接已失效/.test(x.message)) throw x;
+    }
+    $('form').hidden = $('how').hidden = true;
+    say('车机已经收到，请在车上的屏幕确认。');
+  } catch (x) { say(x.message, true); }
+  $('bar').hidden = true;
+  $('go').disabled = $('f').disabled = $('code').disabled = false;
+};
+</script>
+</body>
+</html>

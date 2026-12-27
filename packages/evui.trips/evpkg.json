@@ -1,0 +1,46 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.trips",
+  "name": "行程记录",
+  "version": "1.0.0",
+  "author": "EvuiOS",
+  "summary": "自动记录每次行驶和停车掉电，数据只存在车上",
+  "icon": "icon.svg",
+  "category": "工具",
+  "platform": { "api": 1, "features": ["vehicle.state"] },
+  "ui": { "entry": "index.html" },
+  "plugin": { "module": "plugin.wasm", "events": ["vehicle.state.changed", "timer"] },
+  "permissions": {
+    "required": [
+      { "cap": "vehicle.state", "reason": "根据挡位、车速和电量记录行程，关掉页面后也接着记" }
+    ]
+  },
+  "provides": {
+    "signals": [
+      { "id": "trip_minutes", "title": "本次行程时间", "type": "number", "unit": "分钟", "min": 0 },
+      { "id": "trip_km", "title": "本次行程里程", "type": "number", "unit": "公里", "min": 0 },
+      { "id": "parked_loss", "title": "本次停车掉电", "type": "number", "unit": "%", "min": 0, "max": 100 }
+    ]
+  },
+  "settings": [
+    {
+      "control": "select",
+      "key": "battery",
+      "title": "电池可用容量",
+      "subtitle": "用来把电量百分比换算成度数。不确定就不选，仍会显示百分比",
+      "options": [
+        { "value": "0", "label": "不换算" },
+        { "value": "57.5", "label": "57.5 度" },
+        { "value": "60", "label": "60 度" },
+        { "value": "75", "label": "75 度" },
+        { "value": "78.4", "label": "78.4 度" },
+        { "value": "95", "label": "95 度" }
+      ],
+      "default": "0"
+    }
+  ],
+  "store": {
+    "description": "自动记录每次行驶的时间、里程、最高车速和用电，以及每次停车掉了多少电。按周查看，可以导出成表格扫码存到手机，用来报销和对账。\n\n里程由车速累计得出，和仪表里程可能有少量差别。车机休眠或 EvuiOS 没有运行时不记录，也不会补猜。停车不到 5 分钟又开走，算同一次行程。\n\n不记录位置，数据只存在车上。",
+    "changelog": "首个版本"
+  }
+}

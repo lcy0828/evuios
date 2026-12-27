@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>行程记录</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<style>
+  main { max-width: 1200px; margin: 0 auto; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
+  .stats b { display: block; font-size: 30px; font-weight: 700; }
+  /* 单一数据系列，颜色跟随主题主色。 */
+  .chart { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; height: 190px; }
+  .day { display: grid; grid-template-rows: 26px 1fr 28px; justify-items: center; border: 0; background: none; padding: 0; color: var(--evui-muted); font-size: 15px; cursor: pointer; }
+  .day:hover, .day[aria-pressed="true"] { background: var(--evui-card-active); border-radius: 10px; }
+  .day .slot { display: flex; align-items: end; width: 24px; height: 100%; border-bottom: 1px solid var(--evui-border); }
+  .day i { display: block; width: 100%; border-radius: 4px 4px 0 0; background: var(--evui-primary); }
+  .day .n { visibility: hidden; color: var(--evui-text); }
+  .day.most .n, .day:hover .n, .day[aria-pressed="true"] .n { visibility: visible; }
+</style>
+</head>
+<body>
+<main class="evui-page evui-stack" style="gap:24px">
+  <header class="evui-row evui-wrap">
+    <h1 class="evui-title evui-grow" style="white-space:nowrap">行程记录</h1>
+    <div class="evui-row"><button class="evui-btn" id="prev" aria-label="上一周">‹</button>
+    <strong id="week" style="min-width:130px;text-align:center"></strong>
+    <button class="evui-btn" id="next" aria-label="下一周">›</button>
+    <button class="evui-btn" id="export">导出</button></div>
+  </header>
+  <p class="evui-card" id="refused" hidden>你不允许读取车辆状态，所以没有新的记录。可以在“设置 → 应用与权限 → 行程记录”里改。</p>
+  <section class="stats" id="stats"></section>
+  <section class="evui-card"><p class="evui-muted evui-small" id="chart-title" style="margin-bottom:8px"></p><div class="chart" id="chart"></div></section>
+  <section class="evui-stack" id="list"></section>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>

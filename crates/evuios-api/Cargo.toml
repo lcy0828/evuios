@@ -1,0 +1,10 @@
+[package]
+name = "evuios-api"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+evpkg-spec = { path = "../evpkg-spec" }
+serde.workspace = true
+serde_json.workspace = true
