@@ -96,9 +96,9 @@ fi
 # and may run as root without being asked about, "in_settings" cannot either and is found in the settings,
 # "once" can and then stays away. Everything else is only offered in the store.
 cat >"$REPO_DIR/preinstalled.json" <<'JSON'
-{"built_in": ["evui.connect", "evui.remote"],
+{"built_in": ["evui.connect", "evui.hotspot", "evui.remote"],
  "upgrade_channels": ["evui.remote"],
- "in_settings": ["evui.remote", "evui.automation", "evui.trips"],
+ "in_settings": ["evui.hotspot", "evui.remote", "evui.automation", "evui.trips"],
  "once": ["evui.store", "evui.sentry-viewer"]}
 JSON
 "$EVPKG" repo "$REPO_DIR" --key "$KEY_DIR/official/publisher.secret" --id evui.official --name "EvuiOS 自带应用"

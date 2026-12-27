@@ -1,0 +1,150 @@
+//! Standalone EvuiOS Car Hotspot & Cellular Traffic Sharing daemon (`evui.hotspot`).
+//!
+//! Owns `ve-evui0` (`192.168.49.1/24`), DHCPv4, `EVUI_AP` firewall, and optional
+//! strictly-isolated Tesla cellular (`eth0.2` / `table cellular`) sharing.
+//! Publishes shared state at `/run/evuios/hotspot/state.json` so `evui.connect`
+//! (EVUI / Wireless CarPlay / CarLife) reuses this hotspot without conflict.
+
+mod ap;
+mod config;
+mod dhcp;
+mod firewall;
+mod radio;
+mod sim_share;
+mod status;
+mod supplicant;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
+
+use crate::ap::ApSnapshot;
+use crate::config::SettingsStore;
+use crate::status::{RequestFile, SHARED_STATE_PATH, UiRequest, build_statuses, write_json_0600};
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--version" | "-V" => {
+                println!("{}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--check-hardware" => {
+                match ap::describe_hardware().await {
+                    Ok(info) => {
+                        println!("{info}");
+                        return Ok(());
+                    }
+                    Err(why) => {
+                        eprintln!("Hotspot supported=false: {why}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            other => {
+                eprintln!("evui-hotspot: unknown option {other}");
+                std::process::exit(64);
+            }
+        }
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let mut terminate = signal(SignalKind::terminate())?;
+
+    let data_dir = PathBuf::from(
+        std::env::var("EVUIOS_DATA_DIR").unwrap_or_else(|_| "/opt/games/usr/evuios/data/evui.hotspot".into()),
+    );
+    let runtime_dir = PathBuf::from(
+        std::env::var("EVUIOS_RUNTIME_DIR").unwrap_or_else(|_| "/run/evuios/native/evui.hotspot/run".into()),
+    );
+    std::fs::create_dir_all(&data_dir)?;
+    std::fs::create_dir_all(&runtime_dir)?;
+
+    let mut store = SettingsStore::open(&data_dir);
+    let requests = RequestFile::new(data_dir.join("files/request.json"));
+    let ui_status_path = runtime_dir.join("status.json");
+    let shared_state_path = PathBuf::from(SHARED_STATE_PATH);
+    let journal_path = PathBuf::from("/run/evuios/hotspot/sim_share.journal");
+
+    let (settings_tx, settings_rx) = watch::channel(store.get().clone());
+    let (snap_tx, mut snap_rx) = watch::channel(ApSnapshot::default());
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    let ap_task = tokio::spawn(ap::run(settings_rx, snap_tx, journal_path, stop_rx));
+
+    let mut last_notice: Option<String> = None;
+    let mut last_ui = None;
+    let mut poll = tokio::time::interval(Duration::from_millis(250));
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        let snap = snap_rx.borrow_and_update().clone();
+        let (ui, shared) = build_statuses(store.get(), &snap, last_notice.clone());
+        if last_ui.as_ref() != Some(&ui) {
+            if let Err(e) = write_json_0600(&ui_status_path, &ui) {
+                tracing::warn!("write {}: {e}", ui_status_path.display());
+            }
+            if let Err(e) = write_json_0600(&shared_state_path, &shared) {
+                tracing::warn!("write {}: {e}", shared_state_path.display());
+            }
+            last_ui = Some(ui);
+        }
+
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = terminate.recv() => break,
+            r = snap_rx.changed() => { if r.is_err() { break; } }
+            _ = poll.tick() => {
+                if let Some(req) = requests.take() {
+                    last_notice = None;
+                    match req {
+                        UiRequest::SetEnabled { enabled } => {
+                            if store.set_enabled(enabled) {
+                                settings_tx.send_replace(store.get().clone());
+                            }
+                        }
+                        UiRequest::SetShareCellular { enabled } => {
+                            if store.set_share_cellular(enabled) {
+                                settings_tx.send_replace(store.get().clone());
+                            }
+                        }
+                        UiRequest::UpdateWifi { ssid, passphrase } => {
+                            match store.update_wifi(ssid, passphrase) {
+                                Ok(true) => {
+                                    settings_tx.send_replace(store.get().clone());
+                                    last_notice = Some("已保存热点名称和密码，热点正在重新生效".to_owned());
+                                }
+                                Ok(false) => {}
+                                Err(why) => last_notice = Some(why.to_owned()),
+                            }
+                        }
+                        UiRequest::RegeneratePassword => {
+                            let _ = store.regenerate_password();
+                            settings_tx.send_replace(store.get().clone());
+                            last_notice = Some("已生成新密码，热点正在重新生效".to_owned());
+                        }
+                    }
+                    last_ui = None;
+                }
+            }
+        }
+    }
+
+    tracing::info!("shutting down evui-hotspot");
+    stop_tx.send_replace(true);
+    let _ = tokio::time::timeout(STOP_TIMEOUT, ap_task).await;
+    let _ = std::fs::remove_file(&shared_state_path);
+    Ok(())
+}
