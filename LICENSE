@@ -43,7 +43,9 @@ Apps are not covered. An app that runs on EvuiOS, and contains nothing from this
 repository other than those three parts, may have any licence and may be sold.
 EvuiOS and its tools may be used to make, test and publish it.
 
-The EVUI casting app (`evui.connect`) comes with the official packages. It is
-not part of this repository, and all rights to it are reserved.
+The EVUI casting headunit app (`evui.connect`) is published separately in
+`https://github.com/lcy0828/evui-connect` under the same non-commercial
+source-available terms. The EVUI phone app and server backend are separate
+proprietary products, and all rights to them are reserved.
 
 Libraries made by others keep their own licences.
