@@ -53,7 +53,7 @@ fn text(e: InstallError) -> String {
 
 // ---------------------------------------------------------------- sources
 
-const STORE_URL: &str = "https://github.com/lcy0828/evuios-store/releases/latest/download/repo.json";
+const STORE_URL: &str = "https://dl.evui.cn/store/repo.json";
 
 pub fn is_catalog(core: &Core, source: &Source) -> bool {
     source.url == STORE_URL && core.store_key.as_ref() == Some(&source.pubkey)
