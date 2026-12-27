@@ -3,7 +3,7 @@
 # Root SSH access to the car is a prerequisite; this script neither provides nor sets it up.
 set -euo pipefail
 
-REPO="lcy0828/evuios"
+DOWNLOAD="https://dl.evui.cn/system"
 PACKAGE="evuios-linux-amd64.tar.gz"
 # Filled in by scripts/release.sh; empty in the source tree.
 RELEASE_KEY=""
@@ -131,12 +131,15 @@ prepare_package() {
         fi
         return
     fi
-    [ -n "$RELEASE_KEY" ] || die "这是源码里的脚本。请从 https://github.com/$REPO/releases 下载 evuios.sh，或用 --file 指定安装包"
-    base="https://github.com/$REPO/releases/latest/download"
-    [ -z "$VERSION" ] || base="https://github.com/$REPO/releases/download/$VERSION"
+    [ -n "$RELEASE_KEY" ] || die "这是源码里的脚本。请从 $DOWNLOAD/evuios.sh 下载安装脚本，或用 --file 指定安装包"
+    base="$DOWNLOAD"
+    if [ -n "$VERSION" ]; then
+        [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "版本号格式应为 v0.2.1"
+        base="$DOWNLOAD/releases/$VERSION"
+    fi
     info "下载安装包"
     for name in "$PACKAGE" SHA256SUMS SHA256SUMS.sig; do
-        curl -fL --proto '=https' --retry 2 --progress-bar -o "$WORK/$name" "$base/$name" ||
+        curl -fL --proto '=https' --proto-redir '=https' --retry 2 --progress-bar -o "$WORK/$name" "$base/$name" ||
             die "下载失败：$base/$name"
     done
     FILE="$WORK/$PACKAGE"

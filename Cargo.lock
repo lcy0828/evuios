@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "evpkg-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "evpkg-spec",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "evpkg-spec"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "evpkg-spec",
  "serde",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-apps"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "evpkg-spec",
  "evuios-scanner",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-daemon"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "bytes",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-plugin-host"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "getrandom",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-policy"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "evpkg-spec",
  "evuios-api",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-scanner"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "evpkg-spec",
  "evuios-api",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "evpkg-spec",
  "libc",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-vehicle"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "evpkg-spec",
  "evuios-api",

@@ -38,7 +38,7 @@ fi
 # This release distributes OTA and the vehicle table. The app index is signed separately.
 STORE_PUB="${EVUIOS_SIGNING_KEY_DIR:-$HOME/.config/evuios/keys}/store/publisher.pub"
 [ -f "$STORE_PUB" ] || die "缺少商店公钥，首次发布请按照 evuios-store 发布说明准备独立的商店密钥"
-export EVUIOS_OFFICIAL_SOURCE="https://github.com/$REPO/releases/latest/download/repo.json"
+export EVUIOS_OFFICIAL_SOURCE="https://dl.evui.cn/system/repo.json"
 EVUIOS_SKIP_TESTS=0 "$ROOT_DIR/scripts/build_linux_amd64.sh"
 
 rm -rf "$OUT"
@@ -46,7 +46,9 @@ mkdir -p "$OUT/.check"
 cp "dist/$PACKAGE" "$OUT/"
 tar -xzf "$OUT/$PACKAGE" -C "$OUT/.check"
 for p in "$OUT"/.check/evuios/local-repos/*.evpkg; do mkdir "$p.d" && tar -xzf "$p" -C "$p.d"; done
-if LC_ALL=C grep -rlE '/Users/|/home/[a-z]|PRIVATE KEY' "$OUT/.check"; then die "以上文件含有本机路径或私钥"; fi
+# PKCS#8 readers include the literal label PRIVATE KEY. Reject actual PEM delimiters,
+# sensitive filenames and build paths, including contents inside bundled packages.
+python3 "$ROOT_DIR/scripts/check_release.py" "$OUT/.check"
 rm -rf "$OUT/.check"
 
 PUBLIC_KEY="$(cut -d' ' -f1,2 "$KEY.pub")"
@@ -61,7 +63,7 @@ chmod 755 "$OUT/evuios.sh"
 
 FIRMWARE="$(sed -n 's/^PLUGIN_FIRMWARE="\(.*\)"$/\1/p' scripts/evuios.sh)"
 "$ROOT_DIR/target/release/evpkg" repo "$OUT" --key "${EVUIOS_SIGNING_KEY_DIR:-$HOME/.config/evuios/keys}/official/publisher.secret" \
-    --id evui.online --name "EvuiOS 系统更新" --base-url "https://github.com/$REPO/releases/download/$VERSION" \
+    --id evui.online --name "EvuiOS 系统更新" --base-url "https://dl.evui.cn/system/releases/$VERSION" \
     --platform "$OUT/$PACKAGE" --platform-version "$VERSION" --firmware "$(echo "$FIRMWARE" | tr ' ' ,)" --car-table qtcar-bridge/car_table.json --notes "${EVUIOS_RELEASE_NOTES:-}"
 
 cat >"$OUT/notes.md" <<EOF
@@ -70,7 +72,7 @@ cat >"$OUT/notes.md" <<EOF
 **安装**（在电脑上运行，支持 macOS、Linux 和 WSL）
 
 \`\`\`bash
-curl -fLO https://github.com/$REPO/releases/download/$VERSION/evuios.sh
+curl -fLO https://dl.evui.cn/system/releases/$VERSION/evuios.sh
 bash evuios.sh install --host <车机地址> --port <SSH 端口>
 \`\`\`
 
@@ -80,7 +82,7 @@ EOF
 echo "已准备好 ${VERSION}："
 ls -lh "$OUT"
 if [ "$PUBLISH" = 0 ]; then
-    echo "还没有发布。确认无误后运行 $0 --publish"
+    echo "还没有发布。用商店仓库的 publish.py 发布到 dl.evui.cn，--publish 仅用于另发 GitHub 镜像。"
     exit 0
 fi
 printf '将公开发布 %s 到 github.com/%s，继续？[y/N] ' "$VERSION" "$REPO"

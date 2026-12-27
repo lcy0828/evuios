@@ -12,13 +12,13 @@
 在电脑上运行，把地址和端口换成你自己的：
 
 ```bash
-curl -fLO https://github.com/lcy0828/evuios/releases/latest/download/evuios.sh
+curl -fLO https://dl.evui.cn/system/evuios.sh
 bash evuios.sh install --host <车机地址> --port <SSH 端口>
 ```
 
 脚本会依次下载安装包、校验签名、检查车机、上传并启动。如果新版本启动失败，会自动恢复到安装前的版本。
 
-使用私钥登录时加上 `--identity <私钥文件>`。电脑不能访问 GitHub 时，先用别的方式下载好 Releases 里的全部文件，放在同一个目录，再加上 `--file evuios-linux-amd64.tar.gz`。
+使用私钥登录时加上 `--identity <私钥文件>`。需要离线安装时，从[下载站](https://dl.evui.cn/)的同一版本目录保存 `evuios.sh`、`evuios-linux-amd64.tar.gz`、`SHA256SUMS` 和 `SHA256SUMS.sig`，放在同一个目录，再加上 `--file evuios-linux-amd64.tar.gz`。
 
 ## 打开 EvuiOS
 
@@ -109,7 +109,7 @@ bash evuios.sh install --host <车机地址> --port <SSH 端口>
 - 只接受官方密钥签名的版本，下载后核对校验值。
 - 新版本没有启动成功，或启动后半小时内反复出错，会自动退回原来的版本。
 - 适配新车机系统用的“车辆对照表”会随软件源自动更新，不用重装。它只告诉 EvuiOS 信号叫什么名字，不会增加应用能做的事。应用也可以自带一份，和替换车机文件一样要先经你同意；现在用的是谁的，写在“设置 → 车辆与系统”里。
-- 没有网络时，把发布页的 `repo.json`、`repo.json.sig.json` 和安装包放进 U 盘，在“设置 → 软件源”里添加 `file:///mnt/usb/…/repo.json`，也能升级。
+- 没有网络时，把[系统更新目录](https://dl.evui.cn/system/repo.json)同一版本的 `repo.json`、`repo.json.sig.json` 和安装包放进 U 盘，在“设置 → 软件源”里添加 `file:///mnt/usb/…/repo.json`，也能升级。
 
 EvuiOS 意外退出后会自动重新启动。十分钟内连续两次，会暂停全部应用，只保留自带的首页和设置。
 
