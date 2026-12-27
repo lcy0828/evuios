@@ -1433,6 +1433,14 @@ async fn rules_know_when_the_car_comes_home_and_apps_do_not_know_where_that_is()
         assert_eq!(on(id).await["ok"], true);
     }
 
+    // This trip tests GPS hysteresis. A Linux runner can stay on its original
+    // network throughout the simulated trip, which also counts as being home.
+    let mut places = w.core.places.all();
+    for place in &mut places {
+        place.network = None;
+    }
+    w.core.places.bring_back(&w.core, &places).unwrap();
+
     // Away, to the edge, and home again.
     let runs = async || {
         let h = w.call(SITE, &o.token, "automation.history", json!({})).await["result"]["runs"].clone();

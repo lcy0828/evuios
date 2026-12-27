@@ -340,7 +340,9 @@ impl World {
             for (at, text) in tools {
                 let at = root.join("car").join(at);
                 std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-                std::fs::write(&at, text).unwrap();
+                // Linux execve needs an interpreter even when a shell accepts the same snippet.
+                let script = if text.starts_with("#!") { text.to_string() } else { format!("#!/bin/sh\n{text}") };
+                std::fs::write(&at, script).unwrap();
                 std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             }
         })
