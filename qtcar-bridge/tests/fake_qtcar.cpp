@@ -201,11 +201,22 @@ EXPORT DataValue VAPI_shiftState, VAPI_vehicleSpeed, VAPI_usableBatteryLevel, LO
     GUI_blindspotCameraShowing, GUI_windowRequest, GUI_rearTrunkRequest, VAPI_doorState, GUI_chargePortDoorRequest, GUI_lockRequest, GUI_otaBlocked,
     VAPI_frontTrunkLatch, GUI_renamedTrunk, VAPI_newGear,
     LOC_geoValidFix, LOC_geoTimestamp, LOC_geoLat, LOC_geoLon, LOC_geoElv, LOC_geoHDOP, LOC_geoSatellitesInUse, LOC_geoSpd, LOC_geoHdg, LOC_geoUsingTrueHeading,
-    GUI_hvacPopupActive, GUI_steeringWheelControlsMode, GUI_messageDisplayState;
+    GUI_hvacPopupActive, GUI_steeringWheelControlsMode, GUI_messageDisplayState,
+    GUI_audioVolume, GUI_navAudioVolume, GUI_muteAudioRequest, GUI_muteNavVolume,
+    DAS_longCollisionWarning, APP_ADDWSystemStatus, APP_DDAWSystemStatus,
+    GUI_driverDistractionWarningEnabled, GUI_driverDrowsinessWarningEnabled;
 EXPORT void VAPI_notASignal() {}
 EXPORT QObject* _ZN19VoiceControlHandler8instanceEv() {
     static QObject handler;
     return &handler;
+}
+EXPORT int volume_mode_changed_calls = 0;
+EXPORT int update_volume_source_calls = 0;
+EXPORT void _ZN28SteeringWheelControlsManager24volumeControlModeChangedEv(SteeringWheelControlsManager*) {
+    ++volume_mode_changed_calls;
+}
+EXPORT void _ZN28SteeringWheelControlsManager18updateVolumeSourceEv(SteeringWheelControlsManager*) {
+    ++update_volume_source_calls;
 }
 }
 
@@ -318,7 +329,7 @@ static void tables() {
     std::memcpy(ids.framework, &good[at + 41], 40);
     std::memcpy(ids.qt, &good[at + 82], 40);
     CarProfile p;
-    CHECK("自带的表能读", find_car(good.c_str(), ids, p) && p.view_size == 0x968 && p.wheel[2] == 0x168 && p.wheel[3] == 0x308);
+    CHECK("自带的表能读", find_car(good.c_str(), ids, p) && p.view_size == 0x968 && p.wheel[2] == 0x168 && p.wheel[3] == 0x308 && p.volume_target == 0x68 && p.volume_source == 0x90);
     HostBuildIds other = ids;
     other.qt[0] = other.qt[0] == '0' ? '1' : '0';
     CHECK("别的车机系统不会用错", !find_car(good.c_str(), other, p));
@@ -399,6 +410,15 @@ int main(int argc, char** argv) {
     set(GUI_hvacPopupActive, "false");
     set(GUI_steeringWheelControlsMode, "Normal");
     set(GUI_messageDisplayState, "None");
+    set(GUI_audioVolume, "5.0");
+    set(GUI_navAudioVolume, "7.0");
+    set(GUI_muteAudioRequest, "false");
+    set(GUI_muteNavVolume, "false");
+    set(DAS_longCollisionWarning, "0");
+    set(APP_ADDWSystemStatus, "0");
+    set(APP_DDAWSystemStatus, "0");
+    set(GUI_driverDistractionWarningEnabled, "true");
+    set(GUI_driverDrowsinessWarningEnabled, "true");
     set(GUI_dayMode, "true");
     set(CD_displayState, "3");
     set(VAPI_doorState, "0");
@@ -407,7 +427,10 @@ int main(int argc, char** argv) {
     set(GUI_blindspotCameraShowing, "false");
     set(GUI_otaBlocked, "false");
     set(VAPI_newGear, "D");
-    static char wheel_memory[0x400];
+    static char wheel_memory[0x400]{};
+    struct FakeVolTarget { DataValue* level; DataValue* mute; double step, minv, maxv; int source; };
+    FakeVolTarget init_vol{&GUI_audioVolume, &GUI_muteAudioRequest, 0.5, 0.0, 11.0, 0};
+    std::memcpy(wheel_memory + 0x68, &init_vol, sizeof(init_vol));
     for (size_t off : {0x98, 0x100, 0x168, 0x308}) new (wheel_memory + off) Button();
     QObject* voice_btn_obj = reinterpret_cast<QObject*>(wheel_memory + 0x308);
     QObject::connect(voice_btn_obj, "2held()", _ZN19VoiceControlHandler8instanceEv(), "1voiceButtonHeld()");
@@ -460,6 +483,14 @@ int main(int argc, char** argv) {
     Host::tick();
     CHECK("空调弹窗状态上报", has(last(d.hear(), "telemetry"), "\"ui_popup\":true"));
     set(GUI_hvacPopupActive, "false");
+    set(DAS_longCollisionWarning, "2");
+    Host::tick();
+    CHECK("前碰告警状态上报", has(last(d.hear(), "telemetry"), "\"driver_alert\":true"));
+    set(DAS_longCollisionWarning, "0");
+    set(APP_ADDWSystemStatus, "2");
+    Host::tick();
+    CHECK("分心告警状态上报", has(last(d.hear(), "telemetry"), "\"driver_alert\":true"));
+    set(APP_ADDWSystemStatus, "0");
     Host::tick();
 
     auto ask = [&](const std::string& c, const char* type) {
@@ -525,7 +556,24 @@ int main(int argc, char** argv) {
     const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 5, nullptr); // onStwVoiceHeld
     const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 6, nullptr); // onStwVoiceReleased
     CHECK("语音键长按转发并恢复原厂连接", disconnect_calls > before_disc && has(last(d.hear(), "steering_key"), "\"voice_long\""));
-    d.say("{\"cmd\":\"voice_capture\",\"active\":false}");
+
+    // Call state + nav prompt independent scroll-wheel volume
+    d.say("{\"cmd\":\"wheel_state\",\"voice_capture\":false,\"phone_state\":\"ringing\",\"prompt_playing\":true}");
+    Host::tick();
+    FakeVolTarget cur_vol{};
+    std::memcpy(&cur_vol, wheel_memory + 0x68, sizeof(cur_vol));
+    CHECK("导航播报切换滚轮到导航音量", cur_vol.level == &GUI_navAudioVolume && cur_vol.source == 1 && volume_mode_changed_calls > 0);
+    const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 7, nullptr); // onStwTopPressed
+    const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 8, nullptr); // onStwTopHeld
+    CHECK("来电长按上键接听", has(last(d.hear(), "steering_key"), "\"call_accept\""));
+
+    d.say("{\"cmd\":\"wheel_state\",\"voice_capture\":false,\"phone_state\":\"active\",\"prompt_playing\":false}");
+    Host::tick();
+    CHECK("导航播报结束恢复原厂音量源", update_volume_source_calls > 0);
+    const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 9, nullptr);  // onStwBottomPressed
+    const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 10, nullptr); // onStwBottomHeld
+    CHECK("通话中长按下键挂断", has(last(d.hear(), "steering_key"), "\"call_reject\""));
+    d.say("{\"cmd\":\"wheel_state\",\"voice_capture\":false,\"phone_state\":\"none\",\"prompt_playing\":false}");
     Host::tick();
 
     std::puts("行驶中换表");

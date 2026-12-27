@@ -51,8 +51,7 @@ int64_t monotonic_sec() noexcept {
     return int64_t(ts.tv_sec);
 }
 
-DataValue* lookup_dv(const char* sym) noexcept {
-    if (!is_signal(sym)) return nullptr;
+DataValue* lookup_dv_checked(const char* sym) noexcept {
     void* at = ::dlsym(RTLD_DEFAULT, sym);
     if (!at) return nullptr;
     Dl_info info{};
@@ -63,6 +62,21 @@ DataValue* lookup_dv(const char* sym) noexcept {
         if (type != STT_OBJECT && type != STT_NOTYPE) return nullptr;
     }
     return static_cast<DataValue*>(at);
+}
+
+DataValue* lookup_dv(const char* sym) noexcept {
+    if (!is_signal(sym)) return nullptr;
+    return lookup_dv_checked(sym);
+}
+
+// Built-in read-only safety alert signals may also live under DAS_ / APP_ / PARK_ prefixes.
+DataValue* lookup_alert_dv(const char* sym) noexcept {
+    static const char* const kAlertPrefixes[] = {"VAPI_", "GUI_", "CD_", "LOC_", "DAS_", "APP_", "PARK_"};
+    if (!sym || !detail::is_word(sym, 64)) return nullptr;
+    for (const char* p : kAlertPrefixes) {
+        if (detail::starts_with(sym, p)) return lookup_dv_checked(sym);
+    }
+    return nullptr;
 }
 
 // Only root can have written it: the vehicle side must not follow anyone else's idea of the car.
@@ -262,12 +276,84 @@ bool is_center_controls_panel_open(CenterDisplay* center) noexcept {
     return fn ? fn(center) : false;
 }
 
+void invoke_stw_update_volume_source(SteeringWheelControlsManager* stw) noexcept {
+    if (!stw) return;
+    using Fn = void (*)(SteeringWheelControlsManager*);
+    static Fn fn = reinterpret_cast<Fn>(::dlsym(RTLD_DEFAULT, "_ZN28SteeringWheelControlsManager18updateVolumeSourceEv"));
+    if (fn) fn(stw);
+}
+
+void invoke_stw_volume_mode_changed(SteeringWheelControlsManager* stw) noexcept {
+    if (!stw) return;
+    using Fn = void (*)(SteeringWheelControlsManager*);
+    static Fn fn = reinterpret_cast<Fn>(::dlsym(RTLD_DEFAULT, "_ZN28SteeringWheelControlsManager24volumeControlModeChangedEv"));
+    if (fn) fn(stw);
+}
+
+// Read visual FCW flag from VizClient's live FlatBuffer table (vtable slot 0x36), optional via dlsym.
+bool is_visual_fcw_active() noexcept {
+    using InstFn = void* (*)();
+    using DataFn = const unsigned char* (*)(const void*);
+    static InstFn inst_fn = reinterpret_cast<InstFn>(::dlsym(RTLD_DEFAULT, "_ZN9VizClient8instanceEv"));
+    static DataFn data_fn = reinterpret_cast<DataFn>(::dlsym(RTLD_DEFAULT, "_ZNK9VizClient4dataEv"));
+    if (!inst_fn || !data_fn) return false;
+    void* viz = inst_fn();
+    if (!viz) return false;
+    const unsigned char* table = data_fn(viz);
+    if (!table) return false;
+    constexpr unsigned kSlot = 0x36;
+    int32_t distance = 0;
+    std::memcpy(&distance, table, sizeof(distance));
+    if (distance < int(kSlot + 2) || distance > 512) return false;
+    const unsigned char* vtable = table - distance;
+    auto u16_at = [vtable](unsigned off) -> unsigned {
+        return unsigned(vtable[off]) | (unsigned(vtable[off + 1]) << 8);
+    };
+    const unsigned bytes = u16_at(0), size = u16_at(2);
+    if (bytes < kSlot + 2 || bytes > unsigned(distance) || size > 1024) return false;
+    const unsigned field = u16_at(kSlot);
+    return field >= sizeof(distance) && field < size && table[field] == 1;
+}
+
+struct StwVolumeTarget {
+    DataValue* level;
+    DataValue* mute;
+    double step;
+    double minimum;
+    double maximum;
+    int source;
+};
+static_assert(offsetof(StwVolumeTarget, source) == 40, "StwVolumeTarget source offset must match 0x90 - 0x68");
+
+enum class PhoneCallState : uint8_t { None = 0, Ringing = 1, Active = 2 };
+
 bool dv_equals_or_zero(const DataValue* dv, const char* expected_word) noexcept {
     if (!dv) return true;
     char buf[48]{};
     if (!read_dv_cstr(dv, buf, sizeof(buf))) return true;
     if (std::strcmp(buf, expected_word) == 0 || std::strcmp(buf, "0") == 0) return true;
     return false;
+}
+
+int parse_dv_int(const DataValue* dv, int fallback) noexcept {
+    char buf[48]{};
+    if (!read_dv_cstr(dv, buf, sizeof(buf))) return fallback;
+    const char* s = buf;
+    while (*s == ' ' || *s == '\t') ++s;
+    bool neg = false;
+    if (*s == '-') {
+        neg = true;
+        ++s;
+    } else if (*s == '+') {
+        ++s;
+    }
+    if (*s < '0' || *s > '9') return fallback;
+    long v = 0;
+    for (; *s >= '0' && *s <= '9'; ++s) {
+        v = v * 10 + (*s - '0');
+        if (v > 100000000L) return fallback;
+    }
+    return int(neg ? -v : v);
 }
 
 struct GpsSample {
@@ -288,7 +374,7 @@ struct GpsSample {
 
 static const uint32_t kHubMetaData[] = {
     6, 0, 0, 0,
-    7, 14,
+    11, 14,
     0, 0, 0, 0, 0, 0, 0, 0,
     19, 18, 18, 18, 0x0a,  // 0: onSignalChanged()
     37, 18, 18, 18, 0x0a,  // 1: onStwNext()
@@ -297,6 +383,10 @@ static const uint32_t kHubMetaData[] = {
     78, 18, 18, 18, 0x0a,  // 4: onStwVoicePressed()
     98, 18, 18, 18, 0x0a,  // 5: onStwVoiceHeld()
     115, 18, 18, 18, 0x0a, // 6: onStwVoiceReleased()
+    136, 18, 18, 18, 0x0a, // 7: onStwTopPressed()
+    154, 18, 18, 18, 0x0a, // 8: onStwTopHeld()
+    169, 18, 18, 18, 0x0a, // 9: onStwBottomPressed()
+    190, 18, 18, 18, 0x0a, // 10: onStwBottomHeld()
     0
 };
 
@@ -309,12 +399,17 @@ static constexpr char kHubMetaStrings[] =
     "onStwPlayPause()\0"     // 61..77
     "onStwVoicePressed()\0"  // 78..97
     "onStwVoiceHeld()\0"     // 98..114
-    "onStwVoiceReleased()\0"; // 115..135
+    "onStwVoiceReleased()\0" // 115..135
+    "onStwTopPressed()\0"    // 136..153
+    "onStwTopHeld()\0"       // 154..168
+    "onStwBottomPressed()\0" // 169..189
+    "onStwBottomHeld()\0";   // 190..207
 
-static_assert(sizeof(kHubMetaStrings) == 137, "kHubMetaStrings layout must match kHubMetaData offsets");
+static_assert(sizeof(kHubMetaStrings) == 209, "kHubMetaStrings layout must match kHubMetaData offsets");
 static_assert(kHubMetaStrings[19] == 'o' && kHubMetaStrings[37] == 'o' && kHubMetaStrings[49] == 'o' &&
               kHubMetaStrings[61] == 'o' && kHubMetaStrings[78] == 'o' && kHubMetaStrings[98] == 'o' &&
-              kHubMetaStrings[115] == 'o', "kHubMetaStrings offsets mismatch");
+              kHubMetaStrings[115] == 'o' && kHubMetaStrings[136] == 'o' && kHubMetaStrings[154] == 'o' &&
+              kHubMetaStrings[169] == 'o' && kHubMetaStrings[190] == 'o', "kHubMetaStrings offsets mismatch");
 
 class EvuiOsBridgeAgent final : public QObject {
 public:
@@ -328,6 +423,7 @@ public:
     }
 
     ~EvuiOsBridgeAgent() override {
+        restore_prompt_volume();
         restore_voice_native();
         if (timer_id_ != 0) killTimer(timer_id_);
         LoadGuard{}.note(0, waiting_);
@@ -354,9 +450,13 @@ public:
                 case 4: on_stw_voice_pressed(); break;
                 case 5: on_stw_voice_held(); break;
                 case 6: on_stw_voice_released(); break;
+                case 7: on_stw_call_btn_pressed(true); break;
+                case 8: on_stw_call_btn_held(true); break;
+                case 9: on_stw_call_btn_pressed(false); break;
+                case 10: on_stw_call_btn_held(false); break;
                 default: break;
             }
-            id -= 7;
+            id -= 11;
         }
         return id;
     }
@@ -437,6 +537,25 @@ private:
         dv_mirrors_popup_ = lookup_dv("GUI_mirrorsPopupVisibility");
         dv_seats_popup_ = lookup_dv("GUI_seatsPopupVisibility");
         dv_ambient_popup_ = lookup_dv("GUI_ambientColorizerPopupOpen");
+
+        // Volume target DataValues for independent navigation prompt scroll-wheel volume.
+        dv_audio_vol_ = lookup_dv("GUI_audioVolume");
+        dv_nav_vol_ = lookup_dv("GUI_navAudioVolume");
+        dv_mute_audio_ = lookup_dv("GUI_muteAudioRequest");
+        dv_mute_nav_ = lookup_dv("GUI_muteNavVolume");
+
+        // Driver-assist & safety alert DataValues (FCW / ADDW / DDAW / Park Assist / AP takeover).
+        dv_fcw_ = lookup_alert_dv("DAS_longCollisionWarning");
+        dv_addw_ = lookup_alert_dv("APP_ADDWSystemStatus");
+        dv_ddaw_ = lookup_alert_dv("APP_DDAWSystemStatus");
+        dv_addw_en_ = lookup_alert_dv("GUI_driverDistractionWarningEnabled");
+        dv_ddaw_en_ = lookup_alert_dv("GUI_driverDrowsinessWarningEnabled");
+        dv_hands_on_ = lookup_alert_dv("DAS_autopilotHandsOnState");
+        dv_park_assist_ = lookup_alert_dv("GUI_parkAssistActive");
+        dv_park_ap_ = lookup_alert_dv("PARK_AP_parkAssistActive");
+        dv_alert_img_ = lookup_alert_dv("GUI_showingAlertImageContextMessage");
+        dv_ap_takeover_ = lookup_alert_dv("GUI_autopilotNotificationTakeover");
+        dv_center_takeover_ = lookup_alert_dv("GUI_centerDisplayTakeOverNow");
     }
 
     static QObject* verified_stw_btn(SteeringWheelControlsManager* stw, size_t off) noexcept {
@@ -454,9 +573,19 @@ private:
         has_wheel_ = top != nullptr;
         if (top) {
             QObject::connect(top, QT4_SIGNAL(released()), this, QT4_SLOT(onStwNext()), Qt::UniqueConnection);
+            const QMetaObject* mo = top->metaObject();
+            if (mo && mo->indexOfSignal("pressed()") >= 0 && mo->indexOfSignal("held()") >= 0) {
+                QObject::connect(top, QT4_SIGNAL(pressed()), this, QT4_SLOT(onStwTopPressed()), Qt::UniqueConnection);
+                QObject::connect(top, QT4_SIGNAL(held()), this, QT4_SLOT(onStwTopHeld()), Qt::UniqueConnection);
+            }
         }
         if (QObject* bot = verified_stw_btn(stw, now_.car.wheel[1])) {
             QObject::connect(bot, QT4_SIGNAL(released()), this, QT4_SLOT(onStwPrev()), Qt::UniqueConnection);
+            const QMetaObject* mo = bot->metaObject();
+            if (mo && mo->indexOfSignal("pressed()") >= 0 && mo->indexOfSignal("held()") >= 0) {
+                QObject::connect(bot, QT4_SIGNAL(pressed()), this, QT4_SLOT(onStwBottomPressed()), Qt::UniqueConnection);
+                QObject::connect(bot, QT4_SIGNAL(held()), this, QT4_SLOT(onStwBottomHeld()), Qt::UniqueConnection);
+            }
         }
         if (QObject* mid = verified_stw_btn(stw, now_.car.wheel[2])) {
             QObject::connect(mid, QT4_SIGNAL(released()), this, QT4_SLOT(onStwPlayPause()), Qt::UniqueConnection);
@@ -508,6 +637,81 @@ private:
 
     void on_stw_voice_released() noexcept {
         restore_voice_native();
+    }
+
+    void on_stw_call_btn_pressed(bool is_top) noexcept {
+        const size_t idx = is_top ? 0 : 1;
+        call_hold_armed_[idx] = false;
+        const bool match = (is_top && phone_state_ == PhoneCallState::Ringing) ||
+                           (!is_top && phone_state_ == PhoneCallState::Active);
+        if (!match) return;
+        if (!dv_equals_or_zero(dv_stw_mode_, "Normal") || !dv_equals_or_zero(dv_msg_display_, "None")) return;
+        call_hold_armed_[idx] = true;
+    }
+
+    void on_stw_call_btn_held(bool is_top) noexcept {
+        const size_t idx = is_top ? 0 : 1;
+        const bool armed = call_hold_armed_[idx];
+        call_hold_armed_[idx] = false;
+        if (!armed) return;
+        const bool match = (is_top && phone_state_ == PhoneCallState::Ringing) ||
+                           (!is_top && phone_state_ == PhoneCallState::Active);
+        if (!match) return;
+        if (!dv_equals_or_zero(dv_stw_mode_, "Normal") || !dv_equals_or_zero(dv_msg_display_, "None")) return;
+        send_steering_key(is_top ? "call_accept" : "call_reject");
+    }
+
+    void restore_prompt_volume() noexcept {
+        if (!prompt_volume_selected_) return;
+        prompt_volume_selected_ = false;
+        if (SteeringWheelControlsManager* stw = SteeringWheelControlsManager::instance()) {
+            invoke_stw_update_volume_source(stw);
+        }
+    }
+
+    void sync_prompt_volume() noexcept {
+        SteeringWheelControlsManager* stw = SteeringWheelControlsManager::instance();
+        if (!prompt_playing_ || !stw || now_.car.volume_target == 0 ||
+            now_.car.volume_source != now_.car.volume_target + 40 ||
+            !dv_audio_vol_ || !dv_nav_vol_ || !dv_mute_audio_ || !dv_mute_nav_ ||
+            !dv_equals_or_zero(dv_stw_mode_, "Normal")) {
+            restore_prompt_volume();
+            return;
+        }
+        auto* slot = reinterpret_cast<uint8_t*>(stw) + now_.car.volume_target;
+        StwVolumeTarget current{};
+        std::memcpy(&current, slot, sizeof(current));
+        if (current.source != 1) prompt_volume_selected_ = false;
+        if (current.source != 0 && !prompt_volume_selected_) return;
+        if (read_dv_truth(dv_mute_nav_) != 0 || !(parse_dv_double(dv_nav_vol_, 0.0) > 0.0)) {
+            restore_prompt_volume();
+            return;
+        }
+        if (prompt_volume_selected_ || current.level != dv_audio_vol_ || current.mute != dv_mute_audio_ ||
+            !std::isfinite(current.maximum) || current.maximum < 1.0) {
+            return;
+        }
+        const StwVolumeTarget nav{dv_nav_vol_, dv_mute_nav_, 1.0, 1.0, current.maximum, 1};
+        std::memcpy(slot, &nav, sizeof(nav));
+        prompt_volume_selected_ = true;
+        invoke_stw_volume_mode_changed(stw);
+    }
+
+    bool detect_driver_alert() const noexcept {
+        if (read_dv_truth(dv_park_assist_) == 1 ||
+            read_dv_truth(dv_park_ap_) == 1 ||
+            read_dv_truth(dv_alert_img_) == 1 ||
+            read_dv_truth(dv_ap_takeover_) == 1 ||
+            read_dv_truth(dv_center_takeover_) == 1) {
+            return true;
+        }
+        const int fcw = parse_dv_int(dv_fcw_, 0);
+        if (fcw >= 1 && fcw <= 12) return true;
+        const int hands = parse_dv_int(dv_hands_on_, 0);
+        if ((hands >= 3 && hands <= 7) || hands == 9 || hands == 10) return true;
+        if (parse_dv_int(dv_addw_, 0) == 2 && read_dv_truth(dv_addw_en_) != 0) return true;
+        if (parse_dv_int(dv_ddaw_, 0) == 1 && read_dv_truth(dv_ddaw_en_) != 0) return true;
+        return is_visual_fcw_active();
     }
 
     void restore_voice_native() noexcept {
@@ -644,6 +848,8 @@ private:
 
         const GpsSample gps = sample_gps();
         const bool ui_popup = detect_ui_popup(root);
+        const bool driver_alert = detect_driver_alert();
+        sync_prompt_volume();
 
         const double raw_lat = (gps.valid ? gps.lat : parse_dv_double(reads_[kLatitude], 0.0)) * 1000000.0;
         const double raw_lon = (gps.valid ? gps.lon : parse_dv_double(reads_[kLongitude], 0.0)) * 1000000.0;
@@ -674,10 +880,10 @@ private:
             line, sizeof(line),
             "{\"type\":\"telemetry\",\"gear\":\"%s\",\"speed_kph\":%s,\"battery_soc_percent\":%s,"
             "\"day_mode\":%s,\"display_on\":%s,\"display_off_seconds\":%lld,"
-            "\"vin\":\"%s\",\"lat_e6\":%lld,\"lon_e6\":%lld,\"ui_popup\":%s,\"gps\":%s}\n",
+            "\"vin\":\"%s\",\"lat_e6\":%lld,\"lon_e6\":%lld,\"ui_popup\":%s,\"driver_alert\":%s,\"gps\":%s}\n",
             gear, speed_txt, soc_txt, json_truth(read_dv_truth(reads_[kDayMode])), json_truth(display),
             static_cast<long long>(off_secs),
-            vin_, lat_e6, lon_e6, ui_popup ? "true" : "false", gps_json
+            vin_, lat_e6, lon_e6, ui_popup ? "true" : "false", driver_alert ? "true" : "false", gps_json
         );
         if (n > 0 && size_t(n) < sizeof(line)) {
             send_line(line, size_t(n));
@@ -738,6 +944,27 @@ private:
             if (extract_json_bool(json, "active", active)) {
                 voice_capture_active_ = active;
                 if (!active) restore_voice_native();
+            }
+        } else if (std::strcmp(cmd, "wheel_state") == 0) {
+            bool vc = false;
+            if (extract_json_bool(json, "voice_capture", vc)) {
+                voice_capture_active_ = vc;
+                if (!vc) restore_voice_native();
+            }
+            char phone[24]{};
+            if (extract_json_str(json, "phone_state", phone, sizeof(phone))) {
+                PhoneCallState next = PhoneCallState::None;
+                if (std::strcmp(phone, "ringing") == 0) next = PhoneCallState::Ringing;
+                else if (std::strcmp(phone, "active") == 0) next = PhoneCallState::Active;
+                if (next != phone_state_) {
+                    phone_state_ = next;
+                    call_hold_armed_[0] = call_hold_armed_[1] = false;
+                }
+            }
+            bool prompt = false;
+            if (extract_json_bool(json, "prompt_playing", prompt)) {
+                prompt_playing_ = prompt;
+                sync_prompt_volume();
             }
         } else if (std::strcmp(cmd, "set_dv") == 0) {
             char key[96]{};
@@ -882,6 +1109,10 @@ private:
             sock_fd_ = -1;
         }
         voice_capture_active_ = false;
+        phone_state_ = PhoneCallState::None;
+        call_hold_armed_[0] = call_hold_armed_[1] = false;
+        prompt_playing_ = false;
+        restore_prompt_volume();
         restore_voice_native();
     }
 
@@ -927,9 +1158,28 @@ private:
     DataValue* dv_mirrors_popup_ = nullptr;
     DataValue* dv_seats_popup_ = nullptr;
     DataValue* dv_ambient_popup_ = nullptr;
+    DataValue* dv_audio_vol_ = nullptr;
+    DataValue* dv_nav_vol_ = nullptr;
+    DataValue* dv_mute_audio_ = nullptr;
+    DataValue* dv_mute_nav_ = nullptr;
+    DataValue* dv_fcw_ = nullptr;
+    DataValue* dv_addw_ = nullptr;
+    DataValue* dv_ddaw_ = nullptr;
+    DataValue* dv_addw_en_ = nullptr;
+    DataValue* dv_ddaw_en_ = nullptr;
+    DataValue* dv_hands_on_ = nullptr;
+    DataValue* dv_park_assist_ = nullptr;
+    DataValue* dv_park_ap_ = nullptr;
+    DataValue* dv_alert_img_ = nullptr;
+    DataValue* dv_ap_takeover_ = nullptr;
+    DataValue* dv_center_takeover_ = nullptr;
     QObject* voice_btn_ = nullptr;
     bool voice_capture_active_ = false;
     bool voice_hold_detached_ = false;
+    PhoneCallState phone_state_ = PhoneCallState::None;
+    bool call_hold_armed_[2]{};
+    bool prompt_playing_ = false;
+    bool prompt_volume_selected_ = false;
     bool has_wheel_ = false;
 
     char vin_[32]{};

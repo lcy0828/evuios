@@ -8,7 +8,7 @@
       "qt": "118ff227547a3546149b26cb24839423503523a1",
       "view_size": 2408,
       "frame": [0, 60, 1920, 1040],
-      "wheel": { "next": 152, "prev": 256, "press": 360, "voice": 776 },
+      "wheel": { "next": 152, "prev": 256, "press": 360, "voice": 776, "volume_target": 104, "volume_source": 144 },
       "reads": {
         "gear": ["VAPI_shiftState"],
         "speed": ["VAPI_vehicleSpeed"],

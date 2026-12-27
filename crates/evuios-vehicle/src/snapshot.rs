@@ -57,6 +57,8 @@ pub struct Snapshot {
     pub gps: Option<GpsFix>,
     /// Whether a native Tesla UI popup / HVAC / Controls / Voice overlay is currently visible.
     pub ui_popup: Option<bool>,
+    /// Whether an ADAS / FCW / ADDW / DDAW / Park Assist / AP takeover alert is active.
+    pub driver_alert: Option<bool>,
     /// Extended vehicle telemetry readings keyed by canonical signal ID from `evpkg_spec::VEHICLE_SIGNALS`.
     pub extended: BTreeMap<String, Value>,
     /// Per-signal arrival timestamp so each signal can enforce its own freshness TTL.

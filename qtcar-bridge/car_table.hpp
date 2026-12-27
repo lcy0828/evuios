@@ -36,6 +36,8 @@ struct CarProfile {
     size_t view_size = 0;
     int frame[4]{};
     size_t wheel[4]{};  // next, prev, press, voice; 0: not known
+    size_t volume_target = 0;  // SteeringWheelControlsManager volume target struct offset; 0: not known
+    size_t volume_source = 0;  // SteeringWheelControlsManager volume source field offset (target + 40)
     char reads[kReadCount][kAlternatives][65]{};
     char act_signal[kActionCount][65]{};
     char act_value[kActionCount][33]{};
@@ -167,6 +169,13 @@ inline bool find_car(const char* text, const HostBuildIds& ids, CarProfile& out)
                 if (!detail::number(w[1 + i], 16384, v) || v < 8 || v % 8 != 0) return false;
                 p.wheel[i] = v;
             }
+        } else if (std::strcmp(w[0], "wheel_volume") == 0) {
+            if (n != 3) return false;
+            unsigned long target = 0, source = 0;
+            if (!detail::number(w[1], 16384, target) || !detail::number(w[2], 16384, source) ||
+                target < 8 || target % 8 != 0 || source != target + 40) return false;
+            p.volume_target = target;
+            p.volume_source = source;
         } else if (std::strcmp(w[0], "read") == 0) {
             if (n < 3 || n > 2 + kAlternatives) return false;
             for (size_t i = 2; i < n; ++i) {
