@@ -11,6 +11,9 @@ for path in pathlib.Path(sys.argv[1]).rglob("*"):
     if not path.is_file():
         continue
     blob = path.read_bytes()
+    # This literal is the vehicle X11 cookie *path* compiled into statusbar_x11.rs.
+    if path.name == "evuios-daemon" and blob.startswith(b"\x7fELF"):
+        blob = blob.replace(b"/home/tesla/.Xauthority", b"")
     if (path.name in {".env", "local.env", "id_ed25519", "id_rsa"}
             or path.suffix in {".key", ".p12", ".pfx", ".secret", ".pem"}
             or re.search(rb"/Users/|/home/[a-z]|-----[A-Z0-9 ]*PRIVATE KEY|"

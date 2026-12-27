@@ -8,6 +8,7 @@ cargo build
 target/debug/evpkg dev packages/evui.{automation,sentry-viewer,store,trips} --official --open
 # 提交前必须通过
 cargo test --workspace
+go test scripts/carcheck/*.go
 # 改了界面或 SDK 时运行
 cd tests/browser && npm ci && npm test
 ```
@@ -53,4 +54,4 @@ cd tests/browser && npm ci && npm test
 
 ## 报告固件兼容性
 
-运行 `scripts/evuios.sh probe --host <车机地址>`，它不改动车机。请附上屏幕上的结果，并先去掉 IP 地址。另存的那份文件里有车机系统文件的片段，请不要公开，需要时我们会私下要。
+在车机 root shell 运行 `bash /opt/games/usr/evuios/evuios.sh probe`，它会在当前目录保存报告，不改变车辆设置。请附上屏幕上的结果，并先去掉 IP 地址。另存的那份文件里有车机系统文件的片段，请不要公开，需要时我们会私下要。

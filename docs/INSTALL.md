@@ -3,27 +3,43 @@
 ## 开始之前
 
 - 车机是 AMD Ryzen 处理器，剩余空间不少于 100 MB。适配的系统版本见 [README](../README.md#我的车能用吗)。
-- 你已经能用 root 通过 SSH 登录自己的车机。本项目不提供获取 root 的方法。
-- 一台 macOS 或 Linux 电脑，Windows 请用 WSL。电脑要能连上车机的 SSH。
-- 车辆停稳、挂 P 挡、保持唤醒。
+- 你已有车机 root shell。可以用电脑或手机进入车机终端。本项目不提供获取 root 的方法。
+- 车辆停稳、挂 P 挡、保持唤醒。安装会重启 EvuiOS，建议从独立于 EvuiOS 的终端操作，避免连接中断。
 
 ## 安装
 
-在电脑上运行，把地址和端口换成你自己的：
+在车机的 root shell 运行。需要 Bash、curl、tar、gzip、base64、sha256sum 和 flock。
 
 ```bash
-curl -fLO https://dl.evui.cn/system/evuios.sh
-bash evuios.sh install --host <车机地址> --port <SSH 端口>
+curl -fsSL https://dl.evui.cn/install.sh | bash
 ```
 
-脚本会依次下载安装包、校验签名、检查车机、上传并启动。如果新版本启动失败，会自动恢复到安装前的版本。
+脚本核验官方签名，识别版本，在确认停车后安装并启动。同版本已运行时只报告状态。车机重启后再次运行会复用本地已安装的程序。在线命令仍须联网获取脚本和索引。车机无法提供挡位或速度时请自行确认，切勿在行驶中安装。
 
-使用私钥登录时加上 `--identity <私钥文件>`。需要离线安装时，从[下载站](https://dl.evui.cn/)的同一版本目录保存 `evuios.sh`、`evuios-linux-amd64.tar.gz`、`SHA256SUMS` 和 `SHA256SUMS.sig`，放在同一个目录，再加上 `--file evuios-linux-amd64.tar.gz`。
+### 只检测兼容性
+
+```bash
+curl -fsSL https://dl.evui.cn/install.sh | bash -s -- check
+```
+
+此命令只在临时目录运行检查，不安装或启动服务。处理器和 Tesla 应用目录用于识别平台。固件及 QtCarGUI、QtCarUIFramework、QtCore 三个原生库的 Build ID 共同决定启动模式。
+
+- 原生模式会准备原生插件，实际加载时还会重新检查库标识。是否能读到车辆信号请看「设置 → 车辆与系统」。
+- 其他 AMD 固件可尝试基础模式。原生插件不加载，车辆总线只读。桌面图标需要可写的应用目录。热点和投屏需要对应硬件及权限，摄像头按实际数据流判断。其他固件未逐一进行实车验证。
+- Intel Atom 和 Tegra 暂未适配。匹配新的车辆对照表后，重新启动 EvuiOS 会重新检测。
+
+### 离线安装
+
+从[下载站](https://dl.evui.cn/)下载同版 `evuios.sh`、`evuios-linux-amd64.tar.gz`、`repo.json` 和 `repo.json.sig.json`，一起复制到车机可读的目录。进入该目录并运行以下命令。在线和离线均核验官方签名，升级启动失败会尝试恢复上个版本。
+
+```bash
+bash evuios.sh install --file evuios-linux-amd64.tar.gz
+```
 
 ## 打开 EvuiOS
 
 1. 在中控屏打开应用抽屉，点 **EvuiOS** 图标。装好的应用都在首页上，从“商店”里可以装更多。
-2. 内置的“EVUI 投屏”默认以最高权限随 EvuiOS 启动，打开车机热点并显示投屏窗口，无需另行确认。不用投屏时，在“设置 → 应用与权限 → EVUI 投屏”里改成“不允许”，热点会一起关掉，以后升级也不会改回来。
+2. 原生模式下，内置投屏和热点默认以最高权限启动。基础模式首次安装需单独授权。投屏和热点各有独立的权限。可在“设置 → 应用与权限”中分别关闭，升级保留原有选择。
 3. 要从手机或电脑访问，先在车机的“设置 → 隐私与远程”设好隐私密码，确认“允许远程打开”已打开。
 
 ## 从手机或电脑打开
@@ -44,7 +60,7 @@ bash evuios.sh install --host <车机地址> --port <SSH 端口>
 
 ### 已有 Tailscale SSH 时，在电脑完成首次设置
 
-用已有管理员 SSH 登录权限的电脑运行 `bash evuios.sh pair --host <原来的 Tailscale IPv4 地址>`，按需加上端口和私钥参数。仅限直接经 Tailscale 登录的电脑，不能经过转发。命令只发放一次设置机会，不会自动打开任何功能。
+在电脑上用已有的 Tailscale SSH 登录车机，在这个 root shell 中运行 `bash /opt/games/usr/evuios/evuios.sh pair`。仅限直接经 Tailscale 登录的电脑，不能经过转发。命令只发放一次设置机会，不会自动打开任何功能。
 
 1. 在同一台电脑的浏览器里打开命令显示的地址（`http://<原来的 Tailscale 地址>:49601/settings#pair`），用隐私密码解锁。
 2. 勾选所需的独立 Tailscale、车机屏幕或哨兵实时画面，再次输入隐私密码并提交。授权在 30 分钟后或提交一次后失效，已开启的功能会继续保留。勾选哨兵将开启远程摄像头，并在哨兵记录仪尚未获准时给予使用期间的摄像头权限。
@@ -74,20 +90,20 @@ bash evuios.sh install --host <车机地址> --port <SSH 端口>
 
 ### 更改或找回隐私密码
 
-改密码、取消密码都要先输入现在的密码。忘了密码，或者提醒里写着有人从远程设了密码而不是你：用 SSH 连上车机，删掉 `/opt/games/usr/evuios/state/privacy.json` 和 `privacy.json.bak`，再运行 `evuios.sh start`，然后重新设一个。应用和其他设置都不受影响。
+改密码、取消密码都要先输入现在的密码。忘了密码，或者提醒里写着有人从远程设了密码而不是你：用 SSH 连上车机，删掉 `/opt/games/usr/evuios/state/privacy.json` 和 `privacy.json.bak`，再运行 `bash /opt/games/usr/evuios/evuios.sh start`，然后重新设一个。应用和其他设置都不受影响。
 
 ## 日常使用
 
 | 想做什么 | 命令 |
 |---|---|
-| 查看是否在运行、车机本次开机编号和系统版本 | `bash evuios.sh status --host <车机地址>` |
-| 车机系统重启后启动 EvuiOS | `bash evuios.sh start --host <车机地址>` |
-| 检查这台车支持哪些功能（不改动车机，详细结果另存一份到电脑的当前目录） | `bash evuios.sh probe --host <车机地址>` |
-| 升级 | 在车机上打开“设置 → 高级”，有新版本时点“升级”。也可以重新下载 `evuios.sh`，再运行一次 `install`。应用和设置都会保留 |
-| 退回上一版 | “设置 → 高级”里的“退回”，或运行 `rollback`。设置和应用数据也会回到升级之前。上一版保留两周 |
-| 停用，送修前建议这样做。应用抽屉里的图标也会拿掉，启动后再回来 | `bash evuios.sh stop --host <车机地址>` |
+| 查看是否在运行、车机本次开机编号和系统版本 | `bash /opt/games/usr/evuios/evuios.sh status` |
+| 车机系统重启后启动 EvuiOS | `bash /opt/games/usr/evuios/evuios.sh start` |
+| 检查这台车支持哪些功能（不改变车机设置，结果保存在车机终端当前目录） | `bash /opt/games/usr/evuios/evuios.sh probe` |
+| 升级 | 在车机上打开“设置 → 高级”，有新版本时点“升级”。也可以再次运行一键安装命令。应用和设置都会保留 |
+| 退回上一版 | “设置 → 高级”里的“退回”，或运行 `bash /opt/games/usr/evuios/evuios.sh rollback`。设置和应用数据也会回到升级之前。上一版保留两周 |
+| 停用，送修前建议这样做。应用抽屉里的图标也会拿掉，启动后再回来 | `bash /opt/games/usr/evuios/evuios.sh stop` |
 
-以上命令同样需要加 `--port` 等连接选项。
+以上操作在车机 root shell 内执行，不用填写 IP 和端口。离线恢复可以直接运行本地的 `start` 命令。
 
 ## 重启后怎么恢复
 
@@ -108,7 +124,7 @@ bash evuios.sh install --host <车机地址> --port <SSH 端口>
 - 官方软件源每 12 小时检查一次，只提醒，不会自己安装。升级要在车机屏幕上确认，并且要停在 P 挡。
 - 只接受官方密钥签名的版本，下载后核对校验值。
 - 新版本没有启动成功，或启动后半小时内反复出错，会自动退回原来的版本。
-- 适配新车机系统用的“车辆对照表”会随软件源自动更新，不用重装。它只告诉 EvuiOS 信号叫什么名字，不会增加应用能做的事。应用也可以自带一份，和替换车机文件一样要先经你同意；现在用的是谁的，写在“设置 → 车辆与系统”里。
+- 适配新车机系统用的“车辆对照表”会随软件源自动更新，不用重装。表中有库标识、布局参数和信号名。更新对照表不会额外授予应用权限。应用也可以自带一份，和替换车机文件一样要先经你同意；现在用的是谁的，写在“设置 → 车辆与系统”里。
 - 没有网络时，把[系统更新目录](https://dl.evui.cn/system/repo.json)同一版本的 `repo.json`、`repo.json.sig.json` 和安装包放进 U 盘，在“设置 → 软件源”里添加 `file:///mnt/usb/…/repo.json`，也能升级。
 
 EvuiOS 意外退出后会自动重新启动。十分钟内连续两次，会暂停全部应用，只保留自带的首页和设置。
@@ -118,7 +134,7 @@ EvuiOS 意外退出后会自动重新启动。十分钟内连续两次，会暂�
 ## 卸载
 
 1. 如果改过系统选项，先在“设置 → 车辆与系统”里点**恢复原厂默认**。
-2. 运行 `bash evuios.sh uninstall --host <车机地址>`。
+2. 运行 `bash /opt/games/usr/evuios/evuios.sh uninstall`。
 
 卸载时 EvuiOS 最好在运行：有最高权限的应用改过的地方，要由它们自己恢复，最多两分钟，没有恢复完的会写明是哪个。没有在运行而又需要恢复时，脚本会请你先启动。
 
@@ -130,7 +146,7 @@ EvuiOS 意外退出后会自动重新启动。十分钟内连续两次，会暂�
 
 **安装后没有图标怎么办？** 先用 `status` 确认服务在运行，再看“入口”一行。脚本能检查图标和配置文件是否存在。原车界面是否已经加载图标，还需要在车机应用抽屉里确认。
 
-**车机屏幕上提示“这个入口只给车机屏幕用”**：EvuiOS 没有认出这台车的浏览器。提示里写着是哪个程序打开的，在电脑上运行 `bash evuios.sh browser --program <提示里的路径> --host <车机地址>`，再重新打开。
+**车机屏幕上提示“这个入口只给车机屏幕用”**：EvuiOS 没有认出这台车的浏览器。提示里写着是哪个程序打开的，在车机终端运行 `bash /opt/games/usr/evuios/evuios.sh browser --program <提示里的路径>`，再重新打开。
 
 **“设置 → 车辆与系统”里有的功能写着“不可用”或“还不支持”**：车机升级后有的信号改了名，用到它们的功能会停用，其他照常。适配好的对照表会随软件源自动更新。
 

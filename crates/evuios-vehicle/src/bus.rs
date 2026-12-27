@@ -631,6 +631,10 @@ mod tests {
 
     impl Bench {
         fn new(now: &[(&str, &str)]) -> Self {
+            Self::with_mode(now, false)
+        }
+
+        fn with_mode(now: &[(&str, &str)], read_only: bool) -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
             let dir = PathBuf::from(format!("/tmp/evb-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
             let _ = std::fs::remove_dir_all(&dir);
@@ -643,7 +647,7 @@ mod tests {
             b.car(&[("VAPI_shiftState", "P"), ("VAPI_vehicleSpeed", "0")]);
             b.car(now);
             let model = crate::table::builtin().cars[0].clone();
-            tokio::spawn(run(b.service.clone(), b.dir.clone(), false, move || (3, model.clone())));
+            tokio::spawn(run(b.service.clone(), b.dir.clone(), read_only, move || (3, model.clone())));
             b
         }
 
@@ -668,6 +672,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[tokio::test]
+    async fn basic_mode_keeps_reads_and_refuses_all_vehicle_writes() {
+        let b = Bench::with_mode(&[(SENTRY, "Off"), ("GUI_otaBlocked", "false"), ("HVAC_fanSpeed", "3")], true);
+        b.until("parked", |v| v.is_parked() && v.snapshot().sentry == Some(false)).await;
+        let v = &b.service;
+        assert_eq!(v.unavailable("vehicle.body.sentry_on"), Some(SignalMissing));
+        assert_eq!(v.unavailable("system.ota_block"), Some(SignalMissing));
+        let values = v.raw_read(&["HVAC_fanSpeed".into()]).await.unwrap();
+        assert_eq!(values[0].value.as_deref(), Some("3"));
+        let denied = Outcome::Rejected { reason: "firmware_unsupported".into() };
+        assert_eq!(v.body("sentry_on").await, denied);
+        assert_eq!(v.set("a.x", "GUI_otaBlocked", "true").await, denied);
+        assert_eq!(v.raw_write("a.x", "HVAC_fanSpeed", "7").await.outcome, denied);
+        assert_eq!(b.written(), []);
     }
 
     #[tokio::test]
