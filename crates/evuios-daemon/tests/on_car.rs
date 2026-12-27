@@ -100,7 +100,7 @@ fn local_probe_preserves_the_report_even_on_partial_failure() {
         let script = include_str!("../../../scripts/evuios.sh");
         let (_, case) = script.rsplit_once("case \"$COMMAND\" in").unwrap();
         let text = format!(
-            "set -euo pipefail\nCOMMAND=probe WORK=.\ninfo() {{ echo \"$@\"; }}\non_car() {{ printf '【系统】\\nhalf \\xe5\\x8d\\n=== 资料 ===\\nmore\\n'; return {code}; }}\ncase \"$COMMAND\" in{case}"
+            "set -euo pipefail\nCOMMAND=probe WORK=.\ndie() {{ echo \"$@\" >&2; exit 1; }}\ninfo() {{ echo \"$@\"; }}\non_car() {{ printf '【系统】\\nhalf \\xe5\\x8d\\n=== 资料 ===\\nmore\\n'; return {code}; }}\ncase \"$COMMAND\" in{case}"
         );
         let o = Command::new("bash").arg("-c").arg(text).env("LC_ALL", "C.UTF-8").current_dir(&root).output().unwrap();
         let wrong = String::from_utf8_lossy(&o.stderr);
