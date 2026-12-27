@@ -19,6 +19,23 @@ pub enum Gear {
     Drive,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GpsFix {
+    pub utc_ms: u64,
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdop: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sats: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub course_deg: Option<f64>,
+}
+
 /// `None` always means "not known", never a default.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -36,6 +53,10 @@ pub struct Snapshot {
     pub vin: Option<String>,
     /// Latitude and longitude, degrees.
     pub location: Option<(f64, f64)>,
+    /// Full WGS-84 external-antenna GNSS fix when reported by the QtCar bridge.
+    pub gps: Option<GpsFix>,
+    /// Whether a native Tesla UI popup / HVAC / Controls / Voice overlay is currently visible.
+    pub ui_popup: Option<bool>,
     /// Extended vehicle telemetry readings keyed by canonical signal ID from `evpkg_spec::VEHICLE_SIGNALS`.
     pub extended: BTreeMap<String, Value>,
     /// Per-signal arrival timestamp so each signal can enforce its own freshness TTL.

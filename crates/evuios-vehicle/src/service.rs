@@ -13,7 +13,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::ledger::{Ledger, LedgerEntry, is_writable};
-use crate::snapshot::{Gear, Snapshot};
+use crate::snapshot::{Gear, GpsFix, Snapshot};
 
 /// Afterwards the result is unknown. Nothing is ever repeated automatically.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
@@ -107,6 +107,10 @@ enum Inbound {
         #[serde(default)]
         lon_e6: i64,
         #[serde(default)]
+        gps: Option<GpsFix>,
+        #[serde(default)]
+        ui_popup: Option<bool>,
+        #[serde(default)]
         extended: BTreeMap<String, serde_json::Value>,
     },
     SteeringKey {
@@ -199,6 +203,7 @@ struct Inner {
     raw_index_waiters: BTreeMap<String, oneshot::Sender<Vec<RawCatalogEntry>>>,
     raw_read_waiters: BTreeMap<String, oneshot::Sender<Vec<RawReading>>>,
     raw_write_waiters: BTreeMap<String, RawWriteWait>,
+    voice_capture: bool,
 }
 
 pub struct VehicleService {
@@ -238,6 +243,7 @@ impl VehicleService {
                 raw_index_waiters: BTreeMap::new(),
                 raw_read_waiters: BTreeMap::new(),
                 raw_write_waiters: BTreeMap::new(),
+                voice_capture: false,
             }),
             state: watch::Sender::new(Snapshot::default()),
             keys: broadcast::Sender::new(32),
@@ -347,6 +353,20 @@ impl VehicleService {
         }
     }
 
+    /// Enable or disable steering-wheel voice long-press capture in the QtCar bridge plugin.
+    /// Short tap always remains Tesla native voice; long press is only captured while an active
+    /// projection or voice client requests it.
+    pub fn set_voice_capture(&self, active: bool) {
+        let mut g = self.inner.lock().unwrap();
+        if g.voice_capture == active {
+            return;
+        }
+        g.voice_capture = active;
+        if let Some((_, link)) = &g.link {
+            let _ = link.send(format!("{}\n", json!({"cmd": "voice_capture", "active": active})));
+        }
+    }
+
     /// Listen for the plugin until the process ends.
     pub fn listen(self: &Arc<Self>, path: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(path);
@@ -404,6 +424,11 @@ impl VehicleService {
             for (key, value) in g.ledger.active() {
                 g.write(&key, &value, false, None);
             }
+            if g.voice_capture
+                && let Some((_, link)) = &g.link
+            {
+                let _ = link.send(format!("{}\n", json!({"cmd": "voice_capture", "active": true})));
+            }
             id
         };
         self.state.send_modify(|s| *s = Snapshot { connected: true, ..Default::default() });
@@ -445,7 +470,7 @@ impl VehicleService {
                 self.inner.lock().unwrap().hello = Some(h);
                 self.state.send_modify(|_| {});
             }
-            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, extended } => {
+            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, gps, ui_popup, extended } => {
                 let now = Instant::now();
                 self.state.send_modify(|s| {
                     let mut next_ext = if s.connected { std::mem::take(&mut s.extended) } else { BTreeMap::new() };
@@ -459,6 +484,9 @@ impl VehicleService {
                             next_at.insert(k, now);
                         }
                     }
+                    let location = gps
+                        .map(|g| (g.lat, g.lon))
+                        .or_else(|| (lat_e6 != 0 || lon_e6 != 0).then_some((lat_e6 as f64 / 1e6, lon_e6 as f64 / 1e6)));
                     *s = Snapshot {
                         connected: true,
                         received: Some(now),
@@ -477,7 +505,9 @@ impl VehicleService {
                         display_off_s: display_off_seconds,
                         sentry,
                         vin: (!vin.is_empty()).then_some(vin),
-                        location: (lat_e6 != 0 || lon_e6 != 0).then_some((lat_e6 as f64 / 1e6, lon_e6 as f64 / 1e6)),
+                        location,
+                        gps,
+                        ui_popup,
                         extended: next_ext,
                         extended_at: next_at,
                     }

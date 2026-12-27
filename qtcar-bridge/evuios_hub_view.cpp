@@ -20,6 +20,7 @@
 #include "qt4_abi.hpp"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -216,6 +217,24 @@ bool extract_json_str(const char* json, const char* field, char* out, size_t cap
     return true;
 }
 
+bool extract_json_bool(const char* json, const char* field, bool& out) noexcept {
+    char pat[64]{};
+    std::snprintf(pat, sizeof(pat), "\"%s\":", field);
+    const char* p = std::strstr(json, pat);
+    if (!p) return false;
+    p += std::strlen(pat);
+    while (*p == ' ' || *p == '\t') ++p;
+    if (std::strncmp(p, "true", 4) == 0) {
+        out = true;
+        return true;
+    }
+    if (std::strncmp(p, "false", 5) == 0) {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
 QRect frame_of(const CarProfile& car) noexcept {
     return QRect(car.frame[0], car.frame[1], car.frame[2], car.frame[3]);
 }
@@ -225,24 +244,77 @@ DisplayView* find_subview(DisplayView* root, const char* name) noexcept {
     return root->getSubViewByUIMarkupName(QString::fromUtf8(name), true);
 }
 
+bool is_subview_visible(DisplayView* root, const char* name) noexcept {
+    DisplayView* v = find_subview(root, name);
+    return v && v->isVisible(nullptr);
+}
+
+QObject* lookup_voice_control_handler() noexcept {
+    using InstanceFn = QObject* (*)();
+    static InstanceFn fn = reinterpret_cast<InstanceFn>(::dlsym(RTLD_DEFAULT, "_ZN19VoiceControlHandler8instanceEv"));
+    return fn ? fn() : nullptr;
+}
+
+bool is_center_controls_panel_open(CenterDisplay* center) noexcept {
+    if (!center) return false;
+    using PanelFn = bool (*)(CenterDisplay*);
+    static PanelFn fn = reinterpret_cast<PanelFn>(::dlsym(RTLD_DEFAULT, "_ZN13CenterDisplay19isControlsPanelOpenEv"));
+    return fn ? fn(center) : false;
+}
+
+bool dv_equals_or_zero(const DataValue* dv, const char* expected_word) noexcept {
+    if (!dv) return true;
+    char buf[48]{};
+    if (!read_dv_cstr(dv, buf, sizeof(buf))) return true;
+    if (std::strcmp(buf, expected_word) == 0 || std::strcmp(buf, "0") == 0) return true;
+    return false;
+}
+
+struct GpsSample {
+    bool valid = false;
+    uint64_t utc_ms = 0;
+    double lat = 0.0;
+    double lon = 0.0;
+    bool has_alt = false;
+    double alt_m = 0.0;
+    bool has_hdop = false;
+    double hdop = 0.0;
+    int sats = -1;
+    bool has_speed = false;
+    double speed_mps = 0.0;
+    bool has_course = false;
+    double course_deg = 0.0;
+};
+
 static const uint32_t kHubMetaData[] = {
     6, 0, 0, 0,
-    4, 14,
+    7, 14,
     0, 0, 0, 0, 0, 0, 0, 0,
-    19, 18, 18, 18, 0x0a, // 0: onSignalChanged()
-    37, 18, 18, 18, 0x0a, // 1: onStwNext()
-    49, 18, 18, 18, 0x0a, // 2: onStwPrev()
-    61, 18, 18, 18, 0x0a, // 3: onStwPlayPause()
+    19, 18, 18, 18, 0x0a,  // 0: onSignalChanged()
+    37, 18, 18, 18, 0x0a,  // 1: onStwNext()
+    49, 18, 18, 18, 0x0a,  // 2: onStwPrev()
+    61, 18, 18, 18, 0x0a,  // 3: onStwPlayPause()
+    78, 18, 18, 18, 0x0a,  // 4: onStwVoicePressed()
+    98, 18, 18, 18, 0x0a,  // 5: onStwVoiceHeld()
+    115, 18, 18, 18, 0x0a, // 6: onStwVoiceReleased()
     0
 };
 
-static const char kHubMetaStrings[] =
-    "EvuiOsBridgeAgent\0"
-    "\0"
-    "onSignalChanged()\0"
-    "onStwNext()\0"
-    "onStwPrev()\0"
-    "onStwPlayPause()\0";
+static constexpr char kHubMetaStrings[] =
+    "EvuiOsBridgeAgent\0"    // 0..17
+    "\0"                     // 18
+    "onSignalChanged()\0"    // 19..36
+    "onStwNext()\0"          // 37..48
+    "onStwPrev()\0"          // 49..60
+    "onStwPlayPause()\0"     // 61..77
+    "onStwVoicePressed()\0"  // 78..97
+    "onStwVoiceHeld()\0"     // 98..114
+    "onStwVoiceReleased()\0"; // 115..135
+
+static_assert(sizeof(kHubMetaStrings) == 137, "kHubMetaStrings layout must match kHubMetaData offsets");
+static_assert(kHubMetaStrings[19] == 'o' && kHubMetaStrings[37] == 'o' && kHubMetaStrings[49] == 'o' &&
+              kHubMetaStrings[61] == 'o' && kHubMetaStrings[78] == 'o' && kHubMetaStrings[98] == 'o' &&
+              kHubMetaStrings[115] == 'o', "kHubMetaStrings offsets mismatch");
 
 class EvuiOsBridgeAgent final : public QObject {
 public:
@@ -256,6 +328,7 @@ public:
     }
 
     ~EvuiOsBridgeAgent() override {
+        restore_voice_native();
         if (timer_id_ != 0) killTimer(timer_id_);
         LoadGuard{}.note(0, waiting_);
         close_sock();
@@ -278,9 +351,12 @@ public:
                 case 1: send_steering_key("next"); break;
                 case 2: send_steering_key("prev"); break;
                 case 3: send_steering_key("play_pause"); break;
+                case 4: on_stw_voice_pressed(); break;
+                case 5: on_stw_voice_held(); break;
+                case 6: on_stw_voice_released(); break;
                 default: break;
             }
-            id -= 4;
+            id -= 7;
         }
         return id;
     }
@@ -334,9 +410,37 @@ private:
                 QObject::connect(dv, QT4_SIGNAL(valueChanged()), this, QT4_SLOT(onSignalChanged()), Qt::UniqueConnection);
             }
         }
+
+        // Direct in-process external-antenna GPS DataValues (unredacted inside QtCar).
+        dv_geo_valid_ = lookup_dv("LOC_geoValidFix");
+        dv_geo_ts_ = lookup_dv("LOC_geoTimestamp");
+        dv_geo_lat_ = lookup_dv("LOC_geoLat");
+        dv_geo_lon_ = lookup_dv("LOC_geoLon");
+        dv_geo_elv_ = lookup_dv("LOC_geoElv");
+        dv_geo_hdop_ = lookup_dv("LOC_geoHDOP");
+        dv_geo_sats_ = lookup_dv("LOC_geoSatellitesInUse");
+        dv_geo_spd_ = lookup_dv("LOC_geoSpd");
+        dv_geo_hdg_ = lookup_dv("LOC_geoHdg");
+        dv_geo_true_hdg_ = lookup_dv("LOC_geoUsingTrueHeading");
+
+        // Native Tesla popup & steering-wheel mode DataValues.
+        dv_stw_mode_ = lookup_dv("GUI_steeringWheelControlsMode");
+        dv_msg_display_ = lookup_dv("GUI_messageDisplayState");
+        dv_hvac_popup_ = lookup_dv("GUI_hvacPopupActive");
+        dv_controls_drawer_ = lookup_dv("GUI_controlsDrawerVizVisible");
+        dv_assistant_open_ = lookup_dv("GUI_assistantViewOpen");
+        dv_car_assist_open_ = lookup_dv("GUI_carAssistViewOpen");
+        dv_voice_cmd_open_ = lookup_dv("GUI_voiceCommandViewOpen");
+        dv_voice_rec_state_ = lookup_dv("GUI_voiceRecState");
+        dv_bug_report_ = lookup_dv("GUI_bugReportPopupShowing");
+        dv_ponr_popup_ = lookup_dv("GUI_ponrPopupActive");
+        dv_mirrors_popup_ = lookup_dv("GUI_mirrorsPopupVisibility");
+        dv_seats_popup_ = lookup_dv("GUI_seatsPopupVisibility");
+        dv_ambient_popup_ = lookup_dv("GUI_ambientColorizerPopupOpen");
     }
 
     static QObject* verified_stw_btn(SteeringWheelControlsManager* stw, size_t off) noexcept {
+        if (off == 0) return nullptr;
         auto* obj = reinterpret_cast<QObject*>(reinterpret_cast<uint8_t*>(stw) + off);
         const QMetaObject* mo = obj->metaObject();
         if (!mo || mo->indexOfSignal("released()") < 0) return nullptr;
@@ -357,6 +461,140 @@ private:
         if (QObject* mid = verified_stw_btn(stw, now_.car.wheel[2])) {
             QObject::connect(mid, QT4_SIGNAL(released()), this, QT4_SLOT(onStwPlayPause()), Qt::UniqueConnection);
         }
+        if (QObject* voice = verified_stw_btn(stw, now_.car.wheel[3])) {
+            const QMetaObject* mo = voice->metaObject();
+            if (mo && mo->indexOfSignal("held()") >= 0) {
+                voice_btn_ = voice;
+                if (mo->indexOfSignal("pressed()") >= 0) {
+                    QObject::connect(voice, QT4_SIGNAL(pressed()), this, QT4_SLOT(onStwVoicePressed()), Qt::UniqueConnection);
+                }
+                QObject::connect(voice, QT4_SIGNAL(held()), this, QT4_SLOT(onStwVoiceHeld()), Qt::UniqueConnection);
+                QObject::connect(voice, QT4_SIGNAL(released()), this, QT4_SLOT(onStwVoiceReleased()), Qt::UniqueConnection);
+                if (mo->indexOfSignal("releasedAfterHold()") >= 0) {
+                    QObject::connect(voice, QT4_SIGNAL(releasedAfterHold()), this, QT4_SLOT(onStwVoiceReleased()), Qt::UniqueConnection);
+                }
+                if (mo->indexOfSignal("releasedAfterDoublePress()") >= 0) {
+                    QObject::connect(voice, QT4_SIGNAL(releasedAfterDoublePress()), this, QT4_SLOT(onStwVoiceReleased()), Qt::UniqueConnection);
+                }
+            }
+        }
+    }
+
+    void on_stw_voice_pressed() noexcept {
+        if (!voice_capture_active_ || !voice_btn_ || voice_hold_detached_) return;
+        if (!dv_equals_or_zero(dv_msg_display_, "None") || !dv_equals_or_zero(dv_stw_mode_, "Normal")) return;
+        // Leave released() -> voiceButtonPressed() untouched so short tap ALWAYS runs Tesla native voice.
+        // Only detach held() -> voiceButtonHeld() while the button is down so long press routes to phone assistant.
+        if (QObject* handler = lookup_voice_control_handler()) {
+            if (QObject::disconnect(voice_btn_, QT4_SIGNAL(held()), handler, QT4_SLOT(voiceButtonHeld()))) {
+                voice_hold_detached_ = true;
+            }
+        }
+    }
+
+    void on_stw_voice_held() noexcept {
+        if (!voice_capture_active_) return;
+        if (!dv_equals_or_zero(dv_msg_display_, "None") || !dv_equals_or_zero(dv_stw_mode_, "Normal")) return;
+        // Guard against QtCar reconnecting voiceButtonHeld mid-press.
+        if (voice_btn_) {
+            if (QObject* handler = lookup_voice_control_handler()) {
+                if (QObject::disconnect(voice_btn_, QT4_SIGNAL(held()), handler, QT4_SLOT(voiceButtonHeld()))) {
+                    voice_hold_detached_ = true;
+                }
+            }
+        }
+        send_steering_key("voice_long");
+    }
+
+    void on_stw_voice_released() noexcept {
+        restore_voice_native();
+    }
+
+    void restore_voice_native() noexcept {
+        if (!voice_hold_detached_) return;
+        voice_hold_detached_ = false;
+        if (voice_btn_ && dv_equals_or_zero(dv_msg_display_, "None")) {
+            if (QObject* handler = lookup_voice_control_handler()) {
+                QObject::connect(voice_btn_, QT4_SIGNAL(held()), handler, QT4_SLOT(voiceButtonHeld()), Qt::UniqueConnection);
+            }
+        }
+    }
+
+    GpsSample sample_gps() const noexcept {
+        GpsSample g{};
+        if (read_dv_truth(dv_geo_valid_) != 1) return g;
+        const double ts_s = parse_dv_double(dv_geo_ts_, -1.0);
+        if (!std::isfinite(ts_s) || ts_s <= 0.0 || ts_s > 4294967295.0) return g;
+        const double lat = parse_dv_double(dv_geo_lat_, 999.0);
+        const double lon = parse_dv_double(dv_geo_lon_, 999.0);
+        if (!std::isfinite(lat) || !std::isfinite(lon) || std::fabs(lat) > 90.0 || std::fabs(lon) > 180.0 ||
+            (lat == 0.0 && lon == 0.0)) {
+            return g;
+        }
+        const double alt = parse_dv_double(dv_geo_elv_, -99999.0);
+        const double hdop = parse_dv_double(dv_geo_hdop_, -1.0);
+        const double sats = parse_dv_double(dv_geo_sats_, -1.0);
+        const double spd = parse_dv_double(dv_geo_spd_, -1.0);
+        const double hdg = parse_dv_double(dv_geo_hdg_, -1.0);
+        const int true_hdg = read_dv_truth(dv_geo_true_hdg_);
+        // Re-check timestamp & valid fix to avoid torn reads across updates.
+        if (parse_dv_double(dv_geo_ts_, -1.0) != ts_s || read_dv_truth(dv_geo_valid_) != 1) return g;
+
+        g.valid = true;
+        g.utc_ms = static_cast<uint64_t>(ts_s * 1000.0 + 0.5);
+        g.lat = lat;
+        g.lon = lon;
+        if (std::isfinite(alt) && alt >= -1000.0 && alt <= 20000.0) {
+            g.has_alt = true;
+            g.alt_m = alt;
+        }
+        if (std::isfinite(hdop) && hdop > 0.0 && hdop < 100.0) {
+            g.has_hdop = true;
+            g.hdop = hdop;
+        }
+        if (std::isfinite(sats) && sats >= 1.0 && sats <= 99.0) {
+            g.sats = int(sats + 0.5);
+        }
+        if (std::isfinite(spd) && spd >= 0.0 && spd <= 500.0) {
+            g.has_speed = true;
+            g.speed_mps = spd;
+            if (spd >= 0.5 && true_hdg == 1 && std::isfinite(hdg) && hdg >= 0.0 && hdg < 360.0) {
+                g.has_course = true;
+                g.course_deg = hdg;
+            }
+        }
+        return g;
+    }
+
+    bool detect_ui_popup(DisplayView* root) const noexcept {
+        if (read_dv_truth(dv_hvac_popup_) == 1 ||
+            read_dv_truth(dv_controls_drawer_) == 1 ||
+            read_dv_truth(dv_assistant_open_) == 1 ||
+            read_dv_truth(dv_car_assist_open_) == 1 ||
+            read_dv_truth(dv_voice_cmd_open_) == 1 ||
+            read_dv_truth(dv_bug_report_) == 1 ||
+            read_dv_truth(dv_ponr_popup_) == 1 ||
+            read_dv_truth(dv_mirrors_popup_) == 1 ||
+            read_dv_truth(dv_seats_popup_) == 1 ||
+            read_dv_truth(dv_ambient_popup_) == 1) {
+            return true;
+        }
+        if (dv_voice_rec_state_) {
+            char vr[32]{};
+            if (read_dv_cstr(dv_voice_rec_state_, vr, sizeof(vr)) &&
+                std::strcmp(vr, "Inactive") != 0 && std::strcmp(vr, "0") != 0 && std::strcmp(vr, "None") != 0) {
+                return true;
+            }
+        }
+        if (is_center_controls_panel_open(theCenterDisplay)) return true;
+        if (is_subview_visible(root, "M3HVACPopup") ||
+            is_subview_visible(root, "HVACPopup") ||
+            is_subview_visible(root, "ControlsPopup") ||
+            is_subview_visible(root, "VoiceRecCard") ||
+            is_subview_visible(root, "WakeWordCard")) {
+            return true;
+        }
+        return false;
     }
 
     void sync_tick() noexcept {
@@ -404,23 +642,42 @@ private:
             }
         }
 
-        const double raw_lat = parse_dv_double(reads_[kLatitude], 0.0) * 1000000.0;
-        const double raw_lon = parse_dv_double(reads_[kLongitude], 0.0) * 1000000.0;
+        const GpsSample gps = sample_gps();
+        const bool ui_popup = detect_ui_popup(root);
+
+        const double raw_lat = (gps.valid ? gps.lat : parse_dv_double(reads_[kLatitude], 0.0)) * 1000000.0;
+        const double raw_lon = (gps.valid ? gps.lon : parse_dv_double(reads_[kLongitude], 0.0)) * 1000000.0;
         const long long lat_e6 = static_cast<long long>(raw_lat >= 0.0 ? (raw_lat + 0.5) : (raw_lat - 0.5));
         const long long lon_e6 = static_cast<long long>(raw_lon >= 0.0 ? (raw_lon + 0.5) : (raw_lon - 0.5));
 
         // Body actions need a readable speed of exactly 0; a missing speed signal keeps them locked.
         last_parked_zero_ = (std::strcmp(gear, "park") == 0 && raw_speed >= 0.0 && speed_kph == 0);
 
-        char line[512]{};
+        char gps_json[320] = "null";
+        if (gps.valid) {
+            char alt_s[24] = "null", hdop_s[24] = "null", sats_s[16] = "null", spd_s[24] = "null", hdg_s[24] = "null";
+            if (gps.has_alt) std::snprintf(alt_s, sizeof(alt_s), "%.1f", gps.alt_m);
+            if (gps.has_hdop) std::snprintf(hdop_s, sizeof(hdop_s), "%.2f", gps.hdop);
+            if (gps.sats > 0) std::snprintf(sats_s, sizeof(sats_s), "%d", gps.sats);
+            if (gps.has_speed) std::snprintf(spd_s, sizeof(spd_s), "%.3f", gps.speed_mps);
+            if (gps.has_course) std::snprintf(hdg_s, sizeof(hdg_s), "%.1f", gps.course_deg);
+            std::snprintf(
+                gps_json, sizeof(gps_json),
+                "{\"utc_ms\":%llu,\"lat\":%.7f,\"lon\":%.7f,\"alt_m\":%s,\"hdop\":%s,\"sats\":%s,\"speed_mps\":%s,\"course_deg\":%s}",
+                static_cast<unsigned long long>(gps.utc_ms), gps.lat, gps.lon,
+                alt_s, hdop_s, sats_s, spd_s, hdg_s
+            );
+        }
+
+        char line[1024]{};
         int n = std::snprintf(
             line, sizeof(line),
             "{\"type\":\"telemetry\",\"gear\":\"%s\",\"speed_kph\":%s,\"battery_soc_percent\":%s,"
             "\"day_mode\":%s,\"display_on\":%s,\"display_off_seconds\":%lld,"
-            "\"vin\":\"%s\",\"lat_e6\":%lld,\"lon_e6\":%lld}\n",
+            "\"vin\":\"%s\",\"lat_e6\":%lld,\"lon_e6\":%lld,\"ui_popup\":%s,\"gps\":%s}\n",
             gear, speed_txt, soc_txt, json_truth(read_dv_truth(reads_[kDayMode])), json_truth(display),
             static_cast<long long>(off_secs),
-            vin_, lat_e6, lon_e6
+            vin_, lat_e6, lon_e6, ui_popup ? "true" : "false", gps_json
         );
         if (n > 0 && size_t(n) < sizeof(line)) {
             send_line(line, size_t(n));
@@ -476,6 +733,12 @@ private:
                 bind_vehicle_signals();
             }
             send_hello();
+        } else if (std::strcmp(cmd, "voice_capture") == 0) {
+            bool active = false;
+            if (extract_json_bool(json, "active", active)) {
+                voice_capture_active_ = active;
+                if (!active) restore_voice_native();
+            }
         } else if (std::strcmp(cmd, "set_dv") == 0) {
             char key[96]{};
             char val[128]{};
@@ -618,6 +881,8 @@ private:
             ::close(sock_fd_);
             sock_fd_ = -1;
         }
+        voice_capture_active_ = false;
+        restore_voice_native();
     }
 
     void send_line(const char* buf, size_t len) noexcept {
@@ -639,6 +904,32 @@ private:
     DataValue* reads_[kReadCount]{};
     DataValue* acts_[kActionCount]{};
     DataValue* done_[kActionCount]{};
+    DataValue* dv_geo_valid_ = nullptr;
+    DataValue* dv_geo_ts_ = nullptr;
+    DataValue* dv_geo_lat_ = nullptr;
+    DataValue* dv_geo_lon_ = nullptr;
+    DataValue* dv_geo_elv_ = nullptr;
+    DataValue* dv_geo_hdop_ = nullptr;
+    DataValue* dv_geo_sats_ = nullptr;
+    DataValue* dv_geo_spd_ = nullptr;
+    DataValue* dv_geo_hdg_ = nullptr;
+    DataValue* dv_geo_true_hdg_ = nullptr;
+    DataValue* dv_stw_mode_ = nullptr;
+    DataValue* dv_msg_display_ = nullptr;
+    DataValue* dv_hvac_popup_ = nullptr;
+    DataValue* dv_controls_drawer_ = nullptr;
+    DataValue* dv_assistant_open_ = nullptr;
+    DataValue* dv_car_assist_open_ = nullptr;
+    DataValue* dv_voice_cmd_open_ = nullptr;
+    DataValue* dv_voice_rec_state_ = nullptr;
+    DataValue* dv_bug_report_ = nullptr;
+    DataValue* dv_ponr_popup_ = nullptr;
+    DataValue* dv_mirrors_popup_ = nullptr;
+    DataValue* dv_seats_popup_ = nullptr;
+    DataValue* dv_ambient_popup_ = nullptr;
+    QObject* voice_btn_ = nullptr;
+    bool voice_capture_active_ = false;
+    bool voice_hold_detached_ = false;
     bool has_wheel_ = false;
 
     char vin_[32]{};

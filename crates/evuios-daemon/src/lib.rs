@@ -74,6 +74,7 @@ pub mod themes;
 pub mod to_phone;
 pub mod updates;
 pub mod usage;
+pub mod vehicle_feed;
 pub mod wants;
 pub mod windows;
 pub mod wire;
@@ -120,6 +121,7 @@ pub async fn start(cfg: Config) -> std::io::Result<(Arc<Core>, TcpListener)> {
     if !core.basic_mode {
         core.vehicle.listen(&core.cfg.run_root.join("vehicle.sock"))?;
     }
+    vehicle_feed::listen(&core)?;
     let c = core.clone();
     tokio::spawn(evuios_vehicle::bus::run(core.vehicle.clone(), core.cfg.system_root.clone(), core.basic_mode, move || car_table::this_car(&c)));
 

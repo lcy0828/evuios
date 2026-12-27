@@ -137,6 +137,11 @@ public:
                         const char* member,
                         Qt::ConnectionType type = Qt::AutoConnection);
 
+    static bool disconnect(const QObject* sender,
+                           const char* signal,
+                           const QObject* receiver,
+                           const char* member);
+
     static const QMetaObject staticMetaObject;
 
 protected:

@@ -32,6 +32,20 @@ const MISSING: u32 = 240;
 const LATE: Duration = Duration::from_secs(1);
 /// The state of sentry mode. Only to read: written, it would say so and nobody would keep watch.
 const SENTRY: &str = "GUI_sentryModeState";
+/// Native Tesla UI popups (HVAC, Controls drawer, Voice assistant, Mirrors/Seats, etc.).
+const POPUP_BOOL_SIGNALS: &[&str] = &[
+    "GUI_hvacPopupActive",
+    "GUI_controlsDrawerVizVisible",
+    "GUI_assistantViewOpen",
+    "GUI_carAssistViewOpen",
+    "GUI_voiceCommandViewOpen",
+    "GUI_bugReportPopupShowing",
+    "GUI_ponrPopupActive",
+    "GUI_mirrorsPopupVisibility",
+    "GUI_seatsPopupVisibility",
+    "GUI_ambientColorizerPopupOpen",
+];
+const VOICE_REC_STATE: &str = "GUI_voiceRecState";
 /// Why the car would not switch it on now, or nothing.
 const SENTRY_REFUSED: &str = "GUI_sentryModeUnavailableReason";
 /// Those of its words an owner can do something about.
@@ -145,7 +159,16 @@ impl Car {
     /// four times before they say that something does not exist.
     async fn find(&mut self, tries: u32) -> Result<bool> {
         let acts = self.model.acts.values().flat_map(|a| std::iter::once(&a.write).chain(&a.done)).map(|s| s[0].as_str());
-        let all = self.model.reads.values().flatten().map(String::as_str).chain(acts).chain(WRITABLE_SIGNALS.iter().map(|(k, _)| *k)).chain([SENTRY]);
+        let all = self
+            .model
+            .reads
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .chain(acts)
+            .chain(WRITABLE_SIGNALS.iter().map(|(k, _)| *k))
+            .chain([SENTRY, VOICE_REC_STATE])
+            .chain(POPUP_BOOL_SIGNALS.iter().copied());
         let mut left: BTreeSet<String> = all.filter(|n| !self.has.contains(*n)).map(str::to_owned).collect();
         let before = self.has.len();
         for i in 0..tries {
@@ -226,6 +249,14 @@ impl Car {
         if all && self.has.contains(SENTRY) {
             wanted.push(("sentry", SENTRY.into()));
         }
+        for &sig in POPUP_BOOL_SIGNALS {
+            if self.has.contains(sig) {
+                wanted.push((sig, sig.into()));
+            }
+        }
+        if self.has.contains(VOICE_REC_STATE) {
+            wanted.push((VOICE_REC_STATE, VOICE_REC_STATE.into()));
+        }
         if all {
             for spec in VEHICLE_SIGNALS {
                 let Some(rk) = spec.read_key else { continue };
@@ -261,6 +292,8 @@ impl Car {
         {
             extended.insert("rear_trunk_open".to_owned(), json!(open));
         }
+        let ui_popup = POPUP_BOOL_SIGNALS.iter().any(|sig| said(sig).and_then(yes) == Some(true))
+            || said(VOICE_REC_STATE).is_some_and(|v| !matches!(v, "Inactive" | "0" | "None" | ""));
         tell.push(json!({
             "type": "telemetry",
             "gear": said("gear").map_or("unknown", gear),
@@ -273,6 +306,7 @@ impl Car {
             "vin": self.vin,
             "lat_e6": degrees("latitude"),
             "lon_e6": degrees("longitude"),
+            "ui_popup": ui_popup,
             "extended": extended,
         }));
         Ok(tell)

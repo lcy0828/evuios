@@ -38,6 +38,7 @@ struct Link {
 
 EXPORT std::map<const QObject*, int> timers;
 EXPORT std::vector<Link> links;
+EXPORT int disconnect_calls = 0;
 
 extern "C" EXPORT void _Z5qFreePv(void* p) { std::free(p); }
 
@@ -100,9 +101,28 @@ EXPORT bool QObject::connect(const QObject* a, const char* s, const QObject* b, 
     links.push_back({a, s, b, m});
     return true;
 }
-// Objects with signals say so through `extradata`.
+EXPORT bool QObject::disconnect(const QObject* a, const char* s, const QObject* b, const char* m) {
+    ++disconnect_calls;
+    for (auto it = links.begin(); it != links.end(); ++it) {
+        if (it->from == a && (!s || it->signal == s) && (!b || it->to == b) && (!m || it->slot == m)) {
+            links.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+// Objects with signals say so through `extradata` (NUL-free comma-separated list).
 EXPORT int QMetaObject::indexOfSignal(const char* s) const {
-    return d.extradata && std::strcmp(static_cast<const char*>(d.extradata), s) == 0 ? 0 : -1;
+    if (!d.extradata || !s) return -1;
+    const char* list = static_cast<const char*>(d.extradata);
+    const size_t slen = std::strlen(s);
+    while (*list) {
+        const char* comma = std::strchr(list, ',');
+        const size_t len = comma ? size_t(comma - list) : std::strlen(list);
+        if (len == slen && std::strncmp(list, s, len) == 0) return 0;
+        list = comma ? comma + 1 : list + len;
+    }
+    return -1;
 }
 
 #elif LIB == 2  // ---------------------------------------------------------- libQtCarUIFramework.so
@@ -160,6 +180,7 @@ EXPORT void AppManager::discoverApps(const QString&, bool) {}
 
 extern std::map<const QObject*, int> timers;
 extern std::vector<Link> links;
+extern int disconnect_calls;
 extern std::map<const DataValue*, Signal> signals_of;
 extern std::map<const DisplayView*, Shown> views;
 extern std::map<std::string, DisplayView*> named;
@@ -178,8 +199,14 @@ static int failures = 0;
 extern "C" {
 EXPORT DataValue VAPI_shiftState, VAPI_vehicleSpeed, VAPI_usableBatteryLevel, LOC_estimatedLat, LOC_estimatedLon, GUI_dayMode, CD_displayState,
     GUI_blindspotCameraShowing, GUI_windowRequest, GUI_rearTrunkRequest, VAPI_doorState, GUI_chargePortDoorRequest, GUI_lockRequest, GUI_otaBlocked,
-    VAPI_frontTrunkLatch, GUI_renamedTrunk, VAPI_newGear;
+    VAPI_frontTrunkLatch, GUI_renamedTrunk, VAPI_newGear,
+    LOC_geoValidFix, LOC_geoTimestamp, LOC_geoLat, LOC_geoLon, LOC_geoElv, LOC_geoHDOP, LOC_geoSatellitesInUse, LOC_geoSpd, LOC_geoHdg, LOC_geoUsingTrueHeading,
+    GUI_hvacPopupActive, GUI_steeringWheelControlsMode, GUI_messageDisplayState;
 EXPORT void VAPI_notASignal() {}
+EXPORT QObject* _ZN19VoiceControlHandler8instanceEv() {
+    static QObject handler;
+    return &handler;
+}
 }
 
 static const char* const kTable = "/opt/games/usr/evuios/car-table";
@@ -188,7 +215,7 @@ static const char* const kGuard = "/tmp/evuios-hub.0";
 class Button : public QObject {
 public:
     const QMetaObject* metaObject() const override {
-        static const QMetaObject m = {{nullptr, "Button", nullptr, "released()"}};
+        static const QMetaObject m = {{nullptr, "Button", nullptr, "pressed(),released(),held(),releasedAfterHold(),releasedAfterDoublePress()"}};
         return &m;
     }
 };
@@ -291,7 +318,7 @@ static void tables() {
     std::memcpy(ids.framework, &good[at + 41], 40);
     std::memcpy(ids.qt, &good[at + 82], 40);
     CarProfile p;
-    CHECK("自带的表能读", find_car(good.c_str(), ids, p) && p.view_size == 0x968 && p.wheel[2] == 0x168);
+    CHECK("自带的表能读", find_car(good.c_str(), ids, p) && p.view_size == 0x968 && p.wheel[2] == 0x168 && p.wheel[3] == 0x308);
     HostBuildIds other = ids;
     other.qt[0] = other.qt[0] == '0' ? '1' : '0';
     CHECK("别的车机系统不会用错", !find_car(good.c_str(), other, p));
@@ -359,6 +386,19 @@ int main(int argc, char** argv) {
     set(VAPI_usableBatteryLevel, "71.6");
     set(LOC_estimatedLat, "31.230416");
     set(LOC_estimatedLon, "121.473701");
+    set(LOC_geoValidFix, "true");
+    set(LOC_geoTimestamp, "1798397450");
+    set(LOC_geoLat, "31.230416");
+    set(LOC_geoLon, "121.473701");
+    set(LOC_geoElv, "12.5");
+    set(LOC_geoHDOP, "0.80");
+    set(LOC_geoSatellitesInUse, "8");
+    set(LOC_geoSpd, "10.0");
+    set(LOC_geoHdg, "180.5");
+    set(LOC_geoUsingTrueHeading, "true");
+    set(GUI_hvacPopupActive, "false");
+    set(GUI_steeringWheelControlsMode, "Normal");
+    set(GUI_messageDisplayState, "None");
     set(GUI_dayMode, "true");
     set(CD_displayState, "3");
     set(VAPI_doorState, "0");
@@ -368,7 +408,9 @@ int main(int argc, char** argv) {
     set(GUI_otaBlocked, "false");
     set(VAPI_newGear, "D");
     static char wheel_memory[0x400];
-    for (size_t off : {0x98, 0x100, 0x168}) new (wheel_memory + off) Button();
+    for (size_t off : {0x98, 0x100, 0x168, 0x308}) new (wheel_memory + off) Button();
+    QObject* voice_btn_obj = reinterpret_cast<QObject*>(wheel_memory + 0x308);
+    QObject::connect(voice_btn_obj, "2held()", _ZN19VoiceControlHandler8instanceEv(), "1voiceButtonHeld()");
     wheel = reinterpret_cast<SteeringWheelControlsManager*>(wheel_memory);
     DisplayView parent, popup;
     named["CameraPopup"] = &popup;
@@ -412,7 +454,13 @@ int main(int argc, char** argv) {
     CHECK("第一句话说明自己用哪份表", !said.empty() && said[0] == h && has(h, "\"table\":1,\"source\":\"builtin\",\"frame\":[0,60,1920,1040],\"missing\":[]"));
     CHECK("这台车没有前备箱信号，不列出来", has(h, "\"open_rear_trunk\"") && !has(h, "open_frunk"));
     const std::string t = last(said, "telemetry");
-    CHECK("车况读对了", has(t, "\"gear\":\"park\",\"speed_kph\":0,\"battery_soc_percent\":72,\"day_mode\":true,\"display_on\":true") && has(t, "\"lat_e6\":31230416"));
+    CHECK("车况读对了", has(t, "\"gear\":\"park\",\"speed_kph\":0,\"battery_soc_percent\":72,\"day_mode\":true,\"display_on\":true") && has(t, "\"lat_e6\":31230416") && has(t, "\"ui_popup\":false") && has(t, "\"gps\":{\"utc_ms\":1798397450000") && has(t, "\"course_deg\":180.5"));
+
+    set(GUI_hvacPopupActive, "true");
+    Host::tick();
+    CHECK("空调弹窗状态上报", has(last(d.hear(), "telemetry"), "\"ui_popup\":true"));
+    set(GUI_hvacPopupActive, "false");
+    Host::tick();
 
     auto ask = [&](const std::string& c, const char* type) {
         d.say(c);
@@ -468,6 +516,17 @@ int main(int argc, char** argv) {
         }
     }
     CHECK("方向盘按键接上了", agent && has(last(d.hear(), "steering_key"), "\"next\""));
+
+    // Voice long press: when voice_capture is enabled, pressed detaches native held(), held emits voice_long, released reattaches.
+    d.say("{\"cmd\":\"voice_capture\",\"active\":true}");
+    Host::tick();
+    int before_disc = disconnect_calls;
+    const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 4, nullptr); // onStwVoicePressed
+    const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 5, nullptr); // onStwVoiceHeld
+    const_cast<QObject*>(agent)->qt_metacall(QMetaObject::InvokeMetaMethod, 6, nullptr); // onStwVoiceReleased
+    CHECK("语音键长按转发并恢复原厂连接", disconnect_calls > before_disc && has(last(d.hear(), "steering_key"), "\"voice_long\""));
+    d.say("{\"cmd\":\"voice_capture\",\"active\":false}");
+    Host::tick();
 
     std::puts("行驶中换表");
     put(kTable, newer, 0644);

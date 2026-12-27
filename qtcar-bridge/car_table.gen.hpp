@@ -6,7 +6,7 @@ namespace evuios::qtcar {
 constexpr const char* kBuiltinCarTable = R"table(evuios-car-table 1 1
 car c21fcac2164ca9884cc31bef9b8083fc172442c0 53113154a44b964212a9d756792645ac682ded0b 118ff227547a3546149b26cb24839423503523a1 2408 0 60 1920 1040
 firmware 2026.26.200.11
-wheel 152 256 360
+wheel 152 256 360 776
 read autopilot_state VAPI_autopilotState GUI_autopilotState
 read blind_spot GUI_blindspotCameraShowing
 read charge_limit_soc VAPI_chargeLimitSoc GUI_chargeLimit
@@ -24,9 +24,9 @@ read full_range_km VAPI_idealBatteryRange GUI_fullRange
 read gear VAPI_shiftState
 read hvac_on VAPI_isClimateOn GUI_climateOn
 read inside_temp_c VAPI_insideTemp GUI_insideTemp
-read latitude LOC_estimatedLat
+read latitude LOC_geoLat LOC_estimatedLat
 read locked VAPI_isLocked VAPI_locked
-read longitude LOC_estimatedLon
+read longitude LOC_geoLon LOC_estimatedLon
 read lv_battery_soc VAPI_lowVoltageBatterySoc VAPI_lvBatterySoc
 read lv_battery_v VAPI_lowVoltageBatteryVoltage VAPI_lvBatteryVoltage
 read odometer_km VAPI_odometer GUI_odometer

@@ -35,7 +35,7 @@ struct CarProfile {
     unsigned version = 0;
     size_t view_size = 0;
     int frame[4]{};
-    size_t wheel[3]{};  // next, prev, press; 0: not known
+    size_t wheel[4]{};  // next, prev, press, voice; 0: not known
     char reads[kReadCount][kAlternatives][65]{};
     char act_signal[kActionCount][65]{};
     char act_value[kActionCount][33]{};
@@ -160,8 +160,9 @@ inline bool find_car(const char* text, const HostBuildIds& ids, CarProfile& out)
         } else if (!mine) {
             continue;
         } else if (std::strcmp(w[0], "wheel") == 0) {
-            if (n != 4) return false;
-            for (size_t i = 0; i < 3; ++i) {
+            if (n != 4 && n != 5) return false;
+            p.wheel[3] = 0;
+            for (size_t i = 0; i < n - 1; ++i) {
                 unsigned long v = 0;
                 if (!detail::number(w[1 + i], 16384, v) || v < 8 || v % 8 != 0) return false;
                 p.wheel[i] = v;

@@ -63,6 +63,8 @@ pub struct Wheel {
     pub next: u32,
     pub prev: u32,
     pub press: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<u32>,
 }
 
 /// `VAPI_shiftState`: never the name of a function of some library.
@@ -127,7 +129,11 @@ impl CarTable {
                 let _ = writeln!(o, "firmware {f}");
             }
             if let Some(b) = &c.wheel {
-                let _ = writeln!(o, "wheel {} {} {}", b.next, b.prev, b.press);
+                if let Some(voice) = b.voice {
+                    let _ = writeln!(o, "wheel {} {} {} {voice}", b.next, b.prev, b.press);
+                } else {
+                    let _ = writeln!(o, "wheel {} {} {}", b.next, b.prev, b.press);
+                }
             }
             for (what, names) in &c.reads {
                 let _ = writeln!(o, "read {what} {}", names.join(" "));
@@ -157,7 +163,12 @@ impl CarModel {
         if w < 320 || h < 320 || x.max(y).max(w).max(h) > 8192 {
             return Err("frame 超出范围".into());
         }
-        if self.wheel.as_ref().is_some_and(|b| [b.next, b.prev, b.press].iter().any(|o| *o < 8 || *o > 16384 || !o.is_multiple_of(8))) {
+        if self.wheel.as_ref().is_some_and(|b| {
+            [b.next, b.prev, b.press]
+                .into_iter()
+                .chain(b.voice)
+                .any(|o| !(8..=16384).contains(&o) || !o.is_multiple_of(8))
+        }) {
             return Err("wheel 的位置应为 8 到 16384，且是 8 的倍数".into());
         }
         for (what, names) in &self.reads {
