@@ -9,7 +9,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use evpkg_spec::automation::Automation;
 use evpkg_spec::device::Speaks;
-use evpkg_spec::{Cap, DrivingRule, Grant, Level, Manifest, SignalSensitivity, Site, VEHICLE_SIGNALS, VehicleCategory, as_http, is_like_app, signal_spec, signals_in_category, site_of};
+use evpkg_spec::{
+    Cap, DrivingRule, Grant, Level, Manifest, RawSignalRisk, SignalSensitivity, Site, VEHICLE_SIGNALS, VehicleCategory, as_http, infer_prefix_group_zh, is_like_app, is_valid_raw_signal_name,
+    raw_signal_prefix, raw_signal_risk, signal_spec, signals_in_category, site_of,
+};
 use evuios_api::rules::how_long;
 use evuios_api::{ApiError, CallRequest, CapRule, Context, ErrorCode, Method, body_action, ends_something, shape};
 use evuios_policy::{CallFacts, Verdict, decide};
@@ -214,10 +217,30 @@ async fn call_inner(core: &Arc<Core>, who: &Caller, req: CallRequest) -> Reply {
     if cap.is_none() && matches!(method.cap, CapRule::ByBodyAction | CapRule::ByVehicleCategory) {
         return Err(ApiError::invalid(wrong.first().map_or_else(|| "参数无效".into(), |p| p.text.clone())));
     }
+    let session = who.session.as_deref();
+    let critical_raw_write = if method.name == "vehicle.raw.write" {
+        let name = req.params["name"].as_str().unwrap_or_default();
+        let value = req.params["value"].as_str().unwrap_or_default();
+        if !is_valid_raw_signal_name(name) || value.len() > 256 || value.contains(['\0', '\n', '\r']) {
+            return Err(ApiError::invalid("信号名或目标值无效"));
+        }
+        if !session.and_then(|s| core.sessions.get(s)).is_some_and(|s| s.in_car) {
+            return Err(ApiError::new(ErrorCode::NotSupported, "修改原始车况变量只能在车机屏幕上操作"));
+        }
+        let critical = raw_signal_risk(name) == RawSignalRisk::Critical;
+        if critical && !core.settings.read(|s| s.allow_critical_raw_write) {
+            return Err(ApiError::new(
+                ErrorCode::PermissionDenied,
+                format!("“{name}”属于高危行车或安全相关变量，请先在「设置 → 高级」开启“允许高危原始写入”后再试"),
+            ));
+        }
+        critical
+    } else {
+        false
+    };
     // Known before the owner is asked for something this car cannot do.
     let body = matches!(method.cap, CapRule::ByBodyAction).then(|| format!("vehicle.body.{}", req.params["action"].as_str().unwrap_or_default()));
     let feature = body.as_deref().or(method.feature);
-    let session = who.session.as_deref();
     if matches!(cap, Some(Cap::CameraLive | Cap::BodySentry)) && session.and_then(|t| core.sessions.get(t)).is_some_and(|s| !s.in_car) {
         if !core.privacy_cfg.read(|c| c.remote_camera && c.remote_access_enabled) {
             return Err(ApiError::new(ErrorCode::PermissionDenied, "请先在车机的「设置 → 隐私与远程」打开远程摄像头"));
@@ -247,6 +270,14 @@ async fn call_inner(core: &Arc<Core>, who: &Caller, req: CallRequest) -> Reply {
         Verdict::AskPermission(_) => return Err(ErrorCode::PermissionRequired.into()),
         Verdict::AskLater(c) => return Err(wants::note(core, &m, c)),
         _ if ends_something(method.name, &req.params) => {}
+        Verdict::Confirm(c) if critical_raw_write => {
+            let it = deed(core, method.name, &req.params)?;
+            prompts::confirm(core, &m, c.into(), &it, session).await?;
+        }
+        Verdict::Run if critical_raw_write => {
+            let it = deed(core, method.name, &req.params)?;
+            prompts::confirm(core, &m, Cap::VehicleRawWrite.into(), &it, session).await?;
+        }
         Verdict::Confirm(c) => {
             let it = deed(core, method.name, &req.params)?;
             match prompts::act(core, &m, c, &it, session).await {
@@ -293,6 +324,32 @@ fn deed(core: &Core, method: &str, p: &Value) -> Result<prompts::Deed, ApiError>
             Ok(prompts::Deed { code: Some(root::in_full(p)), ..say("以最高权限执行一条命令", "执行", root::CAUTION)? })
         }
         "system.ota_block.set" => say("暂缓系统升级", "暂缓升级", "期间会错过安全更新。你可以随时在设置里恢复，卸载这个应用也会自动恢复。"),
+        "vehicle.raw.write" => {
+            let name = p["name"].as_str().unwrap_or_default();
+            let value = p["value"].as_str().unwrap_or_default();
+            let risk = raw_signal_risk(name);
+            let title = core.raw_dict().get(name).map(|e| format!("（{}）", e.title_zh)).unwrap_or_default();
+            let code = Some(format!("{name} = {value}"));
+            if risk == RawSignalRisk::Critical {
+                Ok(prompts::Deed {
+                    code,
+                    ..say(
+                        &format!("高危操作：修改底层变量 {name}{title}"),
+                        "确认高危写入",
+                        "该变量涉及转向、制动、动力、挡位、辅助驾驶或安全鉴权，误改可能引发严重风险！仅在 P 挡停稳后执行，写前会自动记录原值以便恢复原厂默认。",
+                    )?
+                })
+            } else {
+                Ok(prompts::Deed {
+                    code,
+                    ..say(
+                        &format!("修改原始车况变量 {name}{title}"),
+                        "写入变量",
+                        "仅在 P 挡停稳后执行。写入前会自动记录原值，可在「设置 → 车辆与系统 → 恢复原厂默认」一键还原。",
+                    )?
+                })
+            }
+        }
         _ => Err(ErrorCode::Internal.into()),
     }
 }
@@ -554,6 +611,290 @@ async fn run(core: &Arc<Core>, m: &Manifest, who: &Caller, method: &str, p: Valu
                 }
             }
             Ok(json!({"readings": readings}))
+        }
+        "vehicle.raw.index" => {
+            #[derive(Deserialize)]
+            struct P {
+                #[serde(default)]
+                query: Option<String>,
+                #[serde(default)]
+                service: Option<String>,
+                #[serde(default)]
+                prefix: Option<String>,
+                #[serde(default)]
+                value_contains: Option<String>,
+                #[serde(default)]
+                refresh: bool,
+                #[serde(default)]
+                offset: usize,
+                #[serde(default)]
+                limit: Option<usize>,
+            }
+            let P { query, service, prefix, value_contains, refresh, offset, limit } = params(p)?;
+            let limit = limit.unwrap_or(50).clamp(1, 200);
+            let all = core.vehicle.raw_index(refresh).await.map_err(|o| match o {
+                Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
+                Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
+                _ => ApiError::from(ErrorCode::Internal),
+            })?;
+            let dict = core.raw_dict();
+            let mut services: Vec<String> = all.iter().map(|e| e.service.clone()).filter(|s| !s.is_empty()).collect();
+            services.sort();
+            services.dedup();
+            let mut prefixes: Vec<String> = all.iter().map(|e| e.prefix.clone()).filter(|s| !s.is_empty()).collect();
+            prefixes.sort();
+            prefixes.dedup();
+
+            let q = query.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+            let svc = service.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let pref = prefix.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty());
+            let val_q = value_contains.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+
+            let mut matched: Vec<_> = all
+                .into_iter()
+                .filter(|e| svc.is_none_or(|s| e.service.eq_ignore_ascii_case(s)))
+                .filter(|e| pref.as_deref().is_none_or(|p| e.prefix.eq_ignore_ascii_case(p)))
+                .filter(|e| {
+                    let Some(q) = &q else { return true };
+                    let d = dict.get(&e.name);
+                    let group = infer_prefix_group_zh(&e.prefix);
+                    e.name.to_ascii_lowercase().contains(q)
+                        || group.to_ascii_lowercase().contains(q)
+                        || d.is_some_and(|x| {
+                            x.title_zh.to_ascii_lowercase().contains(q)
+                                || x.category.as_deref().is_some_and(|c| c.to_ascii_lowercase().contains(q))
+                        })
+                })
+                .collect();
+
+            if let Some(vq) = &val_q {
+                let mut keep = std::collections::BTreeSet::new();
+                let candidates: Vec<String> = matched.iter().take(600).map(|e| e.name.clone()).collect();
+                for chunk in candidates.chunks(120) {
+                    if let Ok(vals) = core.vehicle.raw_read(chunk).await {
+                        for r in vals {
+                            if let Some(v) = &r.value
+                                && raw_signal_risk(&r.name) != RawSignalRisk::Secret
+                                && v.to_ascii_lowercase().contains(vq)
+                            {
+                                keep.insert(r.name);
+                            }
+                        }
+                    }
+                }
+                matched.retain(|e| keep.contains(&e.name));
+            }
+
+            let total = matched.len();
+            let items: Vec<Value> = matched
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|e| {
+                    let d = dict.get(&e.name);
+                    let prefix = if e.prefix.is_empty() { raw_signal_prefix(&e.name).to_owned() } else { e.prefix };
+                    json!({
+                        "name": e.name,
+                        "service": e.service,
+                        "prefix": prefix,
+                        "group_zh": infer_prefix_group_zh(&prefix),
+                        "value_type": e.value_type,
+                        "title_zh": d.map(|x| x.title_zh.as_str()),
+                        "category": d.and_then(|x| x.category.as_deref()),
+                        "unit": d.and_then(|x| x.unit.as_deref()),
+                        "note_zh": d.and_then(|x| x.note_zh.as_deref()),
+                        "risk": raw_signal_risk(&e.name),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "services": services,
+                "prefixes": prefixes,
+                "dict_entries": dict.len(),
+                "items": items,
+            }))
+        }
+        "vehicle.raw.read" => {
+            #[derive(Deserialize)]
+            struct P {
+                names: Vec<String>,
+                #[serde(default)]
+                reveal_secrets: bool,
+            }
+            let P { names, reveal_secrets } = params(p)?;
+            if names.len() > 120 {
+                return Err(ApiError::invalid("单次最多读取 120 个原始变量"));
+            }
+            for n in &names {
+                if !is_valid_raw_signal_name(n) {
+                    return Err(ApiError::invalid(format!("无效的变量名：{n}")));
+                }
+            }
+            let vals = core.vehicle.raw_read(&names).await.map_err(|o| match o {
+                Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
+                Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
+                _ => ApiError::from(ErrorCode::Internal),
+            })?;
+            let dict = core.raw_dict();
+            let mut readings = serde_json::Map::new();
+            for r in vals {
+                let risk = raw_signal_risk(&r.name);
+                let masked = risk == RawSignalRisk::Secret && !reveal_secrets && r.value.is_some();
+                let d = dict.get(&r.name);
+                readings.insert(
+                    r.name.clone(),
+                    json!({
+                        "name": r.name,
+                        "ok": r.ok,
+                        "value": if masked { None } else { r.value },
+                        "redacted": r.redacted,
+                        "invalid": r.invalid,
+                        "masked": masked,
+                        "masked_preview": masked.then_some("•••"),
+                        "title_zh": d.map(|x| x.title_zh.as_str()),
+                        "unit": d.and_then(|x| x.unit.as_deref()),
+                        "risk": risk,
+                    }),
+                );
+            }
+            Ok(json!({"readings": readings}))
+        }
+        "vehicle.raw.diff" => {
+            #[derive(Deserialize)]
+            struct P {
+                action: String,
+                #[serde(default)]
+                snapshot_id: Option<String>,
+                #[serde(default)]
+                names: Option<Vec<String>>,
+                #[serde(default)]
+                prefix: Option<String>,
+                #[serde(default)]
+                service: Option<String>,
+            }
+            let P { action, snapshot_id, names, prefix, service } = params(p)?;
+            let map_err = |o: Outcome| match o {
+                Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
+                Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
+                _ => ApiError::from(ErrorCode::Internal),
+            };
+            match action.as_str() {
+                "start" => {
+                    let target_names: Vec<String> = if let Some(list) = names {
+                        for n in &list {
+                            if !is_valid_raw_signal_name(n) {
+                                return Err(ApiError::invalid(format!("无效的变量名：{n}")));
+                            }
+                        }
+                        list.into_iter().take(1200).collect()
+                    } else {
+                        let all = core.vehicle.raw_index(false).await.map_err(map_err)?;
+                        let svc = service.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        let pref = prefix.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        all.into_iter()
+                            .filter(|e| svc.is_none_or(|s| e.service.eq_ignore_ascii_case(s)))
+                            .filter(|e| pref.is_none_or(|p| e.prefix.eq_ignore_ascii_case(p)))
+                            .take(1200)
+                            .map(|e| e.name)
+                            .collect()
+                    };
+                    let mut baseline = std::collections::BTreeMap::new();
+                    for chunk in target_names.chunks(120) {
+                        for r in core.vehicle.raw_read(chunk).await.map_err(map_err)? {
+                            let val = if raw_signal_risk(&r.name) == RawSignalRisk::Secret {
+                                r.value.map(|_| "•••".to_owned())
+                            } else {
+                                r.value
+                            };
+                            baseline.insert(r.name, val);
+                        }
+                    }
+                    let id = crate::session::random_hex::<6>();
+                    let count = baseline.len();
+                    let mut guard = core.raw_snapshots.lock().unwrap();
+                    let per_app = guard.entry(app.to_owned()).or_default();
+                    while per_app.len() >= 4 {
+                        if let Some(first) = per_app.keys().next().cloned() {
+                            per_app.remove(&first);
+                        }
+                    }
+                    per_app.insert(id.clone(), baseline);
+                    Ok(json!({"snapshot_id": id, "count": count, "changed": []}))
+                }
+                "compare" => {
+                    let sid = snapshot_id.ok_or_else(|| ApiError::invalid("缺少 snapshot_id"))?;
+                    let baseline = core
+                        .raw_snapshots
+                        .lock()
+                        .unwrap()
+                        .get(app)
+                        .and_then(|m| m.get(&sid))
+                        .cloned()
+                        .ok_or_else(|| ApiError::invalid("找不到该变化捕捉基线，请重新开始捕捉"))?;
+                    let names: Vec<String> = baseline.keys().cloned().collect();
+                    let dict = core.raw_dict();
+                    let mut changed = Vec::new();
+                    for chunk in names.chunks(120) {
+                        for r in core.vehicle.raw_read(chunk).await.map_err(map_err)? {
+                            let risk = raw_signal_risk(&r.name);
+                            let after = if risk == RawSignalRisk::Secret { r.value.map(|_| "•••".to_owned()) } else { r.value };
+                            let before = baseline.get(&r.name).cloned().flatten();
+                            if before != after {
+                                let d = dict.get(&r.name);
+                                changed.push(json!({
+                                    "name": r.name,
+                                    "title_zh": d.map(|x| x.title_zh.as_str()),
+                                    "unit": d.and_then(|x| x.unit.as_deref()),
+                                    "risk": risk,
+                                    "before": before,
+                                    "after": after,
+                                }));
+                            }
+                        }
+                    }
+                    Ok(json!({"snapshot_id": sid, "count": baseline.len(), "changed": changed}))
+                }
+                "clear" => {
+                    let sid = snapshot_id.unwrap_or_default();
+                    let mut guard = core.raw_snapshots.lock().unwrap();
+                    if let Some(per_app) = guard.get_mut(app) {
+                        if sid.is_empty() {
+                            per_app.clear();
+                        } else {
+                            per_app.remove(&sid);
+                        }
+                    }
+                    Ok(json!({"snapshot_id": sid, "count": 0, "changed": []}))
+                }
+                _ => Err(ApiError::invalid("action 应为 start、compare 或 clear")),
+            }
+        }
+        "vehicle.raw.write" => {
+            #[derive(Deserialize)]
+            struct P {
+                name: String,
+                value: String,
+            }
+            let P { name, value } = params(p)?;
+            let risk = raw_signal_risk(&name);
+            let res = core.vehicle.raw_write(app, &name, &value).await;
+            let outcome_json = from_outcome(res.outcome)?;
+            core.audit(
+                app,
+                Some(Cap::VehicleRawWrite),
+                "allowed",
+                &format!("写入 {name}：{} → {}", res.prev.as_deref().unwrap_or("未知"), res.now.as_deref().unwrap_or(&value)),
+            );
+            Ok(json!({
+                "outcome": outcome_json["outcome"],
+                "prev": res.prev,
+                "now": res.now,
+                "ledger_tracked": res.ledger_tracked,
+                "risk": risk,
+            }))
         }
         "vehicle.body.command" => from_outcome(core.vehicle.body(p["action"].as_str().unwrap_or_default()).await),
         "vehicle.location.get" => {

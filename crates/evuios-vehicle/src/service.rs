@@ -12,12 +12,48 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use crate::ledger::{Ledger, is_writable};
+use crate::ledger::{Ledger, LedgerEntry, is_writable};
 use crate::snapshot::{Gear, Snapshot};
 
 /// Afterwards the result is unknown. Nothing is ever repeated automatically.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
+const RAW_INDEX_TIMEOUT: Duration = Duration::from_secs(12);
+const RAW_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(250);
+
+/// One entry in the car's full raw DataValue directory (6,000+ signals across all car services).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawCatalogEntry {
+    pub name: String,
+    #[serde(default)]
+    pub service: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub value_type: String,
+}
+
+/// Result of reading one arbitrary raw DataValue from the car.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawReading {
+    pub name: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub redacted: bool,
+    #[serde(default)]
+    pub invalid: bool,
+}
+
+/// Result of writing one arbitrary raw DataValue, including readback and ledger status.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RawWriteOutcome {
+    pub outcome: Outcome,
+    pub prev: Option<String>,
+    pub now: Option<String>,
+    pub ledger_tracked: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -104,6 +140,43 @@ enum Inbound {
         #[serde(default)]
         reason: String,
     },
+    RawIndex {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        entries: Vec<RawCatalogEntry>,
+    },
+    RawValues {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        values: Vec<RawReading>,
+    },
+    RawWriteAck {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        ok: bool,
+        #[serde(default)]
+        key: String,
+        #[serde(default)]
+        prev: String,
+        #[serde(default)]
+        prev_known: bool,
+        #[serde(default)]
+        now: String,
+        #[serde(default)]
+        now_known: bool,
+        #[serde(default)]
+        reason: String,
+    },
+}
+
+struct RawWriteWait {
+    key: String,
+    value: String,
+    restore: bool,
+    done: Option<oneshot::Sender<RawWriteOutcome>>,
 }
 
 struct Write {
@@ -122,6 +195,10 @@ struct Inner {
     command_seq: u64,
     commands: BTreeMap<String, oneshot::Sender<Outcome>>,
     writes: BTreeMap<String, VecDeque<Write>>,
+    raw_index_cache: Option<Vec<RawCatalogEntry>>,
+    raw_index_waiters: BTreeMap<String, oneshot::Sender<Vec<RawCatalogEntry>>>,
+    raw_read_waiters: BTreeMap<String, oneshot::Sender<Vec<RawReading>>>,
+    raw_write_waiters: BTreeMap<String, RawWriteWait>,
 }
 
 pub struct VehicleService {
@@ -157,6 +234,10 @@ impl VehicleService {
                 command_seq: 0,
                 commands: BTreeMap::new(),
                 writes: BTreeMap::new(),
+                raw_index_cache: None,
+                raw_index_waiters: BTreeMap::new(),
+                raw_read_waiters: BTreeMap::new(),
+                raw_write_waiters: BTreeMap::new(),
             }),
             state: watch::Sender::new(Snapshot::default()),
             keys: broadcast::Sender::new(32),
@@ -192,6 +273,11 @@ impl VehicleService {
     pub fn changed_by(&self, key: &str) -> Option<String> {
         let g = self.inner.lock().unwrap();
         g.ledger.entries().get(key).filter(|e| !e.restoring && e.applied != "false").map(|e| e.owner.clone())
+    }
+
+    /// All vehicle settings/raw variables currently tracked in the restore ledger.
+    pub fn ledger_entries(&self) -> Vec<(String, LedgerEntry)> {
+        self.inner.lock().unwrap().ledger.entries().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
     /// `None` when usable.
@@ -428,6 +514,38 @@ impl VehicleService {
                     });
                 }
             }
+            Inbound::RawIndex { id, entries } => {
+                let mut g = self.inner.lock().unwrap();
+                g.raw_index_cache = Some(entries.clone());
+                if let Some(tx) = g.raw_index_waiters.remove(&id) {
+                    let _ = tx.send(entries);
+                }
+            }
+            Inbound::RawValues { id, values } => {
+                let mut g = self.inner.lock().unwrap();
+                if let Some(tx) = g.raw_read_waiters.remove(&id) {
+                    let _ = tx.send(values);
+                }
+            }
+            Inbound::RawWriteAck { id, ok, key, prev, prev_known, now, now_known, reason } => {
+                let mut g = self.inner.lock().unwrap();
+                let Some(w) = g.raw_write_waiters.remove(&id) else { return };
+                let k = if key.is_empty() { w.key.clone() } else { key };
+                let prev_opt = prev_known.then_some(prev);
+                let now_opt = now_known.then_some(now);
+                let outcome = if ok {
+                    g.ledger.accepted(&k, prev_opt.clone(), w.restore);
+                    if now_opt.as_deref() == Some(w.value.as_str()) { Outcome::Confirmed } else { Outcome::Written }
+                } else {
+                    g.ledger.refused(&k, w.restore);
+                    Outcome::Rejected { reason }
+                };
+                let ledger_tracked = g.ledger.entries().contains_key(&k);
+                tracing::info!(key = %k, ?outcome, restore = w.restore, "raw vehicle signal");
+                if let Some(tx) = w.done {
+                    let _ = tx.send(RawWriteOutcome { outcome, prev: prev_opt, now: now_opt, ledger_tracked });
+                }
+            }
         }
     }
 
@@ -472,6 +590,79 @@ impl VehicleService {
         wait(rx).await
     }
 
+    /// Enumerate all raw DataValues exposed by the car (cached until `refresh` or reconnect).
+    pub async fn raw_index(&self, refresh: bool) -> Result<Vec<RawCatalogEntry>, Outcome> {
+        let rx = {
+            let mut g = self.inner.lock().unwrap();
+            if !refresh
+                && let Some(cached) = &g.raw_index_cache
+            {
+                return Ok(cached.clone());
+            }
+            let Some(link) = g.link.as_ref().map(|(_, tx)| tx.clone()) else {
+                return Err(Outcome::Offline);
+            };
+            g.command_seq += 1;
+            let (id, (tx, rx)) = (format!("ri{}", g.command_seq), oneshot::channel());
+            let _ = link.send(format!("{}\n", json!({"cmd": "raw_index", "id": id})));
+            g.raw_index_waiters.insert(id, tx);
+            rx
+        };
+        match tokio::time::timeout(RAW_INDEX_TIMEOUT, rx).await {
+            Ok(Ok(entries)) => Ok(entries),
+            _ => Err(Outcome::Timeout),
+        }
+    }
+
+    /// Batch-read arbitrary raw DataValues on demand.
+    pub async fn raw_read(&self, names: &[String]) -> Result<Vec<RawReading>, Outcome> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rx = {
+            let mut g = self.inner.lock().unwrap();
+            let Some(link) = g.link.as_ref().map(|(_, tx)| tx.clone()) else {
+                return Err(Outcome::Offline);
+            };
+            g.command_seq += 1;
+            let (id, (tx, rx)) = (format!("rr{}", g.command_seq), oneshot::channel());
+            let _ = link.send(format!("{}\n", json!({"cmd": "raw_read", "id": id, "names": names})));
+            g.raw_read_waiters.insert(id, tx);
+            rx
+        };
+        match tokio::time::timeout(RAW_READ_TIMEOUT, rx).await {
+            Ok(Ok(values)) => Ok(values),
+            _ => Err(Outcome::Timeout),
+        }
+    }
+
+    /// Write an arbitrary raw DataValue while parked, recording its prior value in the restore ledger.
+    pub async fn raw_write(&self, owner: &str, key: &str, value: &str) -> RawWriteOutcome {
+        let fail = |outcome| RawWriteOutcome { outcome, prev: None, now: None, ledger_tracked: false };
+        if !evpkg_spec::is_valid_raw_signal_name(key) || value.len() > 256 || value.contains(['\0', '\n', '\r']) {
+            return fail(Outcome::Rejected { reason: "invalid_signal_or_value".into() });
+        }
+        if !self.is_parked() {
+            return fail(Outcome::Rejected { reason: "interlock_not_parked".into() });
+        }
+        let rx = {
+            let mut g = self.inner.lock().unwrap();
+            if g.link.is_none() {
+                return fail(Outcome::Offline);
+            }
+            if let Err(holder) = g.ledger.begin(owner, key, value) {
+                return fail(Outcome::Rejected { reason: format!("held_by:{holder}") });
+            }
+            let (tx, rx) = oneshot::channel();
+            g.write_raw(key, value, false, Some(tx));
+            rx
+        };
+        match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
+            Ok(Ok(o)) => o,
+            _ => fail(Outcome::Timeout),
+        }
+    }
+
     /// Undo everything `owner` changed, now or as soon as the car is connected again.
     pub fn release(&self, owner: &str) {
         let mut g = self.inner.lock().unwrap();
@@ -502,9 +693,25 @@ async fn wait(rx: oneshot::Receiver<Outcome>) -> Outcome {
 
 impl Inner {
     fn write(&mut self, key: &str, value: &str, restore: bool, done: Option<oneshot::Sender<Outcome>>) {
+        if !is_writable(key, value) && done.is_none() {
+            self.write_raw(key, value, restore, None);
+            return;
+        }
         let Some((_, link)) = &self.link else { return };
         if link.send(format!("{}\n", json!({"cmd": "set_dv", "key": key, "value": value}))).is_ok() {
             self.writes.entry(key.into()).or_default().push_back(Write { value: value.into(), restore, done });
+        }
+    }
+
+    fn write_raw(&mut self, key: &str, value: &str, restore: bool, done: Option<oneshot::Sender<RawWriteOutcome>>) {
+        let Some((_, link)) = &self.link else { return };
+        self.command_seq += 1;
+        let id = format!("rw{}", self.command_seq);
+        if link
+            .send(format!("{}\n", json!({"cmd": "raw_write", "id": id, "key": key, "value": value, "restore": restore})))
+            .is_ok()
+        {
+            self.raw_write_waiters.insert(id, RawWriteWait { key: key.into(), value: value.into(), restore, done });
         }
     }
 
@@ -512,5 +719,9 @@ impl Inner {
     fn abandon(&mut self) {
         self.commands.clear();
         self.writes.clear();
+        self.raw_index_cache = None;
+        self.raw_index_waiters.clear();
+        self.raw_read_waiters.clear();
+        self.raw_write_waiters.clear();
     }
 }

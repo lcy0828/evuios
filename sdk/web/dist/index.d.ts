@@ -1,4 +1,4 @@
-import type { Automation, AutomationRun, BodyAction, Cap, DashcamChange, DashcamEvent, Events, HelpingApp, Json, NamedPlace, ProvidingApp, SharedItem, SharedRequest, SignalReading, VehicleCategory, VehicleCategoryInfo, VehicleSignalInfo, VehicleState } from './api.gen';
+import type { Automation, AutomationRun, BodyAction, Cap, DashcamChange, DashcamEvent, Events, HelpingApp, Json, NamedPlace, ProvidingApp, RawSignalDiff, RawSignalItem, RawSignalReading, RawSignalRisk, SharedItem, SharedRequest, SignalReading, VehicleCategory, VehicleCategoryInfo, VehicleSignalInfo, VehicleState } from './api.gen';
 import { attach, grid, play, snapshot } from './camera';
 import { call, EvuiError, on } from './client';
 import { form, readFile, writeFile } from './files';
@@ -54,6 +54,45 @@ declare function create(): {
             category?: VehicleCategory;
             ids?: string[];
         }) => Promise<Record<string, SignalReading>>;
+        /** 全量 6000+ 原始车况变量（需 `vehicle.raw.read` / `vehicle.raw.write` 权限）。 */
+        raw: {
+            index: (opts?: {
+                query?: string;
+                service?: string;
+                prefix?: string;
+                value_contains?: string;
+                refresh?: boolean;
+                offset?: number;
+                limit?: number;
+            }) => Promise<{
+                total: number;
+                offset: number;
+                limit: number;
+                services: string[];
+                prefixes: string[];
+                dict_entries: number;
+                items: RawSignalItem[];
+            }>;
+            read: (names: string[], reveal_secrets?: boolean) => Promise<Record<string, RawSignalReading>>;
+            diff: (opts: {
+                action: "start" | "compare" | "clear";
+                snapshot_id?: string;
+                names?: string[];
+                prefix?: string;
+                service?: string;
+            }) => Promise<{
+                snapshot_id: string;
+                count: number;
+                changed: RawSignalDiff[];
+            }>;
+            write: (name: string, value: string) => Promise<{
+                outcome: "confirmed" | "written";
+                prev: string | null;
+                now: string | null;
+                ledger_tracked: boolean;
+                risk: RawSignalRisk;
+            }>;
+        };
         features: () => Promise<Record<string, {
             available: boolean;
             reason?: import("./api.gen").FeatureReason;

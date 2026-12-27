@@ -10,6 +10,7 @@ pub mod device;
 pub mod manifest;
 pub mod net;
 pub mod provide;
+pub mod raw_vehicle;
 pub mod repo;
 pub mod share;
 pub mod slots;
@@ -17,6 +18,9 @@ pub mod theme;
 pub mod vehicle;
 
 pub use capability::{Cap, Grant, Level};
+pub use raw_vehicle::{
+    RawSignalDict, RawSignalDictEntry, RawSignalRisk, builtin_raw_dict_map, infer_prefix_group_zh, is_valid_raw_signal_name, raw_signal_prefix, raw_signal_risk,
+};
 pub use vehicle::{SignalSensitivity, SignalUnitScale, SignalValueType, VEHICLE_SIGNALS, VehicleCategory, VehicleSignalSpec, sensitive_signals, signal_spec, signals_in_category};
 pub use car::{Act, CarModel, CarTable};
 pub use crypto::{

@@ -1,4 +1,4 @@
-import type { Automation, AutomationRun, BodyAction, Cap, DashcamChange, DashcamEvent, Events, HelpingApp, Json, NamedPlace, ProvidingApp, SharedItem, SharedRequest, SignalReading, VehicleCategory, VehicleCategoryInfo, VehicleSignalInfo, VehicleState } from './api.gen';
+import type { Automation, AutomationRun, BodyAction, Cap, DashcamChange, DashcamEvent, Events, HelpingApp, Json, NamedPlace, ProvidingApp, RawSignalDiff, RawSignalItem, RawSignalReading, RawSignalRisk, SharedItem, SharedRequest, SignalReading, VehicleCategory, VehicleCategoryInfo, VehicleSignalInfo, VehicleState } from './api.gen';
 import { attach, grid, play, snapshot } from './camera';
 import { boot, call, connect, EvuiError, fromBase64, deviceFetch, netFetch, on, tellShell } from './client';
 import { deviceDownload, fileUrl, form, netDownload, readFile, saveClip, saveShared, writeFile } from './files';
@@ -60,6 +60,17 @@ function create() {
       /** 按分类或字段名读取扩展车况读数。 */
       signals: (opts: { category?: VehicleCategory; ids?: string[] } = {}): Promise<Record<string, SignalReading>> =>
         call('vehicle.signals.get', opts).then((r) => r.readings),
+      /** 全量 6000+ 原始车况变量（需 `vehicle.raw.read` / `vehicle.raw.write` 权限）。 */
+      raw: {
+        index: (opts: { query?: string; service?: string; prefix?: string; value_contains?: string; refresh?: boolean; offset?: number; limit?: number } = {}): Promise<{ total: number; offset: number; limit: number; services: string[]; prefixes: string[]; dict_entries: number; items: RawSignalItem[] }> =>
+          call('vehicle.raw.index', opts),
+        read: (names: string[], reveal_secrets = false): Promise<Record<string, RawSignalReading>> =>
+          call('vehicle.raw.read', { names, ...(reveal_secrets && { reveal_secrets }) }).then((r) => r.readings),
+        diff: (opts: { action: 'start' | 'compare' | 'clear'; snapshot_id?: string; names?: string[]; prefix?: string; service?: string }): Promise<{ snapshot_id: string; count: number; changed: RawSignalDiff[] }> =>
+          call('vehicle.raw.diff', opts),
+        write: (name: string, value: string): Promise<{ outcome: 'confirmed' | 'written'; prev: string | null; now: string | null; ledger_tracked: boolean; risk: RawSignalRisk }> =>
+          call('vehicle.raw.write', { name, value }),
+      },
       features: () => call('system.features'),
       command: (action: BodyAction) => call('vehicle.body.command', { action }),
       location: () => call('vehicle.location.get'),

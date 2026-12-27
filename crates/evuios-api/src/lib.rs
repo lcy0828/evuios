@@ -129,6 +129,20 @@ methods! {
     "vehicle.signals.get", ByVehicleCategory, APP;
         "{ category?: VehicleCategory; ids?: string[] }" => "{ readings: Record<string, SignalReading> }";
         "按分类或信号标识读取扩展车况读数。读不到的信号为 null，并附原因、单位和新鲜度。敏感分类和敏感字段需先经车主授权，被单独关闭的敏感字段返回 null 并标明 `permission_denied`。"
+    "vehicle.raw.index", One(Cap::VehicleRawRead), APP;
+        "{ query?: string; service?: string; prefix?: string; value_contains?: string; refresh?: boolean; offset?: number; limit?: number }"
+        => "{ total: number; offset: number; limit: number; services: string[]; prefixes: string[]; dict_entries: number; items: RawSignalItem[] }";
+        "检索车机总线上的全部原始变量目录（涵盖 6000 多项跨服务变量），支持按服务源、前缀、中英文名称和当前值筛选与分页，并附带可独立更新的中文词典翻译与风险级别。"
+    "vehicle.raw.read", One(Cap::VehicleRawRead), APP;
+        "{ names: string[]; reveal_secrets?: boolean }" => "{ readings: Record<string, RawSignalReading> }";
+        "按需批量读取任意原始车况变量（单次最多 120 项，支持全部前缀）。密钥类字段默认打码显示，`reveal_secrets: true` 时展开原文；原车主动隐藏的字段标记 `redacted: true`。"
+    "vehicle.raw.diff", One(Cap::VehicleRawRead), APP;
+        "{ action: 'start' | 'compare' | 'clear'; snapshot_id?: string; names?: string[]; prefix?: string; service?: string }"
+        => "{ snapshot_id: string; count: number; changed: RawSignalDiff[] }";
+        "变化捕捉模式：`start` 记录当前变量基线，`compare` 对比并只返回刚才发生变化的变量清单，`clear` 清理基线快照。"
+    "vehicle.raw.write", One(Cap::VehicleRawWrite), UI;
+        "{ name: string; value: string }" => "{ outcome: 'confirmed' | 'written'; prev: string | null; now: string | null; ledger_tracked: boolean; risk: RawSignalRisk }";
+        "向车机总线写入任意原始车况变量。仅限车机屏幕且 P 挡停稳时执行，写前自动记录原值以便一键恢复原厂默认。高危行车或安全相关变量需先在「设置 → 高级」解锁，且每次写入均需强确认。"
     "vehicle.body.command", ByBodyAction, APP, feature = "vehicle.body";
         "{ action: BodyAction }" => "{ outcome: 'confirmed' | 'written' }";
         "执行一个车身动作。每类动作第一次用时由系统问车主，同意后不再问，在后台也能用；车主也可以选每次都问。插件和原生程序第一次用、又没有人看着屏幕时返回 `permission_required`，EvuiOS 记下来，以后再问。充电口、备箱、门锁和哨兵模式只在 P 挡、车速为 0 时执行，车窗不限。`written` 只表示已发送，不代表已完成：哨兵模式要过一两秒，看 `vehicle.state` 里的 `sentry`。"

@@ -60,6 +60,39 @@ export interface SignalReading {
   verified_on_car: boolean;
   reason?: 'signal_missing' | 'stale' | 'vehicle_offline' | 'permission_denied';
 }
+export type RawSignalRisk = 'normal' | 'secret' | 'critical';
+export interface RawSignalItem {
+  name: string;
+  service: string;
+  prefix: string;
+  group_zh: string;
+  value_type: string;
+  title_zh: string | null;
+  category: string | null;
+  unit: string | null;
+  note_zh: string | null;
+  risk: RawSignalRisk;
+}
+export interface RawSignalReading {
+  name: string;
+  ok: boolean;
+  value: string | null;
+  redacted: boolean;
+  invalid: boolean;
+  masked: boolean;
+  masked_preview: string | null;
+  title_zh: string | null;
+  unit: string | null;
+  risk: RawSignalRisk;
+}
+export interface RawSignalDiff {
+  name: string;
+  title_zh: string | null;
+  unit: string | null;
+  risk: RawSignalRisk;
+  before: string | null;
+  after: string | null;
+}
 /** 大约一分钟的录像。`start` 是开始时间，按车上的时区，例如 `2026-12-18T22:10:13`。`clips` 是每个镜头的视频，没有录到的镜头不出现。 */
 export interface DashcamSegment { start: string; clips: Partial<Record<Camera, string>> }
 export interface DashcamEvent {

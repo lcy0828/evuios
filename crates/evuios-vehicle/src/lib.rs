@@ -14,5 +14,5 @@ pub mod table;
 #[cfg(feature = "fake")]
 pub use dbus::fake;
 pub use ledger::{Ledger, LedgerEntry, WRITABLE_SIGNALS};
-pub use service::{COMMAND_TIMEOUT, Hello, Outcome, VehicleService};
+pub use service::{COMMAND_TIMEOUT, Hello, Outcome, RawCatalogEntry, RawReading, RawWriteOutcome, VehicleService};
 pub use snapshot::{Gear, STALE_AFTER, Snapshot};

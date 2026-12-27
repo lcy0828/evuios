@@ -25,8 +25,147 @@ struct Car {
     camera: bool,
     telemetry: Value,
     settings: BTreeMap<String, String>,
+    /// Simulated raw DataValues across all 6 Tesla services (`name -> (service, type, value)`).
+    raw: BTreeMap<String, (String, String, String)>,
     log: Vec<String>,
     keys: Vec<String>,
+}
+
+fn seed_raw_signals() -> BTreeMap<String, (String, String, String)> {
+    let mut raw = BTreeMap::new();
+    let mut put = |service: &str, name: &str, ty: &str, val: &str| {
+        raw.insert(name.to_owned(), (service.to_owned(), ty.to_owned(), val.to_owned()));
+    };
+    let entries: &[(&str, &str, &str, &str)] = &[
+        // VehicleService
+        ("VehicleService", "VAPI_shiftState", "enum", "P"),
+        ("VehicleService", "VAPI_vehicleSpeed", "double", "0.0"),
+        ("VehicleService", "VAPI_usableBatteryLevel", "double", "72.0"),
+        ("VehicleService", "VAPI_batteryLevel", "double", "74.0"),
+        ("VehicleService", "VAPI_odometer", "double", "11446.0"),
+        ("VehicleService", "VAPI_estBatteryRange", "double", "226.8"),
+        ("VehicleService", "VAPI_batteryRange", "double", "242.3"),
+        ("VehicleService", "VAPI_idealBatteryRange", "double", "335.5"),
+        ("VehicleService", "VAPI_usableBatteryEnergy", "double", "54000"),
+        ("VehicleService", "VAPI_lowVoltageBatteryVoltage", "double", "15.4"),
+        ("VehicleService", "VAPI_lowVoltageBatterySoc", "double", "94"),
+        ("VehicleService", "VAPI_chargingState", "enum", "Disconnected"),
+        ("VehicleService", "VAPI_chargerPower", "double", "0.0"),
+        ("VehicleService", "VAPI_chargerVoltage", "double", "0.0"),
+        ("VehicleService", "VAPI_chargerCurrent", "double", "0.0"),
+        ("VehicleService", "VAPI_chargeLimitSoc", "int", "80"),
+        ("VehicleService", "VAPI_chargePortDoor", "bool", "false"),
+        ("VehicleService", "VAPI_chargePortType", "enum", "GB_DC"),
+        ("VehicleService", "VAPI_insideTemp", "double", "23.5"),
+        ("VehicleService", "VAPI_outsideTemp", "double", "14.0"),
+        ("VehicleService", "VAPI_isClimateOn", "bool", "true"),
+        ("VehicleService", "VAPI_driverTempSetting", "double", "22.0"),
+        ("VehicleService", "VAPI_passengerTempSetting", "double", "22.5"),
+        ("VehicleService", "VAPI_isLocked", "bool", "false"),
+        ("VehicleService", "VAPI_doorState", "int", "0"),
+        ("VehicleService", "VAPI_frontTrunkLatch", "bool", "false"),
+        ("VehicleService", "VAPI_tpmsPressureFl", "double", "2.90"),
+        ("VehicleService", "VAPI_tpmsPressureFr", "double", "2.90"),
+        ("VehicleService", "VAPI_tpmsPressureRl", "double", "2.90"),
+        ("VehicleService", "VAPI_tpmsPressureRr", "double", "2.80"),
+        ("VehicleService", "VAPI_sentryMode", "bool", "false"),
+        ("VehicleService", "VAPI_autopilotState", "enum", "Off"),
+        ("VehicleService", "VAPI_authToken", "string", "tok_sim_9f8e7d6c5b4a"),
+        ("VehicleService", "BMS_packVoltage", "double", "396.8"),
+        ("VehicleService", "BMS_packCurrent", "double", "-1.2"),
+        ("VehicleService", "BMS_cellTempMin", "double", "21.0"),
+        ("VehicleService", "BMS_cellTempMax", "double", "<invalid>"),
+        ("VehicleService", "BMS_nominalFullPackEnergy", "double", "78.5"),
+        ("VehicleService", "BMS_isolationResistance", "double", "4200"),
+        ("VehicleService", "DI_motorPower", "double", "0.0"),
+        ("VehicleService", "DI_motorTemp", "double", "32.5"),
+        ("VehicleService", "DI_inverterTemp", "double", "28.0"),
+        ("VehicleService", "DI_regenPower", "double", "0.0"),
+        ("VehicleService", "DI_accelPedalPosition", "double", "0.0"),
+        ("VehicleService", "DI_torqueActual", "double", "0.0"),
+        ("VehicleService", "HVAC_fanSpeed", "int", "3"),
+        ("VehicleService", "HVAC_seatHeaterLeft", "int", "0"),
+        ("VehicleService", "HVAC_seatHeaterRight", "int", "0"),
+        ("VehicleService", "HVAC_steeringWheelHeater", "int", "0"),
+        ("VehicleService", "HVAC_cabinOverheatProtection", "enum", "NoAC"),
+        ("VehicleService", "HVAC_pm25Inside", "int", "12"),
+        ("VehicleService", "VCLEFT_windowPosFront", "int", "0"),
+        ("VehicleService", "VCRIGHT_windowPosFront", "int", "0"),
+        ("VehicleService", "VCFRONT_mirrorFolded", "bool", "false"),
+        ("VehicleService", "VCFRONT_headlightsOn", "bool", "false"),
+        ("VehicleService", "VCFRONT_highBeamOn", "bool", "false"),
+        ("VehicleService", "VCFRONT_wiperSpeed", "int", "0"),
+        ("VehicleService", "TPMS_tempFl", "double", "26.0"),
+        ("VehicleService", "TPMS_tempFr", "double", "26.5"),
+        ("VehicleService", "OCS_driverOccupied", "bool", "true"),
+        ("VehicleService", "OCS_passengerOccupied", "bool", "false"),
+        ("VehicleService", "OCS_driverBeltBuckled", "bool", "true"),
+        ("VehicleService", "CHG_minutesToFull", "int", "0"),
+        ("VehicleService", "DAS_handsOnWarning", "int", "0"),
+        ("VehicleService", "DAS_fcwActive", "bool", "false"),
+        ("VehicleService", "DAS_steeringAngleLimit", "double", "30.0"),
+        ("VehicleService", "ESP_brakeHoldMode", "enum", "Hold"),
+        // CenterDisplay
+        ("CenterDisplay", "GUI_dayMode", "bool", "false"),
+        ("CenterDisplay", "CD_displayState", "int", "3"),
+        ("CenterDisplay", "GUI_isRightHandDrive", "bool", "false"),
+        ("CenterDisplay", "GUI_blindspotCameraShowing", "bool", "false"),
+        ("CenterDisplay", "GUI_backupCameraShowing", "bool", "false"),
+        ("CenterDisplay", "GUI_otaBlocked", "bool", "false"),
+        ("CenterDisplay", "GUI_timeZoneId", "string", "Asia/Shanghai"),
+        ("CenterDisplay", "GUI_ambientLightBrightness", "int", "65"),
+        ("CenterDisplay", "GUI_windowRequest", "int", "0"),
+        ("CenterDisplay", "GUI_lockRequest", "enum", "None"),
+        ("CenterDisplay", "GUI_rearTrunkRequest", "enum", "None"),
+        ("CenterDisplay", "GUI_frontTrunkRequest", "enum", "None"),
+        ("CenterDisplay", "GUI_chargePortDoorRequest", "bool", "false"),
+        // CarServer
+        ("CarServer", "GTW_countryCode", "string", "CN"),
+        ("CarServer", "GTW_carType", "string", "ModelY"),
+        ("CarServer", "GTW_mcuType", "string", "MCU3_AMD"),
+        ("CarServer", "GTW_autopilotHw", "string", "HW4"),
+        // Media
+        ("Media", "MEDIA_playbackState", "enum", "Paused"),
+        ("Media", "MEDIA_volume", "double", "4.5"),
+        ("Media", "MEDIA_callActive", "bool", "false"),
+        ("Media", "MEDIA_audioSource", "string", "Bluetooth"),
+        // Navigation
+        ("Navigation", "LOC_estimatedLat", "double", "31.230416"),
+        ("Navigation", "LOC_estimatedLon", "double", "121.473701"),
+        ("Navigation", "LOC_homeAddress", "string", "<redacted>"),
+        ("Navigation", "NAV_active", "bool", "false"),
+        ("Navigation", "NAV_etaMinutes", "int", "0"),
+        ("Navigation", "NAV_distanceRemainingKm", "double", "0.0"),
+        ("Navigation", "NAV_vehicleSpeedMph", "double", "0.0"),
+        // Connectivity
+        ("Connectivity", "CONN_lteSignalDbm", "int", "-86"),
+        ("Connectivity", "CONN_wifiSsid", "string", "HomeWiFi-5G"),
+        ("Connectivity", "CONN_wifiPassword", "string", "SimSecretPass2026!"),
+        ("Connectivity", "CONN_hotspotClients", "int", "0"),
+    ];
+    for &(svc, name, ty, val) in entries {
+        put(svc, name, ty, val);
+    }
+    // Realistic numbered module signals so pagination, search, prefix filtering, and diff capture mirror a real car.
+    for i in 1..=48 {
+        put("VehicleService", &format!("BMS_cellVoltage_{i:02}"), "double", &format!("{:.3}", 3.720 + (i % 7) as f64 * 0.002));
+    }
+    for i in 1..=20 {
+        put("VehicleService", &format!("BMS_brickTemp_{i:02}"), "double", &format!("{:.1}", 21.5 + (i % 5) as f64 * 0.4));
+    }
+    for i in 1..=16 {
+        put("VehicleService", &format!("VCFRONT_efuseCurrent_{i:02}"), "double", &format!("{:.2}", 0.25 * (i % 6) as f64));
+    }
+    for i in 1..=12 {
+        put("VehicleService", &format!("DI_inverterPhase_{i:02}"), "double", "0.00");
+    }
+    for i in 1..=12 {
+        put("CarServer", &format!("GTW_canBusLoad_{i:02}"), "double", &format!("{:.1}", 14.0 + i as f64 * 1.5));
+    }
+    for i in 1..=12 {
+        put("CenterDisplay", &format!("GUI_widgetState_{i:02}"), "int", "0");
+    }
+    raw
 }
 
 impl Car {
@@ -73,11 +212,63 @@ impl Car {
         });
         let telemetry = json!({"type": "telemetry", "gear": "park", "speed_kph": 0, "battery_soc_percent": 72, "day_mode": false, "display_on": true,
             "display_off_seconds": 0, "sentry": false, "vin": "LRWSIMULATED00001", "lat_e6": 31_230_416, "lon_e6": 121_473_701, "extended": extended});
-        Self { connected: true, silent: false, refuse: false, limited: false, camera: true, telemetry, settings: BTreeMap::new(), log: Vec::new(), keys: Vec::new() }
+        Self {
+            connected: true,
+            silent: false,
+            refuse: false,
+            limited: false,
+            camera: true,
+            telemetry,
+            settings: BTreeMap::new(),
+            raw: seed_raw_signals(),
+            log: Vec::new(),
+            keys: Vec::new(),
+        }
+    }
+
+    fn sync_raw_from_telemetry(&mut self) {
+        let mut set_raw = |k: &str, v: String| {
+            if let Some(entry) = self.raw.get_mut(k) {
+                entry.2 = v;
+            }
+        };
+        if let Some(g) = self.telemetry["gear"].as_str() {
+            let code = match g { "park" => "P", "reverse" => "R", "neutral" => "N", "drive" => "D", _ => "Invalid" };
+            set_raw("VAPI_shiftState", code.into());
+        }
+        if let Some(s) = self.telemetry["speed_kph"].as_f64() {
+            set_raw("VAPI_vehicleSpeed", format!("{:.1}", s / 1.609_344));
+        }
+        if let Some(soc) = self.telemetry["battery_soc_percent"].as_u64() {
+            set_raw("VAPI_usableBatteryLevel", soc.to_string());
+        }
+        if let Some(day) = self.telemetry["day_mode"].as_bool() {
+            set_raw("GUI_dayMode", day.to_string());
+        }
+        if let Some(on) = self.telemetry["display_on"].as_bool() {
+            set_raw("CD_displayState", if on { "3" } else { "0" }.into());
+        }
+        for (ext_k, raw_k) in [
+            ("inside_temp_c", "VAPI_insideTemp"),
+            ("outside_temp_c", "VAPI_outsideTemp"),
+            ("lv_battery_v", "VAPI_lowVoltageBatteryVoltage"),
+            ("charging_state", "VAPI_chargingState"),
+            ("charge_port_type", "VAPI_chargePortType"),
+            ("right_hand_drive", "GUI_isRightHandDrive"),
+            ("locked", "VAPI_isLocked"),
+            ("hvac_on", "VAPI_isClimateOn"),
+            ("sentry_mode", "VAPI_sentryMode"),
+        ] {
+            let v = &self.telemetry["extended"][ext_k];
+            if !v.is_null() {
+                let s = v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string());
+                set_raw(raw_k, s);
+            }
+        }
     }
 
     fn view(&self) -> Value {
-        json!({"connected": self.connected, "silent": self.silent, "refuse": self.refuse, "limited": self.limited, "camera": self.camera, "telemetry": self.telemetry, "settings": self.settings, "log": self.log})
+        json!({"connected": self.connected, "silent": self.silent, "refuse": self.refuse, "limited": self.limited, "camera": self.camera, "telemetry": self.telemetry, "settings": self.settings, "raw_count": self.raw.len(), "log": self.log})
     }
 
     fn change(&mut self, v: &Value) {
@@ -89,6 +280,17 @@ impl Car {
                 "limited" => self.limited = x == true,
                 "camera" => self.camera = x == true,
                 "key" => self.keys.extend(x.as_str().map(str::to_owned)),
+                "raw" => {
+                    if let Some(obj) = x.as_object() {
+                        for (rk, rv) in obj {
+                            let val = rv.as_str().map(str::to_owned).unwrap_or_else(|| rv.to_string());
+                            self.raw
+                                .entry(rk.clone())
+                                .and_modify(|e| e.2 = val.clone())
+                                .or_insert_with(|| ("VehicleService".into(), "string".into(), val));
+                        }
+                    }
+                }
                 "extended" => {
                     if let (Some(dst), Some(src)) = (self.telemetry["extended"].as_object_mut(), x.as_object()) {
                         for (ek, ev) in src {
@@ -98,9 +300,16 @@ impl Car {
                 }
                 _ if self.telemetry.get(k).is_some() && k != "type" => self.telemetry[k] = x.clone(),
                 _ if self.telemetry["extended"].get(k).is_some() => self.telemetry["extended"][k] = x.clone(),
+                _ if self.raw.contains_key(k) => {
+                    let val = x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string());
+                    if let Some(e) = self.raw.get_mut(k) {
+                        e.2 = val;
+                    }
+                }
                 _ => {}
             }
         }
+        self.sync_raw_from_telemetry();
     }
 
     fn hello(&self) -> Value {
@@ -113,8 +322,67 @@ impl Car {
         if m["cmd"] == "table" {
             return self.hello();
         }
+        if m["cmd"] == "raw_index" {
+            let entries: Vec<Value> = self
+                .raw
+                .iter()
+                .map(|(name, (svc, ty, _))| {
+                    json!({
+                        "name": name,
+                        "service": svc,
+                        "prefix": evpkg_spec::raw_signal_prefix(name),
+                        "value_type": ty,
+                    })
+                })
+                .collect();
+            return json!({"type": "raw_index", "id": m["id"], "entries": entries});
+        }
+        if m["cmd"] == "raw_read" {
+            let values: Vec<Value> = m["names"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|name| match self.raw.get(name) {
+                    Some((_, _, val)) => {
+                        let redacted = val == "<redacted>";
+                        let invalid = matches!(val.as_str(), "" | "<invalid>" | "@invalid");
+                        let value = (!redacted && !invalid).then_some(val.as_str());
+                        json!({"name": name, "ok": true, "value": value, "redacted": redacted, "invalid": invalid})
+                    }
+                    None => json!({"name": name, "ok": false, "value": null, "redacted": false, "invalid": false}),
+                })
+                .collect();
+            return json!({"type": "raw_values", "id": m["id"], "values": values});
+        }
         let parked = self.telemetry["gear"] == "park" && self.telemetry["speed_kph"] == 0;
         let now = m["key"].as_str().unwrap_or_default().to_owned();
+        if m["cmd"] == "raw_write" {
+            let value = m["value"].as_str().unwrap_or_default().to_owned();
+            let restore = m["restore"] == true;
+            if !restore && !parked {
+                return json!({"type": "raw_write_ack", "id": m["id"], "ok": false, "key": now, "reason": "interlock_not_parked"});
+            }
+            let prev = self.raw.get(&now).map(|e| e.2.clone());
+            let ok = !self.refuse && prev.is_some();
+            if ok && let Some(e) = self.raw.get_mut(&now) {
+                e.2 = value.clone();
+            }
+            let current = self.raw.get(&now).map(|e| e.2.clone());
+            self.log.insert(0, format!("raw {now} = {value}：{}", if ok { "已执行" } else { "已拒绝" }));
+            self.log.truncate(20);
+            return json!({
+                "type": "raw_write_ack",
+                "id": m["id"],
+                "ok": ok,
+                "key": now,
+                "prev_known": prev.is_some(),
+                "prev": prev.unwrap_or_default(),
+                "now_known": current.is_some(),
+                "now": current.unwrap_or_default(),
+                "reason": if ok { "" } else if self.refuse { "simulated" } else { "dv_not_found" },
+            });
+        }
         let (what, r) = if m["cmd"] == "body_action" {
             let name = m["action"].as_str().unwrap_or_default();
             let moving = !parked && evuios_api::body_action(name).is_none_or(|a| a.cap.requires_park());

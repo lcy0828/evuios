@@ -541,6 +541,7 @@ pub async fn uninstall(core: &Arc<Core>, app_id: &str, delete_data: bool) -> Res
     core.notices.forget_app(app_id);
     core.logs.forget_app(app_id);
     core.automations.forget_app(app_id);
+    core.raw_snapshots.lock().unwrap().remove(app_id);
     core.limits.lock().unwrap().forget(app_id);
     if !core.cfg.dev {
         launcher::remove_app(app_id);

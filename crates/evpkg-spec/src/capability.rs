@@ -71,6 +71,10 @@ caps! {
         "辅助驾驶状态", "读取辅助驾驶激活状态、巡航设定和盲区提示";
     VehicleDiagnostics, "vehicle.diagnostics", Sensitive, [WhileUsing, Always, Deny], Ask,
         "车机系统与网络状态", "读取车机网络信号、原车哨兵开关和系统更新状态";
+    VehicleRawRead, "vehicle.raw.read", Sensitive, [WhileUsing, Always, Deny], Ask,
+        "全部原始车况", "读取车机总线上的全部原始变量（含 6000 多项底层状态，可能涉及位置、座舱和网络信息）";
+    VehicleRawWrite, "vehicle.raw.write", Danger, [Always, EveryTime, Deny], Ask,
+        "修改原始车况变量", "向车机总线写入原始变量。仅在车机屏幕且 P 挡停稳后执行，写前会记录原值以便一键恢复";
     Network, "network", Normal, [Always, Deny], Always,
         "访问网络", "只能连接应用声明过的网站";
     NetworkLocal, "network.local", Sensitive, [WhileUsing, Always, Deny], Ask,
@@ -135,6 +139,7 @@ impl Cap {
                 | VehicleNavigation
                 | VehicleAssist
                 | VehicleDiagnostics
+                | VehicleRawRead
         ) {
             "读取"
         } else if matches!(self, VehicleState | MediaKeys | Dashcam | CameraLive | Location | Places | Vin | Signals | Devices | Root) {
@@ -155,6 +160,7 @@ impl Cap {
                 | Cap::VehicleMedia
                 | Cap::VehicleNavigation
                 | Cap::VehicleDiagnostics
+                | Cap::VehicleRawRead
                 | Cap::NetworkLocal
                 | Cap::Dashcam
                 | Cap::CameraLive
@@ -175,7 +181,7 @@ impl Cap {
 
     /// These open only while the car is confirmed to be in P and standing still.
     pub fn requires_park(self) -> bool {
-        matches!(self, Cap::BodyChargePort | Cap::BodyTrunk | Cap::BodyLocks | Cap::BodySentry)
+        matches!(self, Cap::BodyChargePort | Cap::BodyTrunk | Cap::BodyLocks | Cap::BodySentry | Cap::VehicleRawWrite)
     }
 }
 

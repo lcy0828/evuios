@@ -1,0 +1,39 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.workshop",
+  "name": "车况与工坊",
+  "version": "1.0.0",
+  "author": "EvuiOS",
+  "summary": "浏览全部原始车况变量、捕捉变化、收藏盯盘并制作专属功能卡",
+  "icon": "icon.svg",
+  "category": "工具",
+  "platform": { "api": 1 },
+  "ui": { "entry": "index.html" },
+  "permissions": {
+    "required": [
+      { "cap": "vehicle.state", "reason": "显示挡位与驻车状态，判断能否执行需挂 P 挡的操作" },
+      { "cap": "vehicle.raw.read", "reason": "浏览、搜索、盯盘并捕捉全量原始车况变量与变化" }
+    ],
+    "optional": [
+      { "cap": "vehicle.raw.write", "reason": "在车机 P 挡下修改原始车况变量或执行自定义变量卡片按钮" },
+      { "cap": "vehicle.battery", "reason": "在功能卡绑定标准电池与续航类车况读数" },
+      { "cap": "vehicle.climate", "reason": "在功能卡绑定标准空调与温度类车况读数" },
+      { "cap": "vehicle.body_state", "reason": "在功能卡绑定标准车身门窗与胎压类车况读数" },
+      { "cap": "vehicle.cabin", "reason": "在功能卡绑定标准车内与座椅类车况读数" },
+      { "cap": "vehicle.media", "reason": "在功能卡绑定标准媒体播放类车况读数" },
+      { "cap": "vehicle.navigation", "reason": "在功能卡绑定标准导航类车况读数" },
+      { "cap": "vehicle.assist", "reason": "在功能卡绑定标准驾驶辅助类车况读数" },
+      { "cap": "vehicle.diagnostics", "reason": "在功能卡绑定标准硬件诊断类车况读数" },
+      { "cap": "body.windows", "reason": "功能卡按钮执行关窗或通风时使用" },
+      { "cap": "body.charge_port", "reason": "功能卡按钮执行打开充电口时使用" },
+      { "cap": "body.trunk", "reason": "功能卡按钮执行打开前后备箱时使用" },
+      { "cap": "body.locks", "reason": "功能卡按钮执行锁车或解锁时使用" },
+      { "cap": "actions", "reason": "功能卡按钮调用其他已安装应用提供的动作时使用" },
+      { "cap": "notify", "reason": "功能卡执行完成或失败时发出提示" }
+    ]
+  },
+  "store": {
+    "description": "面向车主与高阶玩家的一站式车况探索与功能卡工坊，不申请任何网络权限，所有车况读数与卡片数据完全留在车机本地。\n\n全量信号：按需枚举车机全部 6000 多项原始变量，支持按服务源、前缀、中英文词典名称和当前值筛选，仅读取当前页，密钥类字段默认打码。\n\n变化捕捉：点击开始捕捉记录基线，去操作车机任意功能后点击对比，立刻找出真正发生变化的变量名。\n\n收藏盯盘：将常用或刚捕捉到的变量加入盯盘，实时高亮数值跳变。\n\n功能卡工坊：将任意原始变量、12 类标准车况、车身控制或其他应用动作组合成专属功能卡（动态状态徽标 + 最多 4 个快捷按钮 + 执行回执），支持可视化与 JSON 双模式编辑，并可通过扫码或本地 JSON 文件导入导出卡片包。",
+    "changelog": "首个版本：提供全量 6000+ 原始车况探索、变化捕捉、收藏盯盘与多按钮功能卡工坊。"
+  }
+}

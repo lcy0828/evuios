@@ -142,7 +142,7 @@ fn app_card(core: &Core, a: &evuios_apps::InstalledApp) -> Value {
 }
 
 fn overview(core: &Core, in_car: bool) -> Value {
-    let (developer, maintenance) = core.settings.read(|s| (s.developer_mode, s.maintenance));
+    let (developer, maintenance, allow_critical_raw_write) = core.settings.read(|s| (s.developer_mode, s.maintenance, s.allow_critical_raw_write));
     let keep = core.awake.get();
     let (phone, suspended) = {
         let r = core.runtime.lock().unwrap();
@@ -161,6 +161,7 @@ fn overview(core: &Core, in_car: bool) -> Value {
     }
     json!({
         "version": env!("CARGO_PKG_VERSION"), "in_car": in_car, "developer_mode": developer, "maintenance": maintenance,
+        "allow_critical_raw_write": allow_critical_raw_write,
         "safe_mode": *core.safe_mode.lock().unwrap(), "suspended": suspended, "damaged": damaged,
         "features": core.features(), "car": car_view(core),
         "apps": core.apps.snapshot().apps.values().map(|a| app_card(core, a)).collect::<Vec<_>>(),
@@ -510,6 +511,19 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             changed(core);
             ok()
         }
+        "mode.critical_raw_write" => {
+            only_in_car("高危原始变量写入")?;
+            let on = get(&p, "on")?;
+            core.settings.change(|s| s.allow_critical_raw_write = on).map_err(saved)?;
+            core.audit(
+                "evuios",
+                None,
+                "system",
+                if on { "打开了高危原始变量写入开关" } else { "关闭了高危原始变量写入开关" },
+            );
+            changed(core);
+            ok()
+        }
         "mode.maintenance" => {
             let on = get(&p, "on")?;
             core.settings.change(|s| s.maintenance = on).map_err(saved)?;
@@ -568,6 +582,21 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
                 })
                 .collect();
             let extras_available = extras.iter().any(|x| x["available"] == true);
+            let ledger: Vec<Value> = core
+                .vehicle
+                .ledger_entries()
+                .into_iter()
+                .map(|(key, entry)| {
+                    json!({
+                        "key": key,
+                        "owner": entry.owner,
+                        "owner_name": core.app_name(&entry.owner),
+                        "original": entry.original,
+                        "applied": entry.applied,
+                        "restoring": entry.restoring,
+                    })
+                })
+                .collect();
             Ok(json!({
                 "system": s,
                 "dashcam_drive": usb,
@@ -577,6 +606,7 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
                 "extras_available": extras_available,
                 "restart": restart,
                 "launcher": core.launcher.view(),
+                "ledger": ledger,
                 "plugins_strict": core.plugins.strict(),
             }))
         }

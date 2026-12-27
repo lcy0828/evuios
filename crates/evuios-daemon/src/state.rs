@@ -77,6 +77,9 @@ pub struct Settings {
     pub theme: String,
     pub theme_follows_day_night: bool,
     pub developer_mode: bool,
+    /// Unlock writing `Critical` raw vehicle signals (steering, brakes, gear, autopilot, auth)
+    /// on the car screen while parked, with mandatory per-write red confirmation.
+    pub allow_critical_raw_write: bool,
     /// Everything except the store and settings is stopped.
     pub maintenance: bool,
     /// Bundled apps that have been on this car. Each is installed once; removing one is respected.
@@ -106,6 +109,7 @@ impl Default for Settings {
             theme: "theme.evui-projection".into(),
             theme_follows_day_night: false,
             developer_mode: false,
+            allow_critical_raw_write: false,
             maintenance: false,
             bundled: BTreeSet::new(),
             unfinished_starts: 0,

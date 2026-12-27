@@ -71,6 +71,11 @@ pub struct Runtime {
     pub leaving: BTreeSet<String>,
 }
 
+/// Baseline values captured for one `vehicle.raw.diff` session: `signal_name -> value`.
+pub type RawBaseline = BTreeMap<String, Option<String>>;
+/// Per-app active `vehicle.raw.diff` snapshots: `app_id -> (snapshot_id -> baseline)`.
+pub type RawDiffSnapshots = BTreeMap<String, BTreeMap<String, RawBaseline>>;
+
 pub struct Core {
     pub cfg: Config,
     pub keys: Keys,
@@ -121,6 +126,8 @@ pub struct Core {
     pub launcher: crate::launcher::Health,
     pub updates: crate::updates::Updates,
     pub usage: crate::usage::Usage,
+    /// App -> snapshot_id -> (signal_name -> baseline value) for `vehicle.raw.diff`.
+    pub raw_snapshots: Mutex<RawDiffSnapshots>,
     pub runtime: Mutex<Runtime>,
     /// Asks for an orderly end and a new start.
     pub restart: tokio::sync::Notify,
@@ -196,6 +203,7 @@ impl Core {
             launcher: crate::launcher::Health::default(),
             updates: crate::updates::Updates::default(),
             usage: crate::usage::Usage::default(),
+            raw_snapshots: Mutex::default(),
             runtime: Mutex::default(),
             safe_mode: Mutex::new(settings.read(|s| s.held_back.clone().or_else(|| safe_mode_reason(s.unfinished_starts.max(crashes()))))),
             settings,
@@ -335,6 +343,12 @@ impl Core {
         };
         self.told_of(app_id, spec.cap(), &msg);
         Ok(())
+    }
+
+    /// Hot-updatable L3 Chinese dictionary for raw vehicle variables (`store_root/signal-dict.json`
+    /// overlaid on the built-in seed dictionary).
+    pub fn raw_dict(&self) -> BTreeMap<String, evpkg_spec::RawSignalDictEntry> {
+        evpkg_spec::RawSignalDict::load_with_builtin(&self.cfg.store_root.join("signal-dict.json"))
     }
 
     /// 12-category Chinese vehicle telemetry catalog. `include_live` adds live readings for Settings UI.

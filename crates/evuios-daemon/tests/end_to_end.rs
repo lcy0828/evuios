@@ -2293,3 +2293,176 @@ async fn p1_twelve_category_vehicle_registry_and_sensitive_field_permissions() {
     let locked_entry = det["result"]["sensitive_signals"].as_array().unwrap().iter().find(|x| x["id"] == "locked").unwrap();
     assert_eq!(locked_entry["denied"], true);
 }
+
+/// L2 + L3: Full-access raw vehicle directory (6 services, hot-updatable Chinese dict),
+/// on-demand batch reads with secret masking/reveal, diff capture, P-gear writes, critical
+/// unlock + mandatory per-write confirmation even with Always grant, ledger restore, and
+/// `packages/evui.workshop` manifest/scanner compliance.
+#[tokio::test(flavor = "multi_thread")]
+async fn raw_vehicle_full_access_diff_secret_mask_critical_guard_and_ledger_restore() {
+    let w = World::dev("raw-vehicle-full").await;
+    w.install(&demo("1.0.0", &["vehicle.state", "vehicle.raw.read", "vehicle.raw.write"]), 1).await;
+    let mut o = w.open(DEMO).await;
+
+    // 1. Raw read requires owner approval on screen (Sensitive, default Ask).
+    let ask_read = w.call(SITE, &o.token, "vehicle.raw.index", json!({"limit": 1}));
+    let deny_read = async {
+        let p = o.events.next("prompt").await;
+        assert_eq!(p["app_id"], DEMO);
+        w.system("prompt.answer", json!({"id": p["id"], "value": "deny"})).await
+    };
+    let (before_grant, _) = tokio::join!(ask_read, deny_read);
+    assert_eq!(before_grant["error"]["code"], "permission_denied", "{before_grant}");
+    w.agree(DEMO, "vehicle.raw.read", "always").await;
+    w.agree(DEMO, "vehicle.raw.write", "always").await;
+
+    // 2. Full directory index spans all 6 services, supports service/prefix/Chinese/value filters & pagination.
+    let idx = w.call(SITE, &o.token, "vehicle.raw.index", json!({"limit": 20, "offset": 0})).await;
+    assert_eq!(idx["ok"], true, "{idx}");
+    assert!(idx["result"]["total"].as_u64().unwrap() >= 200, "{idx}");
+    assert_eq!(idx["result"]["items"].as_array().unwrap().len(), 20);
+    let services: Vec<&str> = idx["result"]["services"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    for expected in ["VehicleService", "CenterDisplay", "CarServer", "Media", "Navigation", "Connectivity"] {
+        assert!(services.contains(&expected), "missing service {expected} in {services:?}");
+    }
+    let bms = w.call(SITE, &o.token, "vehicle.raw.index", json!({"prefix": "BMS", "limit": 100})).await;
+    assert!(bms["result"]["total"].as_u64().unwrap() >= 70, "{bms}");
+    let cn_search = w.call(SITE, &o.token, "vehicle.raw.index", json!({"query": "哨兵"})).await;
+    assert!(cn_search["result"]["items"].as_array().unwrap().iter().any(|x| x["name"] == "VAPI_sentryMode"), "{cn_search}");
+    let val_search = w.call(SITE, &o.token, "vehicle.raw.index", json!({"prefix": "GUI", "value_contains": "Shanghai"})).await;
+    assert!(val_search["result"]["items"].as_array().unwrap().iter().any(|x| x["name"] == "GUI_timeZoneId"), "{val_search}");
+
+    // External signal-dict.json hot-updates Chinese translations without restarting daemon.
+    std::fs::write(
+        w.core.cfg.store_root.join("signal-dict.json"),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "entries": [
+                { "name": "GUI_widgetState_01", "title_zh": "测试自定义卡片槽位", "category": "custom", "note_zh": "热更新词典测试" }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let custom_dict = w.call(SITE, &o.token, "vehicle.raw.index", json!({"query": "自定义卡片槽位"})).await;
+    assert!(
+        custom_dict["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["name"] == "GUI_widgetState_01" && x["title_zh"] == "测试自定义卡片槽位"),
+        "{custom_dict}"
+    );
+
+    // 3. Batch read masks Secret fields by default, reveals when reveal_secrets=true, and flags redacted/invalid.
+    let read_masked = w
+        .call(
+            SITE,
+            &o.token,
+            "vehicle.raw.read",
+            json!({"names": ["VAPI_sentryMode", "CONN_wifiPassword", "LOC_homeAddress", "BMS_cellTempMax"]}),
+        )
+        .await;
+    assert_eq!(read_masked["ok"], true, "{read_masked}");
+    let rr = &read_masked["result"]["readings"];
+    assert_eq!(rr["VAPI_sentryMode"]["value"], "false");
+    assert_eq!(rr["CONN_wifiPassword"]["risk"], "secret");
+    assert_eq!(rr["CONN_wifiPassword"]["masked"], true);
+    assert_eq!(rr["CONN_wifiPassword"]["value"], serde_json::Value::Null);
+    assert_eq!(rr["CONN_wifiPassword"]["masked_preview"], "•••");
+    assert_eq!(rr["LOC_homeAddress"]["redacted"], true);
+    assert_eq!(rr["LOC_homeAddress"]["value"], serde_json::Value::Null);
+    assert_eq!(rr["BMS_cellTempMax"]["invalid"], true);
+    assert_eq!(rr["BMS_cellTempMax"]["value"], serde_json::Value::Null);
+
+    let read_revealed = w
+        .call(SITE, &o.token, "vehicle.raw.read", json!({"names": ["CONN_wifiPassword"], "reveal_secrets": true}))
+        .await;
+    assert_eq!(read_revealed["ok"], true, "{read_revealed}");
+    assert_eq!(read_revealed["result"]["readings"]["CONN_wifiPassword"]["masked"], false);
+    assert_eq!(read_revealed["result"]["readings"]["CONN_wifiPassword"]["value"], "SimSecretPass2026!");
+
+    // 4. Diff capture detects changes made after baseline start and clears cleanly.
+    let diff_start = w.call(SITE, &o.token, "vehicle.raw.diff", json!({"action": "start", "prefix": "GUI"})).await;
+    assert_eq!(diff_start["ok"], true, "{diff_start}");
+    let sid = diff_start["result"]["snapshot_id"].as_str().unwrap().to_owned();
+    assert!(diff_start["result"]["count"].as_u64().unwrap() >= 10);
+
+    // Normal raw write succeeds in P gear and records original value in ledger.
+    let write_normal = w.call(SITE, &o.token, "vehicle.raw.write", json!({"name": "GUI_ambientLightBrightness", "value": "90"})).await;
+    assert_eq!(write_normal["ok"], true, "{write_normal}");
+    assert_eq!(write_normal["result"]["prev"], "65");
+    assert_eq!(write_normal["result"]["now"], "90");
+    assert_eq!(write_normal["result"]["ledger_tracked"], true);
+    assert_eq!(write_normal["result"]["risk"], "normal");
+
+    let diff_cmp = w.call(SITE, &o.token, "vehicle.raw.diff", json!({"action": "compare", "snapshot_id": sid})).await;
+    assert_eq!(diff_cmp["ok"], true, "{diff_cmp}");
+    let changes = diff_cmp["result"]["changed"].as_array().unwrap();
+    assert!(
+        changes.iter().any(|c| c["name"] == "GUI_ambientLightBrightness" && c["before"] == "65" && c["after"] == "90"),
+        "{diff_cmp}"
+    );
+    let diff_clr = w.call(SITE, &o.token, "vehicle.raw.diff", json!({"action": "clear", "snapshot_id": sid})).await;
+    assert_eq!(diff_clr["ok"], true, "{diff_clr}");
+    let diff_gone = w.call(SITE, &o.token, "vehicle.raw.diff", json!({"action": "compare", "snapshot_id": sid})).await;
+    assert_eq!(diff_gone["error"]["code"], "invalid_params");
+
+    // 5. Raw writes are blocked while driving (requires P gear).
+    w.car(json!({"gear": "drive", "speed_kph": 30})).await;
+    w.until("driving", |w| !w.core.vehicle.is_parked()).await;
+    let write_driving = w.call(SITE, &o.token, "vehicle.raw.write", json!({"name": "VAPI_sentryMode", "value": "true"})).await;
+    assert_eq!(write_driving["error"]["code"], "not_parked", "{write_driving}");
+    w.car(json!({"gear": "park", "speed_kph": 0})).await;
+    w.until("parked", |w| w.core.vehicle.is_parked()).await;
+
+    // 6. Critical raw signal is NEVER hard-banned, but requires Settings -> Advanced unlock AND
+    // ALWAYS shows a mandatory red confirmation prompt even when vehicle.raw.write is Always.
+    let crit_locked = w.call(SITE, &o.token, "vehicle.raw.write", json!({"name": "ESP_brakeHoldMode", "value": "Off"})).await;
+    assert_eq!(crit_locked["error"]["code"], "permission_denied", "{crit_locked}");
+    assert!(crit_locked["error"]["message"].as_str().unwrap().contains("设置 → 高级"), "{crit_locked}");
+
+    let unlock = w.system("mode.critical_raw_write", json!({"on": true})).await;
+    assert_eq!(unlock["ok"], true, "{unlock}");
+    assert_eq!(w.system("overview", json!({})).await["result"]["allow_critical_raw_write"], true);
+
+    // Cancel critical prompt -> refused, car value untouched.
+    let try_cancel = w.call(SITE, &o.token, "vehicle.raw.write", json!({"name": "ESP_brakeHoldMode", "value": "Off"}));
+    let cancel_prompt = async {
+        let p = o.events.next("prompt").await;
+        assert!(p["code"].as_str().unwrap_or_default().contains("ESP_brakeHoldMode = Off"), "{p}");
+        w.system("prompt.answer", json!({"id": p["id"], "value": "cancel"})).await
+    };
+    let (cancelled, _) = tokio::join!(try_cancel, cancel_prompt);
+    assert_eq!(cancelled["error"]["code"], "cancelled_by_owner", "{cancelled}");
+
+    // Confirm critical prompt -> succeeds and enters ledger.
+    let try_confirm = w.call(SITE, &o.token, "vehicle.raw.write", json!({"name": "ESP_brakeHoldMode", "value": "Off"}));
+    let confirm_prompt = async {
+        let p = o.events.next("prompt").await;
+        assert!(p["code"].as_str().unwrap_or_default().contains("ESP_brakeHoldMode = Off"), "{p}");
+        w.system("prompt.answer", json!({"id": p["id"], "value": "run"})).await
+    };
+    let (confirmed, _) = tokio::join!(try_confirm, confirm_prompt);
+    assert_eq!(confirmed["ok"], true, "{confirmed}");
+    assert_eq!(confirmed["result"]["risk"], "critical");
+    assert_eq!(confirmed["result"]["prev"], "Hold");
+    assert_eq!(confirmed["result"]["now"], "Off");
+    assert_eq!(confirmed["result"]["ledger_tracked"], true);
+
+    // Settings snapshot exposes both modified raw variables in the restore ledger.
+    let snap = w.system("system.snapshot", json!({})).await;
+    let ledger = snap["result"]["ledger"].as_array().unwrap();
+    assert!(ledger.iter().any(|e| e["key"] == "GUI_ambientLightBrightness" && e["original"] == "65" && e["applied"] == "90"), "{snap}");
+    assert!(ledger.iter().any(|e| e["key"] == "ESP_brakeHoldMode" && e["original"] == "Hold" && e["applied"] == "Off"), "{snap}");
+
+    // 7. One-click factory restore returns BOTH modified raw variables to their original values.
+    let restored = w.system("system.restore_car", json!({})).await;
+    assert_eq!(restored["ok"], true, "{restored}");
+    w.until("raw ledger restored", |w| w.core.vehicle.ledger_entries().is_empty()).await;
+    let after_restore = w
+        .call(SITE, &o.token, "vehicle.raw.read", json!({"names": ["GUI_ambientLightBrightness", "ESP_brakeHoldMode"]}))
+        .await;
+    assert_eq!(after_restore["result"]["readings"]["GUI_ambientLightBrightness"]["value"], "65", "{after_restore}");
+    assert_eq!(after_restore["result"]["readings"]["ESP_brakeHoldMode"]["value"], "Hold", "{after_restore}");
+}

@@ -69,6 +69,42 @@
 - 参数：`{ category?: VehicleCategory; ids?: string[] }`
 - 返回：`{ readings: Record<string, SignalReading> }`
 
+### `vehicle.raw.index`
+
+检索车机总线上的全部原始变量目录（涵盖 6000 多项跨服务变量），支持按服务源、前缀、中英文名称和当前值筛选与分页，并附带可独立更新的中文词典翻译与风险级别。
+
+- 权限：`vehicle.raw.read`，在插件、原生程序和自动化中使用时车主必须选择“始终允许”
+- 可用于：网页、插件、原生程序、自动化
+- 参数：`{ query?: string; service?: string; prefix?: string; value_contains?: string; refresh?: boolean; offset?: number; limit?: number }`
+- 返回：`{ total: number; offset: number; limit: number; services: string[]; prefixes: string[]; dict_entries: number; items: RawSignalItem[] }`
+
+### `vehicle.raw.read`
+
+按需批量读取任意原始车况变量（单次最多 120 项，支持全部前缀）。密钥类字段默认打码显示，`reveal_secrets: true` 时展开原文；原车主动隐藏的字段标记 `redacted: true`。
+
+- 权限：`vehicle.raw.read`，在插件、原生程序和自动化中使用时车主必须选择“始终允许”
+- 可用于：网页、插件、原生程序、自动化
+- 参数：`{ names: string[]; reveal_secrets?: boolean }`
+- 返回：`{ readings: Record<string, RawSignalReading> }`
+
+### `vehicle.raw.diff`
+
+变化捕捉模式：`start` 记录当前变量基线，`compare` 对比并只返回刚才发生变化的变量清单，`clear` 清理基线快照。
+
+- 权限：`vehicle.raw.read`，在插件、原生程序和自动化中使用时车主必须选择“始终允许”
+- 可用于：网页、插件、原生程序、自动化
+- 参数：`{ action: 'start' | 'compare' | 'clear'; snapshot_id?: string; names?: string[]; prefix?: string; service?: string }`
+- 返回：`{ snapshot_id: string; count: number; changed: RawSignalDiff[] }`
+
+### `vehicle.raw.write`
+
+向车机总线写入任意原始车况变量。仅限车机屏幕且 P 挡停稳时执行，写前自动记录原值以便一键恢复原厂默认。高危行车或安全相关变量需先在「设置 → 高级」解锁，且每次写入均需强确认。
+
+- 权限：`vehicle.raw.write`
+- 可用于：网页
+- 参数：`{ name: string; value: string }`
+- 返回：`{ outcome: 'confirmed' | 'written'; prev: string | null; now: string | null; ledger_tracked: boolean; risk: RawSignalRisk }`
+
 ### `vehicle.body.command`
 
 执行一个车身动作。每类动作第一次用时由系统问车主，同意后不再问，在后台也能用；车主也可以选每次都问。插件和原生程序第一次用、又没有人看着屏幕时返回 `permission_required`，EvuiOS 记下来，以后再问。充电口、备箱、门锁和哨兵模式只在 P 挡、车速为 0 时执行，车窗不限。`written` 只表示已发送，不代表已完成：哨兵模式要过一两秒，看 `vehicle.state` 里的 `sentry`。
@@ -891,6 +927,8 @@ U 盘里的哨兵事件和保存的片段，还有一直在录的最近录像（
 | `vehicle.navigation` | 敏感：使用前询问 | 读取导航状态、剩余里程、到达时间和限速 |
 | `vehicle.assist` | 普通：安装时说明 | 读取辅助驾驶激活状态、巡航设定和盲区提示 |
 | `vehicle.diagnostics` | 敏感：使用前询问 | 读取车机网络信号、原车哨兵开关和系统更新状态 |
+| `vehicle.raw.read` | 敏感：使用前询问 | 读取车机总线上的全部原始变量（含 6000 多项底层状态，可能涉及位置、座舱和网络信息） |
+| `vehicle.raw.write` | 危险：第一次用时询问 | 向车机总线写入原始变量。仅在车机屏幕且 P 挡停稳后执行，写前会记录原值以便一键恢复 |
 | `network` | 普通：安装时说明 | 只能连接应用声明过的网站 |
 | `network.local` | 敏感：使用前询问 | 连接和车机在同一个 Wi-Fi 或热点里的设备，例如家里的 NAS、路由器和摄像头 |
 | `notify` | 普通：安装时说明 | 在屏幕上显示提醒，有频率限制 |
@@ -997,6 +1035,39 @@ export interface SignalReading {
   stale_after_ms: number;
   verified_on_car: boolean;
   reason?: 'signal_missing' | 'stale' | 'vehicle_offline' | 'permission_denied';
+}
+export type RawSignalRisk = 'normal' | 'secret' | 'critical';
+export interface RawSignalItem {
+  name: string;
+  service: string;
+  prefix: string;
+  group_zh: string;
+  value_type: string;
+  title_zh: string | null;
+  category: string | null;
+  unit: string | null;
+  note_zh: string | null;
+  risk: RawSignalRisk;
+}
+export interface RawSignalReading {
+  name: string;
+  ok: boolean;
+  value: string | null;
+  redacted: boolean;
+  invalid: boolean;
+  masked: boolean;
+  masked_preview: string | null;
+  title_zh: string | null;
+  unit: string | null;
+  risk: RawSignalRisk;
+}
+export interface RawSignalDiff {
+  name: string;
+  title_zh: string | null;
+  unit: string | null;
+  risk: RawSignalRisk;
+  before: string | null;
+  after: string | null;
 }
 /** 大约一分钟的录像。`start` 是开始时间，按车上的时区，例如 `2026-12-18T22:10:13`。`clips` 是每个镜头的视频，没有录到的镜头不出现。 */
 export interface DashcamSegment { start: string; clips: Partial<Record<Camera, string>> }

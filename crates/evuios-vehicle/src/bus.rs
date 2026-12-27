@@ -12,13 +12,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use evpkg_spec::car::{READS, bit};
-use evpkg_spec::{Act, CarModel, SignalUnitScale, SignalValueType, VEHICLE_SIGNALS, VehicleSignalSpec};
+use evpkg_spec::{Act, CarModel, SignalUnitScale, SignalValueType, VEHICLE_SIGNALS, VehicleSignalSpec, is_valid_raw_signal_name, raw_signal_prefix};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use crate::dbus::{Answer, Bus, Whom};
-use crate::{VehicleService, WRITABLE_SIGNALS};
+use crate::{RawCatalogEntry, RawReading, VehicleService, WRITABLE_SIGNALS};
 
 const SOCKET: &str = "var/run/dbus/system_bus_socket";
 const CAR: Whom = Whom { service: "com.tesla.Debug", path: "/Debug", interface: "com.tesla.Debug" };
@@ -70,7 +70,16 @@ pub async fn run(service: Arc<VehicleService>, root: PathBuf, which: impl Fn() -
 async fn report(service: &Arc<VehicleService>, root: &Path, which: &impl Fn() -> (u32, CarModel)) -> Result<()> {
     let bus = in_time(Bus::connect(&root.join(SOCKET))).await?;
     let (table, model) = which();
-    let mut car = Car { bus, table, model, has: BTreeSet::new(), said: BTreeMap::new(), dark_since: None, vin: vin(&root.join("var/etc/vin")) };
+    let mut car = Car {
+        bus,
+        root: root.to_path_buf(),
+        table,
+        model,
+        has: BTreeSet::new(),
+        said: BTreeMap::new(),
+        dark_since: None,
+        vin: vin(&root.join("var/etc/vin")),
+    };
     car.find(4).await?;
     let (ours, theirs) = UnixStream::pair()?;
     tokio::spawn(service.clone().serve(theirs, true));
@@ -113,6 +122,7 @@ async fn in_time<T>(f: impl Future<Output = Result<T>>) -> Result<T> {
 
 struct Car {
     bus: Bus,
+    root: PathBuf,
     table: u32,
     model: CarModel,
     /// The signals that are really there.
@@ -272,6 +282,47 @@ impl Car {
             let done = self.act(text("action")).await?;
             return Ok(json!({"type": "body_ack", "id": order["id"], "ok": done.is_ok(), "done": done == Ok(true), "reason": done.err().unwrap_or_default()}));
         }
+        if order["cmd"] == "raw_index" {
+            let entries = self.raw_index().await;
+            return Ok(json!({"type": "raw_index", "id": order["id"], "entries": entries}));
+        }
+        if order["cmd"] == "raw_read" {
+            let names: Vec<String> = order["names"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|n| is_valid_raw_signal_name(n))
+                .take(200)
+                .map(str::to_owned)
+                .collect();
+            let values = self.raw_read(&names).await?;
+            return Ok(json!({"type": "raw_values", "id": order["id"], "values": values}));
+        }
+        if order["cmd"] == "raw_write" {
+            let (key, value) = (text("key"), text("value"));
+            let restore = order["restore"] == true;
+            if !is_valid_raw_signal_name(key) {
+                return Ok(json!({"type": "raw_write_ack", "id": order["id"], "ok": false, "key": key, "reason": "invalid_signal"}));
+            }
+            if !restore && !self.is_live_parked().await? {
+                return Ok(json!({"type": "raw_write_ack", "id": order["id"], "ok": false, "key": key, "reason": "interlock_not_parked"}));
+            }
+            let before = self.read_raw_one(key).await?;
+            let ok = self.write(key, value).await?;
+            let now = self.read_raw_one(key).await?;
+            return Ok(json!({
+                "type": "raw_write_ack",
+                "id": order["id"],
+                "ok": ok,
+                "key": key,
+                "reason": if ok { "" } else { "refused" },
+                "prev_known": before.is_some(),
+                "prev": before.unwrap_or_default(),
+                "now_known": now.is_some(),
+                "now": now.unwrap_or_default(),
+            }));
+        }
         let (key, value) = (text("key"), text("value"));
         if !self.has.contains(key) {
             return Ok(json!({"type": "dv_ack", "ok": false, "key": key, "reason": "dv_not_found"}));
@@ -281,6 +332,61 @@ impl Car {
         let now = self.read(&[key]).await?.pop().flatten();
         Ok(json!({"type": "dv_ack", "ok": ok, "key": key, "reason": if ok { "" } else { "refused" }, "prev_known": before.is_some(), "prev": before.unwrap_or_default(),
             "now_known": now.is_some(), "now": now.unwrap_or_default()}))
+    }
+
+    async fn is_live_parked(&mut self) -> Result<bool> {
+        let (Some(g_sig), Some(s_sig)) = (self.name("gear").map(str::to_owned), self.name("speed").map(str::to_owned)) else {
+            return Ok(false);
+        };
+        let said = self.read(&[g_sig.as_str(), s_sig.as_str()]).await?;
+        let g = said.first().and_then(Option::as_deref).map(gear);
+        let s = said.get(1).and_then(Option::as_deref).and_then(kph);
+        Ok(g == Some("park") && s == Some(0))
+    }
+
+    async fn read_raw_one(&mut self, name: &str) -> Result<Option<String>> {
+        let said = self.ask("get_data_value", &[&[name]]).await?;
+        Ok(said.into_iter().next().and_then(|a| a.yes.then_some(a.text)))
+    }
+
+    async fn raw_read(&mut self, names: &[String]) -> Result<Vec<RawReading>> {
+        let mut out = Vec::with_capacity(names.len());
+        for chunk in names.chunks(100) {
+            let each: Vec<[&str; 1]> = chunk.iter().map(|n| [n.as_str()]).collect();
+            let refs: Vec<&[&str]> = each.iter().map(|n| &n[..]).collect();
+            let said = self.ask("get_data_value", &refs).await?;
+            for (name, ans) in chunk.iter().zip(said) {
+                let redacted = ans.yes && ans.text == HIDDEN;
+                let invalid = ans.yes && matches!(ans.text.as_str(), "" | "<invalid>" | "@invalid");
+                let value = (ans.yes && !redacted && !invalid).then_some(ans.text);
+                out.push(RawReading { name: name.clone(), ok: ans.yes, value, redacted, invalid });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn raw_index(&self) -> Vec<RawCatalogEntry> {
+        let root = self.root.clone();
+        let fallback_names: BTreeSet<String> = self
+            .has
+            .iter()
+            .cloned()
+            .chain(self.model.reads.values().flatten().cloned())
+            .collect();
+        let mut by_name: BTreeMap<String, RawCatalogEntry> = tokio::task::spawn_blocking(move || enumerate_ldvs(&root))
+            .await
+            .unwrap_or_default();
+        for name in fallback_names {
+            if is_valid_raw_signal_name(&name) {
+                by_name.entry(name.clone()).or_insert_with(|| RawCatalogEntry {
+                    prefix: raw_signal_prefix(&name).to_owned(),
+                    service: "VehicleService".into(),
+                    value_type: "string".into(),
+                    name,
+                });
+            }
+        }
+        by_name.into_values().collect()
     }
 
     /// Whether it was so already, or why not.
@@ -448,6 +554,50 @@ fn vin(file: &Path) -> String {
     let mut text = Vec::new();
     let _ = std::fs::File::open(file).and_then(|f| f.take(31).read_to_end(&mut text));
     if text.len() < 11 { String::new() } else { text.into_iter().filter(u8::is_ascii_graphic).map(char::from).collect() }
+}
+
+const LDVS_SERVICES: &[&str] = &["VehicleService", "CenterDisplay", "CarServer", "Media", "Navigation", "Connectivity"];
+
+/// Enumerate all raw DataValues exposed by the car's `ldvs` tool across services (names and inferred types only).
+fn enumerate_ldvs(root: &Path) -> BTreeMap<String, RawCatalogEntry> {
+    let ldvs = root.join("usr/local/bin/ldvs");
+    if !ldvs.is_file() {
+        return BTreeMap::new();
+    }
+    let mut out = BTreeMap::new();
+    for &service in LDVS_SERVICES {
+        let Ok(res) = std::process::Command::new(&ldvs).arg(service).output() else {
+            continue;
+        };
+        if !res.status.success() {
+            continue;
+        }
+        let txt = String::from_utf8_lossy(&res.stdout);
+        for line in txt.lines() {
+            let trimmed = line.trim().trim_start_matches("true").trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Typical `ldvs` formats: `NAME,TYPE,VALUE` or `NAME = VALUE` or bare `NAME`.
+            let name = trimmed.split([',', '=', ' ', '\t', ':']).next().unwrap_or_default().trim();
+            if !is_valid_raw_signal_name(name) {
+                continue;
+            }
+            let value_type = trimmed
+                .split(',')
+                .nth(1)
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !t.is_empty() && t.len() <= 24)
+                .unwrap_or_else(|| "string".into());
+            out.entry(name.to_owned()).or_insert_with(|| RawCatalogEntry {
+                prefix: raw_signal_prefix(name).to_owned(),
+                service: service.to_owned(),
+                value_type,
+                name: name.to_owned(),
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -676,5 +826,54 @@ mod tests {
         let later = now + Duration::from_secs(20);
         assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("inside_temp_c").unwrap(), later)["reason"], "stale");
         assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("right_hand_drive").unwrap(), later)["value"], false);
+    }
+
+    #[tokio::test]
+    async fn full_raw_index_batch_read_and_ledger_restored_write_work_for_any_prefix() {
+        use std::os::unix::fs::PermissionsExt;
+        let b = Bench::new(&[
+            ("BMS_packVoltage", "398.4"),
+            ("HVAC_fanSpeed", "3"),
+            ("LOC_homeAddress", "<redacted>"),
+            ("BMS_cellTempMax", "<invalid>"),
+        ]);
+        // Install a fake `ldvs` enumerating arbitrary prefixes across multiple services.
+        let ldvs = b.dir.join("usr/local/bin/ldvs");
+        std::fs::create_dir_all(ldvs.parent().unwrap()).unwrap();
+        std::fs::write(
+            &ldvs,
+            "#!/bin/sh\ncase \"$1\" in\n\
+             VehicleService) echo 'BMS_packVoltage,double,398.4'; echo 'HVAC_fanSpeed,int,3'; echo 'BMS_cellTempMax,double,<invalid>' ;;\n\
+             Navigation) echo 'LOC_homeAddress,string,<redacted>' ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ldvs, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        b.until("parked", |v| v.is_parked()).await;
+        let idx = b.service.raw_index(true).await.unwrap();
+        assert!(idx.iter().any(|e| e.name == "BMS_packVoltage" && e.service == "VehicleService" && e.prefix == "BMS"));
+        assert!(idx.iter().any(|e| e.name == "LOC_homeAddress" && e.service == "Navigation"));
+
+        let vals = b
+            .service
+            .raw_read(&["BMS_packVoltage".into(), "HVAC_fanSpeed".into(), "LOC_homeAddress".into(), "BMS_cellTempMax".into()])
+            .await
+            .unwrap();
+        assert_eq!(vals[0].value.as_deref(), Some("398.4"));
+        assert_eq!(vals[1].value.as_deref(), Some("3"));
+        assert!(vals[2].redacted && vals[2].value.is_none());
+        assert!(vals[3].invalid && vals[3].value.is_none());
+
+        // Write an arbitrary non-VAPI raw variable, verify readback + ledger tracking + automatic undo.
+        let w = b.service.raw_write("evui.workshop", "HVAC_fanSpeed", "7").await;
+        assert_eq!(w.outcome, Outcome::Confirmed);
+        assert_eq!(w.prev.as_deref(), Some("3"));
+        assert_eq!(w.now.as_deref(), Some("7"));
+        assert!(w.ledger_tracked);
+        assert_eq!(b.signals.lock().unwrap().now["HVAC_fanSpeed"], "7");
+
+        b.service.release_all();
+        b.until("raw write restored", |_| b.signals.lock().unwrap().now["HVAC_fanSpeed"] == "3").await;
     }
 }

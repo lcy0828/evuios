@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>车况与工坊</title>
+<link rel="stylesheet" href="/sdk/v1/evuios.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="evui-page ws-page">
+  <header class="ws-head">
+    <div class="ws-title-group">
+      <h1 class="evui-title">车况与工坊</h1>
+      <span class="evui-tag" id="pill-gear">挡位：读取中</span>
+      <span class="evui-tag" id="pill-count">目录：待加载</span>
+      <span class="evui-tag evui-tag-success">本地离线</span>
+    </div>
+    <nav class="ws-tabs" role="tablist" aria-label="功能模块">
+      <button class="evui-tab" data-tab="explorer" aria-pressed="true">全量信号</button>
+      <button class="evui-tab" data-tab="diff" aria-pressed="false">变化捕捉</button>
+      <button class="evui-tab" data-tab="watch" aria-pressed="false">收藏盯盘 <span id="watch-badge" class="ws-count">0</span></button>
+      <button class="evui-tab" data-tab="cards" aria-pressed="false">功能卡工坊 <span id="cards-badge" class="ws-count">0</span></button>
+    </nav>
+  </header>
+
+  <div id="banner" class="evui-card ws-banner" hidden></div>
+
+  <!-- Tab 1: 全量信号 -->
+  <section id="panel-explorer" class="ws-panel evui-stack">
+    <div class="evui-card ws-filters">
+      <div class="ws-filter-row">
+        <select id="exp-service" class="evui-input" aria-label="服务源"><option value="">全部服务</option></select>
+        <select id="exp-prefix" class="evui-input" aria-label="变量前缀"><option value="">全部前缀</option></select>
+        <input id="exp-query" class="evui-input evui-grow" type="search" placeholder="搜索英文名 / 中文名 / 子系统（如 哨兵、BMS、胎压）" aria-label="搜索变量名或中文名">
+        <input id="exp-val" class="evui-input ws-val-input" type="search" placeholder="按当前值筛（如 true、22）" aria-label="按当前值筛选">
+        <button id="exp-search" class="evui-btn evui-btn-primary">查询</button>
+        <button id="exp-refresh" class="evui-btn">刷新目录</button>
+      </div>
+      <div class="ws-filter-meta">
+        <span id="exp-meta" class="evui-small evui-muted">点击刷新或输入关键词检索全部车机原始变量，仅按当前页读取数值。</span>
+        <div class="ws-pager">
+          <button id="exp-prev" class="evui-btn" disabled>上一页</button>
+          <span id="exp-page" class="evui-small evui-num">第 1 页</span>
+          <button id="exp-next" class="evui-btn" disabled>下一页</button>
+        </div>
+      </div>
+    </div>
+    <div id="exp-list" class="evui-list"></div>
+  </section>
+
+  <!-- Tab 2: 变化捕捉 -->
+  <section id="panel-diff" class="ws-panel evui-stack" hidden>
+    <div class="evui-card evui-stack">
+      <div class="evui-row evui-wrap">
+        <div class="evui-grow">
+          <strong>变化捕捉模式</strong>
+          <p class="evui-small evui-muted">先记录当前变量基线，再去操作车机开关、按钮或车门，回来点对比即可找出对应变量。</p>
+        </div>
+        <div class="evui-row evui-wrap">
+          <select id="diff-service" class="evui-input" aria-label="捕捉服务范围"><option value="">全部服务（最多 1200 项）</option></select>
+          <select id="diff-prefix" class="evui-input" aria-label="捕捉前缀范围"><option value="">全部前缀</option></select>
+          <button id="diff-start" class="evui-btn evui-btn-primary">开始捕捉基线</button>
+          <button id="diff-compare" class="evui-btn" disabled>对比变化</button>
+          <button id="diff-clear" class="evui-btn" disabled>清空基线</button>
+        </div>
+      </div>
+      <div id="diff-status" class="evui-small evui-muted">尚未建立基线。缩小服务或前缀范围可更快完成对比。</div>
+    </div>
+    <div id="diff-list" class="evui-list"></div>
+  </section>
+
+  <!-- Tab 3: 收藏盯盘 -->
+  <section id="panel-watch" class="ws-panel evui-stack" hidden>
+    <div class="evui-card evui-row evui-wrap">
+      <div class="evui-grow">
+        <strong>实时盯盘（每 1.5 秒自动刷新）</strong>
+        <p class="evui-small evui-muted">仅在停留在盯盘页时轮询收藏变量；数值发生跳变时会自动高亮并显示前值。</p>
+      </div>
+      <div class="evui-row evui-wrap">
+        <input id="watch-add-input" class="evui-input" placeholder="直接输入原始变量名添加（如 GUI_sentryModeState）" aria-label="手动添加变量名" style="min-width:260px">
+        <button id="watch-add-btn" class="evui-btn">添加盯盘</button>
+        <button id="watch-poll-btn" class="evui-btn evui-btn-primary">立即刷新</button>
+      </div>
+    </div>
+    <div id="watch-list" class="evui-list"></div>
+  </section>
+
+  <!-- Tab 4: 功能卡工坊 -->
+  <section id="panel-cards" class="ws-panel evui-stack" hidden>
+    <div class="evui-card evui-row evui-wrap">
+      <div class="evui-grow">
+        <strong>自定义功能卡</strong>
+        <p class="evui-small evui-muted">每张卡支持动态状态徽标 + 最多 4 个快捷按钮，保留最近一次执行回执，支持卡片包导入导出。</p>
+      </div>
+      <div class="evui-row evui-wrap">
+        <button id="cards-refresh" class="evui-btn">刷新状态</button>
+        <button id="cards-import" class="evui-btn">导入卡片包</button>
+        <button id="cards-export" class="evui-btn">导出卡片包</button>
+        <button id="cards-new" class="evui-btn evui-btn-primary">+ 新建卡片</button>
+      </div>
+    </div>
+    <div id="cards-grid" class="ws-card-grid"></div>
+  </section>
+</main>
+
+<dialog id="write-dlg" class="ws-dlg"></dialog>
+<dialog id="card-dlg" class="ws-dlg ws-dlg-wide"></dialog>
+<dialog id="pack-dlg" class="ws-dlg ws-dlg-wide"></dialog>
+<div id="toast" class="ws-toast" hidden></div>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>

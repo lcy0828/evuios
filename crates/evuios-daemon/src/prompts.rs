@@ -421,6 +421,7 @@ pub async fn confirm(core: &Core, m: &Manifest, right: Right, it: &Deed, session
         return Err(ErrorCode::PermissionDenied.into());
     }
     let mut p = new_prompt(core, m, format!("“{}”想要{}", m.name, it.wants));
+    p.code = it.code.as_deref().map(code_to_read);
     p.caution = Some(it.caution.clone());
     p.choices = vec![choice("cancel", "取消", "plain"), choice("deny", "以后都不允许", "plain"), choice("run", &it.button, "danger")];
     let answer = ask(core, session, p).await?;

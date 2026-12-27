@@ -372,9 +372,18 @@ const views = {
           : x.once
             ? button('清理', async () => toast((await Sys.call('system.extra', { key: x.key, on: true })).message))
             : toggle(x.on, (on) => Sys.call('system.extra', { key: x.key, on }), x.title))))),
-      section('恢复', list(item('恢复原厂默认', '撤销 EvuiOS 和应用改过的全部车辆设置。卸载 EvuiOS 或送修前请先点这里', button('恢复', async () => {
-        if (await ask({ title: '恢复原厂默认？', body: h('p', {}, '会结束保持唤醒、恢复系统升级，并关闭上面打开的选项。应用和数据不受影响。'), ok: '恢复' })) { await Sys.call('system.restore_car'); toast('已恢复'); }
-      })))),
+      section('恢复', list(item('恢复原厂默认',
+        s.ledger?.length
+          ? `当前已记录 ${s.ledger.length} 项车辆/原始变量修改，点恢复会全部改回原值并撤销上面打开的选项。卸载 EvuiOS 或送修前请先点这里`
+          : '撤销 EvuiOS 和应用改过的全部车辆设置与原始变量。卸载 EvuiOS 或送修前请先点这里',
+        button('恢复', async () => {
+          if (await ask({ title: '恢复原厂默认？', body: h('p', {}, s.ledger?.length ? `会恢复已记录的 ${s.ledger.length} 项车辆/原始变量修改，并结束保持唤醒、恢复系统升级。应用和数据不受影响。` : '会结束保持唤醒、恢复系统升级，并关闭上面打开的选项。应用和数据不受影响。'), ok: '恢复' })) { await Sys.call('system.restore_car'); toast('已恢复'); }
+        }))),
+        s.ledger?.length > 0 && h('details', { class: 'evui-card' },
+          h('summary', { class: 'evui-muted' }, `已追踪的车辆/原始变量修改（${s.ledger.length} 项，可一键恢复）`),
+          h('div', { class: 'evui-list', style: 'margin-top:10px' }, s.ledger.map((e) =>
+            item(e.key, `${e.owner_name || e.owner} · 原值 ${e.original ?? '未知'} → 当前 ${e.applied}`,
+              e.restoring && h('span', { class: 'evui-tag evui-tag-warning' }, '待恢复')))))),
       SYS.in_car && s.restart && section('重启控制', list(
         item('重启 EvuiOS 服务', '仅重启 EvuiOS 后台服务，不影响原车界面与行驶', button('重启服务', () => doRestart('evuios', '重启 EvuiOS 服务？', '页面连接会短暂中断几秒并自动恢复。', null))),
         item('软重载原车界面', s.restart.ui_reload ? '仅重启原车中控界面（QtCar），EvuiOS 后台继续保留，需挂入 P 挡' : s.restart.ui_reload_reason,
@@ -424,6 +433,10 @@ const views = {
         if (on && !(await ask({ title: '打开开发者模式？', caution: '打开后，没有签名的应用包也能安装，EvuiOS 无法确认它是谁做的、有没有被改过。', ok: '打开', style: 'danger' }))) throw new Error('没有打开');
         await Sys.call('mode.developer', { on });
       }, '开发者模式')),
+      item('允许高危原始变量写入', '开启后可在车机 P 挡下修改转向、制动、挡位、辅助驾驶或鉴权类原始变量，每次写入仍需红字确认并记入恢复台账', toggle(o.allow_critical_raw_write, async (on) => {
+        if (on && !(await ask({ title: '开启高危原始变量写入？', body: h('p', {}, '普通原始变量无需开启此项即可在 P 挡读写。仅在明确需要调试或改写转向、制动、挡位、辅助驾驶、门锁旁路或鉴权类变量时打开。'), caution: '即使开启，每次写入仍限定在车机屏幕与 P 挡下执行，且每次都会弹出红字二次确认并自动记录原值，可随时在“车辆与系统 → 恢复”一键撤销。', ok: '开启', style: 'danger' }))) throw new Error('没有打开');
+        await Sys.call('mode.critical_raw_write', { on });
+      }, '允许高危原始变量写入')),
       item('维护模式', '暂停所有应用和后台功能，只保留自带的首页和设置', toggle(o.maintenance, (on) => Sys.call('mode.maintenance', { on }), '维护模式'))))];
   },
 };
