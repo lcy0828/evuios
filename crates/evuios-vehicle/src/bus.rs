@@ -866,7 +866,7 @@ mod tests {
         assert!(vals[3].invalid && vals[3].value.is_none());
 
         // Write an arbitrary non-VAPI raw variable, verify readback + ledger tracking + automatic undo.
-        let w = b.service.raw_write("evui.workshop", "HVAC_fanSpeed", "7").await;
+        let w = b.service.raw_write("evuios", "HVAC_fanSpeed", "7").await;
         assert_eq!(w.outcome, Outcome::Confirmed);
         assert_eq!(w.prev.as_deref(), Some("3"));
         assert_eq!(w.now.as_deref(), Some("7"));

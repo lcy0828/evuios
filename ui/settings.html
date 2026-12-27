@@ -22,6 +22,12 @@
   @media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } .side { position: static; display: flex; overflow-x: auto; scrollbar-width: none; } .evui-item > .evui-row { flex-wrap: wrap; } }
   .pick { user-select: text; color: var(--evui-text); }
   .code { font: 700 26px ui-monospace, monospace; letter-spacing: 2px; text-align: center; user-select: text; }
+  .sig-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .sig-mono { font: 500 13px ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; user-select: text; }
+  .sig-val { padding: 5px 10px; border-radius: 8px; background: var(--evui-card-active); font: 600 14px ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sig-val.changed { outline: 2px solid var(--evui-primary); }
+  .sig-val.muted { color: var(--evui-muted); font-weight: 400; }
+  .sig-danger { background: rgba(239, 68, 68, 0.16); color: var(--evui-danger); border: 1px solid rgba(239, 68, 68, 0.35); }
 </style>
 </head>
 <body>
@@ -346,7 +352,12 @@ const views = {
     const liveSignals = catalog.signals.filter((x) => x.available_on_car).length;
     return [
       section('车辆功能', list(Object.entries(o.features).filter(([f]) => !f.startsWith('vehicle.body.')).map(([f, v]) => item(NAMES[f] ?? f, v.available ? (f === 'vehicle.body' && t.missing_actions.length ? `还不支持：${t.missing_actions.join('、')}` : '') : why(f, v), h('span', { class: `evui-tag ${v.available ? 'evui-tag-success' : ''}` }, v.available ? '可用' : '不可用'))),
-        item('车辆对照表', `${table}。${p.firmware ? `车机系统 ${p.firmware}，${fits}` : '读不到车机系统版本'}`)),
+        item('车辆对照表', `${table}。${p.firmware ? `车机系统 ${p.firmware}，${fits}` : '读不到车机系统版本'}`),
+        h('button', { class: 'evui-item', onclick: () => { location.hash = 'signals'; } },
+          h('div', { class: 'evui-grow' },
+            h('strong', {}, '原始车况变量（6000+）'),
+            h('div', { class: 'evui-small evui-muted' }, '浏览、搜索、盯盘、捕捉变化或在车机 P 挡直接修改车机全部原始变量')),
+          '›')),
         h('details', { class: 'evui-card' },
           h('summary', { class: 'evui-muted' }, `12 类车况注册表（已就绪 ${liveSignals} / ${totalSignals} 项）`),
           h('div', { class: 'evui-stack', style: 'margin-top:12px;gap:12px' }, catalog.categories.map((cat) => {
@@ -401,6 +412,10 @@ const views = {
         s.plugins_strict != null && item('插件隔离', s.plugins_strict ? '完整' : '部分。这台车的系统不支持过滤系统调用，插件仍然碰不到文件、网络和车辆'),
         s.system.cpu_temp_c != null && item('处理器温度', `${s.system.cpu_temp_c.toFixed(0)} ℃`))),
     ];
+  },
+
+  async signals() {
+    return buildSignalsView();
   },
 
   async log() {
@@ -516,9 +531,331 @@ async function eraseAll() {
   toast('正在清空，EvuiOS 会重新启动');
 }
 
+const RAW_WATCH_KEY = 'evuios.raw_watch';
+const RAW_PAGE = 50;
+let rawWatchTimer = null;
+function stopRawWatch() {
+  if (rawWatchTimer) { clearInterval(rawWatchTimer); rawWatchTimer = null; }
+}
+function loadRawWatch() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(RAW_WATCH_KEY) || '[]');
+    return Array.isArray(arr) ? [...new Set(arr.filter((x) => typeof x === 'string' && x.trim()))] : [];
+  } catch { return []; }
+}
+function saveRawWatch(list) {
+  try { localStorage.setItem(RAW_WATCH_KEY, JSON.stringify(list)); } catch {}
+}
+const rawState = {
+  mode: 'all', service: '', prefix: '', query: '', valQuery: '', offset: 0,
+  services: [], prefixes: [], total: 0, dictEntries: 0, items: [], readings: {}, revealed: new Set(),
+  diffId: null, diffCount: 0, diffChanged: [], diffService: '', diffPrefix: '',
+  watch: loadRawWatch(), watchReadings: {}, watchPrev: {}, watchChangedAt: {}, watchRevealed: new Set(),
+};
+
+function buildSignalsView() {
+  stopRawWatch();
+  const root = h('div', { class: 'evui-stack', style: 'gap:14px' });
+  const body = h('div', { class: 'evui-stack', style: 'gap:12px' });
+  const riskTag = (r) => (r === 'critical' ? h('span', { class: 'evui-tag sig-danger' }, '高危') : r === 'secret' ? h('span', { class: 'evui-tag evui-tag-warning' }, '密钥') : null);
+  const fmtRaw = (r, revealed) => {
+    if (!r) return { text: '读取中…', muted: true };
+    if (r.redacted) return { text: '<系统脱敏>', muted: true };
+    if (r.invalid) return { text: '<无效>', muted: true };
+    if (r.masked && !revealed.has(r.name)) return { text: r.masked_preview || '•••', masked: true };
+    if (!r.ok || r.value === null || r.value === undefined) return { text: '未读到', muted: true };
+    return { text: r.unit ? `${r.value}${r.unit === '%' ? '%' : ` ${r.unit}`}` : String(r.value) };
+  };
+  const toggleStar = (name) => {
+    const i = rawState.watch.indexOf(name);
+    if (i >= 0) { rawState.watch.splice(i, 1); toast(`已移出盯盘：${name}`); }
+    else { rawState.watch.unshift(name); toast(`已收藏盯盘：${name}`); }
+    saveRawWatch(rawState.watch);
+    renderTabs();
+    renderBody();
+  };
+  const editRaw = async (sig, reading, suggested) => {
+    if (!SYS.in_car) return void toast('修改原始车况变量只能在车机屏幕上操作', 'warning');
+    const cur = reading?.masked ? '' : (reading?.value ?? '');
+    const initVal = suggested !== undefined && suggested !== null ? String(suggested) : cur;
+    const isCritical = sig.risk === 'critical';
+    const box = dialog({
+      title: `修改 ${sig.title_zh || sig.name}`,
+      caution: isCritical
+        ? '此变量属于高危行车或安全相关项，需先在「设置 → 高级」开启“允许高危原始变量写入”，点击确定后还会弹出红字二次确认。'
+        : '仅限 P 挡停稳时执行。写入前会自动记入恢复台账，可随时在「车辆与系统 → 恢复」一键恢复原值。',
+      input: { label: `${sig.name}（当前：${reading?.masked ? '•••' : (reading?.value ?? '未知')}）`, placeholder: '例如 true / false / 0 / 1', value: initVal },
+      choices: [{ value: 'cancel', label: '取消' }, { value: 'ok', label: isCritical ? '下一步' : '写入', style: isCritical ? 'danger' : 'primary' }],
+    });
+    if ((await box.answer) !== 'ok') return;
+    const val = box.text().trim();
+    if (!val) return void toast('请填写要写入的值', 'warning');
+    let confirmed = false;
+    if (isCritical) {
+      confirmed = await ask({
+        title: `高危写入二次确认：${sig.name}`,
+        body: h('p', {}, `即将把 ${sig.name} 设为 ${val}。`),
+        caution: '请确认车辆已挂入 P 挡停稳。写前会自动记录原值以便恢复。',
+        ok: '确认写入',
+        style: 'danger',
+      });
+      if (!confirmed) return;
+    }
+    try {
+      const r = await Sys.call('raw.write', { name: sig.name, value: val, confirmed });
+      toast(`已写入 ${sig.name}：${r.prev ?? '未知'} → ${r.now ?? val}${r.ledger_tracked ? '（已记入恢复台账）' : ''}`);
+      if (rawState.mode === 'all') await loadAll(false);
+      else if (rawState.mode === 'watch') await pollWatch();
+    } catch (e) { toast(e.message, 'warning'); }
+  };
+
+  const tabBar = h('div', { class: 'evui-row evui-wrap' });
+  const renderTabs = () => {
+    const mk = (id, label) => h('button', {
+      class: 'evui-tab', 'aria-pressed': String(rawState.mode === id),
+      onclick: () => {
+        rawState.mode = id;
+        stopRawWatch();
+        renderTabs();
+        renderBody();
+        if (id === 'all' && !rawState.items.length) loadAll(false);
+        if (id === 'watch') startWatch();
+      },
+    }, label);
+    tabBar.replaceChildren(
+      mk('all', rawState.total ? `全部信号（${rawState.total}）` : '全部信号'),
+      mk('diff', rawState.diffId ? `变化捕捉（已就绪）` : '变化捕捉'),
+      mk('watch', `收藏盯盘（${rawState.watch.length}）`),
+    );
+  };
+
+  const loadAll = async (refresh = false) => {
+    try {
+      const p = { offset: rawState.offset, limit: RAW_PAGE, ...(refresh && { refresh: true }) };
+      if (rawState.service) p.service = rawState.service;
+      if (rawState.prefix) p.prefix = rawState.prefix;
+      if (rawState.query.trim()) p.query = rawState.query.trim();
+      if (rawState.valQuery.trim()) p.value_contains = rawState.valQuery.trim();
+      const res = await Sys.call('raw.index', p);
+      rawState.services = res.services || [];
+      rawState.prefixes = res.prefixes || [];
+      rawState.total = res.total || 0;
+      rawState.dictEntries = res.dict_entries || 0;
+      rawState.items = res.items || [];
+      rawState.readings = {};
+      renderTabs();
+      renderBody();
+      if (rawState.items.length) {
+        const rd = await Sys.call('raw.read', { names: rawState.items.map((x) => x.name) });
+        if (root.isConnected && rawState.mode === 'all') {
+          rawState.readings = rd.readings || {};
+          renderBody();
+        }
+      }
+    } catch (e) {
+      if (root.isConnected) body.replaceChildren(h('div', { class: 'evui-empty' }, `读取原始变量失败：${e.message}`));
+    }
+  };
+
+  const pollWatch = async () => {
+    const names = rawState.watch.slice(0, 120);
+    if (!names.length) return renderBody();
+    try {
+      const rd = await Sys.call('raw.read', { names });
+      if (!root.isConnected || rawState.mode !== 'watch') return;
+      const now = Date.now();
+      for (const [k, r] of Object.entries(rd.readings || {})) {
+        const old = rawState.watchReadings[k];
+        if (old && old.value !== r.value) {
+          rawState.watchPrev[k] = old.value;
+          rawState.watchChangedAt[k] = now;
+        }
+        if (!rawState.watchRevealed.has(k) || !r.masked) rawState.watchReadings[k] = r;
+      }
+      renderBody();
+    } catch (e) {
+      if (root.isConnected) toast(`盯盘刷新失败：${e.message}`, 'warning');
+    }
+  };
+  const startWatch = () => {
+    stopRawWatch();
+    pollWatch();
+    rawWatchTimer = setInterval(() => {
+      if (!root.isConnected || rawState.mode !== 'watch') return stopRawWatch();
+      if (!document.hidden) pollWatch();
+    }, 1500);
+  };
+
+  const renderAll = () => {
+    const sel = (opts, val, label, onChange) => h('select', { class: 'evui-input', 'aria-label': label, onchange: (e) => { onChange(e.target.value); rawState.offset = 0; loadAll(false); } },
+      opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)));
+    const qIn = h('input', { class: 'evui-input evui-grow', style: 'min-width:220px', type: 'search', placeholder: '搜英文名 / 中文名 / 子系统（如 哨兵、BMS、胎压）', value: rawState.query, oninput: (e) => { rawState.query = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') { rawState.offset = 0; loadAll(false); } } });
+    const vIn = h('input', { class: 'evui-input', style: 'width:180px', type: 'search', placeholder: '按当前值筛（如 true）', value: rawState.valQuery, oninput: (e) => { rawState.valQuery = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') { rawState.offset = 0; loadAll(false); } } });
+    const page = Math.floor(rawState.offset / RAW_PAGE) + 1;
+    const pages = Math.max(1, Math.ceil(rawState.total / RAW_PAGE));
+    const filterCard = h('div', { class: 'evui-card evui-stack', style: 'gap:10px' },
+      h('div', { class: 'sig-bar' },
+        sel([['', '全部服务'], ...rawState.services.map((s) => [s, s])], rawState.service, '服务源', (v) => { rawState.service = v; }),
+        sel([['', '全部前缀'], ...rawState.prefixes.map((p) => [p, p])], rawState.prefix, '前缀', (v) => { rawState.prefix = v; }),
+        qIn, vIn,
+        h('button', { class: 'evui-btn evui-btn-primary', onclick: () => { rawState.offset = 0; loadAll(false); } }, '查询'),
+        h('button', { class: 'evui-btn', onclick: () => { rawState.offset = 0; loadAll(true); } }, '刷新目录')),
+      h('div', { class: 'evui-row evui-wrap' },
+        h('span', { class: 'evui-small evui-muted evui-grow' }, `匹配 ${rawState.total} 项（当前页 ${rawState.items.length} 项）· 中文词典 ${rawState.dictEntries} 项，按页按需读取`),
+        h('div', { class: 'evui-row' },
+          h('button', { class: 'evui-btn', disabled: rawState.offset <= 0, onclick: () => { rawState.offset = Math.max(0, rawState.offset - RAW_PAGE); loadAll(false); } }, '上一页'),
+          h('span', { class: 'evui-small evui-num' }, `第 ${page} / ${pages} 页`),
+          h('button', { class: 'evui-btn', disabled: rawState.offset + RAW_PAGE >= rawState.total, onclick: () => { rawState.offset += RAW_PAGE; loadAll(false); } }, '下一页'))));
+    const rows = rawState.items.length ? list(rawState.items.map((sig) => {
+      const r = rawState.readings[sig.name];
+      const fmt = fmtRaw(r, rawState.revealed);
+      const starred = rawState.watch.includes(sig.name);
+      return h('div', { class: 'evui-item', style: 'flex-wrap:wrap;gap:12px' },
+        h('div', { class: 'evui-grow', style: 'min-width:220px' },
+          h('div', { class: 'evui-row evui-wrap', style: 'gap:6px' },
+            h('strong', {}, sig.title_zh || sig.name), riskTag(sig.risk),
+            h('span', { class: 'evui-tag' }, sig.group_zh || sig.prefix),
+            sig.service && h('span', { class: 'evui-small evui-muted' }, sig.service)),
+          h('div', { class: 'sig-mono evui-muted' }, sig.name),
+          sig.note_zh && h('div', { class: 'evui-small evui-muted' }, sig.note_zh)),
+        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+          h('span', { class: `sig-val${fmt.muted ? ' muted' : ''}`, title: fmt.text }, fmt.text),
+          fmt.masked && h('button', { class: 'evui-btn', onclick: async () => {
+            try {
+              const rd = await Sys.call('raw.read', { names: [sig.name], reveal_secrets: true });
+              rawState.revealed.add(sig.name);
+              if (rd.readings?.[sig.name]) rawState.readings[sig.name] = rd.readings[sig.name];
+              renderBody();
+            } catch (e) { toast(e.message, 'warning'); }
+          } }, '显示原文'),
+          h('button', { class: `evui-btn${starred ? ' evui-btn-primary' : ''}`, onclick: () => toggleStar(sig.name) }, starred ? '★' : '☆'),
+          h('button', { class: 'evui-btn', onclick: () => editRaw(sig, r) }, '修改')));
+    })) : h('div', { class: 'evui-empty' }, '没有匹配的原始变量。');
+    body.replaceChildren(filterCard, rows);
+  };
+
+  const renderDiff = () => {
+    const sel = (opts, val, label, onChange) => h('select', { class: 'evui-input', 'aria-label': label, onchange: (e) => onChange(e.target.value) },
+      opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)));
+    const ctrl = h('div', { class: 'evui-card evui-stack', style: 'gap:10px' },
+      h('p', { class: 'evui-small evui-muted' }, '先点「开始捕捉基线」，再去操作车机开关或车门，回来点「对比变化」即可找出真正变动的变量名。'),
+      h('div', { class: 'sig-bar' },
+        sel([['', '全部服务（最多 1200 项）'], ...rawState.services.map((s) => [s, s])], rawState.diffService, '捕捉服务', (v) => { rawState.diffService = v; }),
+        sel([['', '全部前缀'], ...rawState.prefixes.map((p) => [p, p])], rawState.diffPrefix, '捕捉前缀', (v) => { rawState.diffPrefix = v; }),
+        h('button', { class: 'evui-btn evui-btn-primary', onclick: async () => {
+          try {
+            const p = { action: 'start' };
+            if (rawState.diffService) p.service = rawState.diffService;
+            if (rawState.diffPrefix) p.prefix = rawState.diffPrefix;
+            const r = await Sys.call('raw.diff', p);
+            rawState.diffId = r.snapshot_id;
+            rawState.diffCount = r.count;
+            rawState.diffChanged = [];
+            toast(`基线已记录，共 ${r.count} 个变量`);
+            renderTabs();
+            renderBody();
+          } catch (e) { toast(e.message, 'warning'); }
+        } }, '开始捕捉基线'),
+        h('button', { class: 'evui-btn', disabled: !rawState.diffId, onclick: async () => {
+          try {
+            const r = await Sys.call('raw.diff', { action: 'compare', snapshot_id: rawState.diffId });
+            rawState.diffChanged = r.changed || [];
+            toast(rawState.diffChanged.length ? `捕捉到 ${rawState.diffChanged.length} 项变化` : '暂时没有变量发生变化');
+            renderBody();
+          } catch (e) { toast(e.message, 'warning'); }
+        } }, '对比变化'),
+        h('button', { class: 'evui-btn', disabled: !rawState.diffId, onclick: async () => {
+          const sid = rawState.diffId;
+          rawState.diffId = null; rawState.diffCount = 0; rawState.diffChanged = [];
+          await Sys.call('raw.diff', { action: 'clear', snapshot_id: sid }).catch(() => {});
+          renderTabs();
+          renderBody();
+        } }, '清空基线')),
+      rawState.diffId && h('div', { class: 'evui-small evui-muted' }, `基线 ${rawState.diffId} 已建立（共 ${rawState.diffCount} 个变量），操作车机后点「对比变化」。`));
+    const rows = rawState.diffChanged.length ? list(rawState.diffChanged.map((d) => {
+      const starred = rawState.watch.includes(d.name);
+      const sig = { name: d.name, title_zh: d.title_zh, risk: d.risk, unit: d.unit };
+      return h('div', { class: 'evui-item', style: 'flex-wrap:wrap;gap:12px' },
+        h('div', { class: 'evui-grow', style: 'min-width:220px' },
+          h('div', { class: 'evui-row', style: 'gap:6px' }, h('strong', {}, d.title_zh || d.name), riskTag(d.risk)),
+          h('div', { class: 'sig-mono evui-muted' }, d.name)),
+        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+          h('span', { class: 'sig-val muted' }, d.before ?? 'null'),
+          h('span', { class: 'evui-muted' }, '→'),
+          h('span', { class: 'sig-val changed' }, d.after ?? 'null'),
+          h('button', { class: `evui-btn${starred ? ' evui-btn-primary' : ''}`, onclick: () => toggleStar(d.name) }, starred ? '★' : '☆'),
+          d.before !== null && h('button', { class: 'evui-btn', onclick: () => editRaw(sig, { value: d.after }, d.before) }, '回写旧值')));
+    })) : h('div', { class: 'evui-empty' }, rawState.diffId ? '还没有捕捉到变化，请先操作车机再点「对比变化」。' : '尚未建立基线。');
+    body.replaceChildren(ctrl, rows);
+  };
+
+  const renderWatch = () => {
+    const addIn = h('input', { class: 'evui-input evui-grow', style: 'min-width:240px', placeholder: '输入原始变量名直接加入盯盘（如 VAPI_sentryMode）' });
+    const addOne = () => {
+      const n = addIn.value.trim();
+      if (!n) return;
+      if (!rawState.watch.includes(n)) { rawState.watch.unshift(n); saveRawWatch(rawState.watch); }
+      addIn.value = '';
+      renderTabs();
+      pollWatch();
+    };
+    addIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') addOne(); });
+    const bar = h('div', { class: 'evui-card sig-bar' },
+      addIn,
+      h('button', { class: 'evui-btn', onclick: addOne }, '添加'),
+      h('button', { class: 'evui-btn evui-btn-primary', onclick: pollWatch }, '立即刷新'),
+      h('span', { class: 'evui-small evui-muted' }, '停留本页时每 1.5 秒自动刷新'));
+    const now = Date.now();
+    const rows = rawState.watch.length ? list(rawState.watch.map((name) => {
+      const r = rawState.watchReadings[name];
+      const fmt = fmtRaw(r, rawState.watchRevealed);
+      const at = rawState.watchChangedAt[name];
+      const fresh = at && now - at < 8000;
+      const sig = { name, title_zh: r?.title_zh, risk: r?.risk || 'normal', unit: r?.unit };
+      return h('div', { class: 'evui-item', style: 'flex-wrap:wrap;gap:12px' },
+        h('div', { class: 'evui-grow', style: 'min-width:220px' },
+          h('div', { class: 'evui-row', style: 'gap:6px' }, h('strong', {}, r?.title_zh || name), riskTag(r?.risk)),
+          h('div', { class: 'sig-mono evui-muted' }, name),
+          at && h('div', { class: 'evui-small evui-muted' }, `最近变化 ${new Date(at).toLocaleTimeString('zh-CN')}（前值：${rawState.watchPrev[name] ?? 'null'}）`)),
+        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+          h('span', { class: `sig-val${fmt.muted ? ' muted' : ''}${fresh ? ' changed' : ''}` }, fmt.text),
+          fmt.masked && h('button', { class: 'evui-btn', onclick: async () => {
+            try {
+              const rd = await Sys.call('raw.read', { names: [name], reveal_secrets: true });
+              rawState.watchRevealed.add(name);
+              if (rd.readings?.[name]) rawState.watchReadings[name] = rd.readings[name];
+              renderBody();
+            } catch (e) { toast(e.message, 'warning'); }
+          } }, '显示原文'),
+          h('button', { class: 'evui-btn', onclick: () => editRaw(sig, r) }, '修改'),
+          h('button', { class: 'evui-btn', onclick: () => toggleStar(name) }, '移出')));
+    })) : h('div', { class: 'evui-empty' }, '还没有收藏的变量。可在「全部信号」或「变化捕捉」点 ☆ 收藏，或在上方直接输入变量名。');
+    body.replaceChildren(bar, rows);
+  };
+
+  const renderBody = () => {
+    if (rawState.mode === 'all') renderAll();
+    else if (rawState.mode === 'diff') renderDiff();
+    else renderWatch();
+  };
+
+  root.replaceChildren(
+    h('div', { class: 'evui-row evui-wrap' },
+      h('h2', { class: 'evui-title evui-grow' }, '原始车况变量'),
+      h('button', { class: 'evui-btn', onclick: () => { location.hash = 'car'; } }, '‹ 返回车辆与系统')),
+    tabBar,
+    body,
+  );
+  renderTabs();
+  renderBody();
+  if (rawState.mode === 'all') loadAll(false);
+  else if (rawState.mode === 'watch') startWatch();
+  return root;
+}
+
 const place = () => {
   const [name, id] = location.hash.slice(1).split('/');
-  return { name: name === 'app' && id ? 'app' : name === 'pair' || SECTIONS[name] ? name : 'apps', id };
+  return { name: name === 'app' && id ? 'app' : name === 'pair' || name === 'signals' || SECTIONS[name] ? name : 'apps', id };
 };
 // 别处发生的变化这里也看得到：系统弹窗里做的决定、手机上改的授权、自己停下的程序、升级的进度。
 const LIVE = { 'state.changed': ['apps', 'app', 'usage', 'theme', 'about'], 'places.changed': ['places'] };
@@ -537,7 +874,7 @@ function side() {
   const now = place().name;
   const tab = (label, here, open) => h('button', { class: 'evui-tab', 'aria-pressed': String(here), onclick: open }, label);
   $('#side').replaceChildren(...Object.entries(SECTIONS).flatMap(([k, t]) => [
-    tab(t, k === (now === 'app' ? 'apps' : now), () => { location.hash = k; }),
+    tab(t, k === (now === 'app' ? 'apps' : now === 'signals' ? 'car' : now), () => { location.hash = k; }),
     ...(k === 'apps' ? pages.map((a) => tab(`${a.name} ›`, false, () => Sys.go(`/open/${a.app_id}`))) : [])]));
   $('#side [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
@@ -552,6 +889,7 @@ let turn = 0;
 async function draw() {
   const mine = ++turn;
   const { name, id } = place();
+  if (name !== 'signals') stopRawWatch();
   try {
     const body = await views[name](id);
     if (mine === turn) main.replaceChildren(...[body].flat(9).filter(Boolean));
@@ -559,7 +897,11 @@ async function draw() {
     if (mine === turn) main.replaceChildren(h('div', { class: 'evui-empty' }, e.message));
   }
 }
-$('#back').onclick = () => { if (location.hash.startsWith('#app/')) location.hash = 'apps'; else Sys.go('/'); };
+$('#back').onclick = () => {
+  if (location.hash.startsWith('#app/')) location.hash = 'apps';
+  else if (location.hash === '#signals') location.hash = 'car';
+  else Sys.go('/');
+};
 window.addEventListener('hashchange', () => { scrollTo(0, 0); side(); draw(); });
 window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 Sys.connect();

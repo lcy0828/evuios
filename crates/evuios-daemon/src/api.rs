@@ -612,266 +612,9 @@ async fn run(core: &Arc<Core>, m: &Manifest, who: &Caller, method: &str, p: Valu
             }
             Ok(json!({"readings": readings}))
         }
-        "vehicle.raw.index" => {
-            #[derive(Deserialize)]
-            struct P {
-                #[serde(default)]
-                query: Option<String>,
-                #[serde(default)]
-                service: Option<String>,
-                #[serde(default)]
-                prefix: Option<String>,
-                #[serde(default)]
-                value_contains: Option<String>,
-                #[serde(default)]
-                refresh: bool,
-                #[serde(default)]
-                offset: usize,
-                #[serde(default)]
-                limit: Option<usize>,
-            }
-            let P { query, service, prefix, value_contains, refresh, offset, limit } = params(p)?;
-            let limit = limit.unwrap_or(50).clamp(1, 200);
-            let all = core.vehicle.raw_index(refresh).await.map_err(|o| match o {
-                Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
-                Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
-                _ => ApiError::from(ErrorCode::Internal),
-            })?;
-            let dict = core.raw_dict();
-            let mut services: Vec<String> = all.iter().map(|e| e.service.clone()).filter(|s| !s.is_empty()).collect();
-            services.sort();
-            services.dedup();
-            let mut prefixes: Vec<String> = all.iter().map(|e| e.prefix.clone()).filter(|s| !s.is_empty()).collect();
-            prefixes.sort();
-            prefixes.dedup();
-
-            let q = query.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
-            let svc = service.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let pref = prefix.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty());
-            let val_q = value_contains.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
-
-            let mut matched: Vec<_> = all
-                .into_iter()
-                .filter(|e| svc.is_none_or(|s| e.service.eq_ignore_ascii_case(s)))
-                .filter(|e| pref.as_deref().is_none_or(|p| e.prefix.eq_ignore_ascii_case(p)))
-                .filter(|e| {
-                    let Some(q) = &q else { return true };
-                    let d = dict.get(&e.name);
-                    let group = infer_prefix_group_zh(&e.prefix);
-                    e.name.to_ascii_lowercase().contains(q)
-                        || group.to_ascii_lowercase().contains(q)
-                        || d.is_some_and(|x| {
-                            x.title_zh.to_ascii_lowercase().contains(q)
-                                || x.category.as_deref().is_some_and(|c| c.to_ascii_lowercase().contains(q))
-                        })
-                })
-                .collect();
-
-            if let Some(vq) = &val_q {
-                let mut keep = std::collections::BTreeSet::new();
-                let candidates: Vec<String> = matched.iter().take(600).map(|e| e.name.clone()).collect();
-                for chunk in candidates.chunks(120) {
-                    if let Ok(vals) = core.vehicle.raw_read(chunk).await {
-                        for r in vals {
-                            if let Some(v) = &r.value
-                                && raw_signal_risk(&r.name) != RawSignalRisk::Secret
-                                && v.to_ascii_lowercase().contains(vq)
-                            {
-                                keep.insert(r.name);
-                            }
-                        }
-                    }
-                }
-                matched.retain(|e| keep.contains(&e.name));
-            }
-
-            let total = matched.len();
-            let items: Vec<Value> = matched
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .map(|e| {
-                    let d = dict.get(&e.name);
-                    let prefix = if e.prefix.is_empty() { raw_signal_prefix(&e.name).to_owned() } else { e.prefix };
-                    json!({
-                        "name": e.name,
-                        "service": e.service,
-                        "prefix": prefix,
-                        "group_zh": infer_prefix_group_zh(&prefix),
-                        "value_type": e.value_type,
-                        "title_zh": d.map(|x| x.title_zh.as_str()),
-                        "category": d.and_then(|x| x.category.as_deref()),
-                        "unit": d.and_then(|x| x.unit.as_deref()),
-                        "note_zh": d.and_then(|x| x.note_zh.as_deref()),
-                        "risk": raw_signal_risk(&e.name),
-                    })
-                })
-                .collect();
-            Ok(json!({
-                "total": total,
-                "offset": offset,
-                "limit": limit,
-                "services": services,
-                "prefixes": prefixes,
-                "dict_entries": dict.len(),
-                "items": items,
-            }))
-        }
-        "vehicle.raw.read" => {
-            #[derive(Deserialize)]
-            struct P {
-                names: Vec<String>,
-                #[serde(default)]
-                reveal_secrets: bool,
-            }
-            let P { names, reveal_secrets } = params(p)?;
-            if names.len() > 120 {
-                return Err(ApiError::invalid("单次最多读取 120 个原始变量"));
-            }
-            for n in &names {
-                if !is_valid_raw_signal_name(n) {
-                    return Err(ApiError::invalid(format!("无效的变量名：{n}")));
-                }
-            }
-            let vals = core.vehicle.raw_read(&names).await.map_err(|o| match o {
-                Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
-                Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
-                _ => ApiError::from(ErrorCode::Internal),
-            })?;
-            let dict = core.raw_dict();
-            let mut readings = serde_json::Map::new();
-            for r in vals {
-                let risk = raw_signal_risk(&r.name);
-                let masked = risk == RawSignalRisk::Secret && !reveal_secrets && r.value.is_some();
-                let d = dict.get(&r.name);
-                readings.insert(
-                    r.name.clone(),
-                    json!({
-                        "name": r.name,
-                        "ok": r.ok,
-                        "value": if masked { None } else { r.value },
-                        "redacted": r.redacted,
-                        "invalid": r.invalid,
-                        "masked": masked,
-                        "masked_preview": masked.then_some("•••"),
-                        "title_zh": d.map(|x| x.title_zh.as_str()),
-                        "unit": d.and_then(|x| x.unit.as_deref()),
-                        "risk": risk,
-                    }),
-                );
-            }
-            Ok(json!({"readings": readings}))
-        }
-        "vehicle.raw.diff" => {
-            #[derive(Deserialize)]
-            struct P {
-                action: String,
-                #[serde(default)]
-                snapshot_id: Option<String>,
-                #[serde(default)]
-                names: Option<Vec<String>>,
-                #[serde(default)]
-                prefix: Option<String>,
-                #[serde(default)]
-                service: Option<String>,
-            }
-            let P { action, snapshot_id, names, prefix, service } = params(p)?;
-            let map_err = |o: Outcome| match o {
-                Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
-                Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
-                _ => ApiError::from(ErrorCode::Internal),
-            };
-            match action.as_str() {
-                "start" => {
-                    let target_names: Vec<String> = if let Some(list) = names {
-                        for n in &list {
-                            if !is_valid_raw_signal_name(n) {
-                                return Err(ApiError::invalid(format!("无效的变量名：{n}")));
-                            }
-                        }
-                        list.into_iter().take(1200).collect()
-                    } else {
-                        let all = core.vehicle.raw_index(false).await.map_err(map_err)?;
-                        let svc = service.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                        let pref = prefix.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                        all.into_iter()
-                            .filter(|e| svc.is_none_or(|s| e.service.eq_ignore_ascii_case(s)))
-                            .filter(|e| pref.is_none_or(|p| e.prefix.eq_ignore_ascii_case(p)))
-                            .take(1200)
-                            .map(|e| e.name)
-                            .collect()
-                    };
-                    let mut baseline = std::collections::BTreeMap::new();
-                    for chunk in target_names.chunks(120) {
-                        for r in core.vehicle.raw_read(chunk).await.map_err(map_err)? {
-                            let val = if raw_signal_risk(&r.name) == RawSignalRisk::Secret {
-                                r.value.map(|_| "•••".to_owned())
-                            } else {
-                                r.value
-                            };
-                            baseline.insert(r.name, val);
-                        }
-                    }
-                    let id = crate::session::random_hex::<6>();
-                    let count = baseline.len();
-                    let mut guard = core.raw_snapshots.lock().unwrap();
-                    let per_app = guard.entry(app.to_owned()).or_default();
-                    while per_app.len() >= 4 {
-                        if let Some(first) = per_app.keys().next().cloned() {
-                            per_app.remove(&first);
-                        }
-                    }
-                    per_app.insert(id.clone(), baseline);
-                    Ok(json!({"snapshot_id": id, "count": count, "changed": []}))
-                }
-                "compare" => {
-                    let sid = snapshot_id.ok_or_else(|| ApiError::invalid("缺少 snapshot_id"))?;
-                    let baseline = core
-                        .raw_snapshots
-                        .lock()
-                        .unwrap()
-                        .get(app)
-                        .and_then(|m| m.get(&sid))
-                        .cloned()
-                        .ok_or_else(|| ApiError::invalid("找不到该变化捕捉基线，请重新开始捕捉"))?;
-                    let names: Vec<String> = baseline.keys().cloned().collect();
-                    let dict = core.raw_dict();
-                    let mut changed = Vec::new();
-                    for chunk in names.chunks(120) {
-                        for r in core.vehicle.raw_read(chunk).await.map_err(map_err)? {
-                            let risk = raw_signal_risk(&r.name);
-                            let after = if risk == RawSignalRisk::Secret { r.value.map(|_| "•••".to_owned()) } else { r.value };
-                            let before = baseline.get(&r.name).cloned().flatten();
-                            if before != after {
-                                let d = dict.get(&r.name);
-                                changed.push(json!({
-                                    "name": r.name,
-                                    "title_zh": d.map(|x| x.title_zh.as_str()),
-                                    "unit": d.and_then(|x| x.unit.as_deref()),
-                                    "risk": risk,
-                                    "before": before,
-                                    "after": after,
-                                }));
-                            }
-                        }
-                    }
-                    Ok(json!({"snapshot_id": sid, "count": baseline.len(), "changed": changed}))
-                }
-                "clear" => {
-                    let sid = snapshot_id.unwrap_or_default();
-                    let mut guard = core.raw_snapshots.lock().unwrap();
-                    if let Some(per_app) = guard.get_mut(app) {
-                        if sid.is_empty() {
-                            per_app.clear();
-                        } else {
-                            per_app.remove(&sid);
-                        }
-                    }
-                    Ok(json!({"snapshot_id": sid, "count": 0, "changed": []}))
-                }
-                _ => Err(ApiError::invalid("action 应为 start、compare 或 clear")),
-            }
-        }
+        "vehicle.raw.index" => raw_index(core, p).await,
+        "vehicle.raw.read" => raw_read(core, p).await,
+        "vehicle.raw.diff" => raw_diff(core, app, p).await,
         "vehicle.raw.write" => {
             #[derive(Deserialize)]
             struct P {
@@ -879,22 +622,7 @@ async fn run(core: &Arc<Core>, m: &Manifest, who: &Caller, method: &str, p: Valu
                 value: String,
             }
             let P { name, value } = params(p)?;
-            let risk = raw_signal_risk(&name);
-            let res = core.vehicle.raw_write(app, &name, &value).await;
-            let outcome_json = from_outcome(res.outcome)?;
-            core.audit(
-                app,
-                Some(Cap::VehicleRawWrite),
-                "allowed",
-                &format!("写入 {name}：{} → {}", res.prev.as_deref().unwrap_or("未知"), res.now.as_deref().unwrap_or(&value)),
-            );
-            Ok(json!({
-                "outcome": outcome_json["outcome"],
-                "prev": res.prev,
-                "now": res.now,
-                "ledger_tracked": res.ledger_tracked,
-                "risk": risk,
-            }))
+            raw_write(core, app, &name, &value, Some(Cap::VehicleRawWrite)).await
         }
         "vehicle.body.command" => from_outcome(core.vehicle.body(p["action"].as_str().unwrap_or_default()).await),
         "vehicle.location.get" => {
@@ -1315,4 +1043,286 @@ fn check_shortcut(m: &Manifest, s: &mut Shortcut) -> Result<(), ApiError> {
         return Err(ApiError::invalid("color 应为 #3e6ae1 这样的格式"));
     }
     Ok(())
+}
+
+pub(crate) async fn raw_index(core: &Arc<Core>, p: Value) -> Result<Value, ApiError> {
+    #[derive(Deserialize)]
+    struct P {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        service: Option<String>,
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        value_contains: Option<String>,
+        #[serde(default)]
+        refresh: bool,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default)]
+        limit: Option<usize>,
+    }
+    let P { query, service, prefix, value_contains, refresh, offset, limit } = params(p)?;
+    let limit = limit.unwrap_or(50).clamp(1, 200);
+    let all = core.vehicle.raw_index(refresh).await.map_err(|o| match o {
+        Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
+        Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
+        _ => ApiError::from(ErrorCode::Internal),
+    })?;
+    let dict = core.raw_dict();
+    let mut services: Vec<String> = all.iter().map(|e| e.service.clone()).filter(|s| !s.is_empty()).collect();
+    services.sort();
+    services.dedup();
+    let mut prefixes: Vec<String> = all.iter().map(|e| e.prefix.clone()).filter(|s| !s.is_empty()).collect();
+    prefixes.sort();
+    prefixes.dedup();
+
+    let q = query.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let svc = service.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let pref = prefix.as_deref().map(|s| s.trim().to_ascii_uppercase()).filter(|s| !s.is_empty());
+    let val_q = value_contains.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+
+    let mut matched: Vec<_> = all
+        .into_iter()
+        .filter(|e| svc.is_none_or(|s| e.service.eq_ignore_ascii_case(s)))
+        .filter(|e| pref.as_deref().is_none_or(|p| e.prefix.eq_ignore_ascii_case(p)))
+        .filter(|e| {
+            let Some(q) = &q else { return true };
+            let d = dict.get(&e.name);
+            let group = infer_prefix_group_zh(&e.prefix);
+            e.name.to_ascii_lowercase().contains(q)
+                || group.to_ascii_lowercase().contains(q)
+                || d.is_some_and(|x| {
+                    x.title_zh.to_ascii_lowercase().contains(q)
+                        || x.category.as_deref().is_some_and(|c| c.to_ascii_lowercase().contains(q))
+                })
+        })
+        .collect();
+
+    if let Some(vq) = &val_q {
+        let mut keep = std::collections::BTreeSet::new();
+        let candidates: Vec<String> = matched.iter().take(600).map(|e| e.name.clone()).collect();
+        for chunk in candidates.chunks(120) {
+            if let Ok(vals) = core.vehicle.raw_read(chunk).await {
+                for r in vals {
+                    if let Some(v) = &r.value
+                        && raw_signal_risk(&r.name) != RawSignalRisk::Secret
+                        && v.to_ascii_lowercase().contains(vq)
+                    {
+                        keep.insert(r.name);
+                    }
+                }
+            }
+        }
+        matched.retain(|e| keep.contains(&e.name));
+    }
+
+    let total = matched.len();
+    let items: Vec<Value> = matched
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|e| {
+            let d = dict.get(&e.name);
+            let prefix = if e.prefix.is_empty() { raw_signal_prefix(&e.name).to_owned() } else { e.prefix };
+            json!({
+                "name": e.name,
+                "service": e.service,
+                "prefix": prefix,
+                "group_zh": infer_prefix_group_zh(&prefix),
+                "value_type": e.value_type,
+                "title_zh": d.map(|x| x.title_zh.as_str()),
+                "category": d.and_then(|x| x.category.as_deref()),
+                "unit": d.and_then(|x| x.unit.as_deref()),
+                "note_zh": d.and_then(|x| x.note_zh.as_deref()),
+                "risk": raw_signal_risk(&e.name),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "services": services,
+        "prefixes": prefixes,
+        "dict_entries": dict.len(),
+        "items": items,
+    }))
+}
+
+pub(crate) async fn raw_read(core: &Arc<Core>, p: Value) -> Result<Value, ApiError> {
+    #[derive(Deserialize)]
+    struct P {
+        names: Vec<String>,
+        #[serde(default)]
+        reveal_secrets: bool,
+    }
+    let P { names, reveal_secrets } = params(p)?;
+    if names.len() > 120 {
+        return Err(ApiError::invalid("单次最多读取 120 个原始变量"));
+    }
+    for n in &names {
+        if !is_valid_raw_signal_name(n) {
+            return Err(ApiError::invalid(format!("无效的变量名：{n}")));
+        }
+    }
+    let vals = core.vehicle.raw_read(&names).await.map_err(|o| match o {
+        Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
+        Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
+        _ => ApiError::from(ErrorCode::Internal),
+    })?;
+    let dict = core.raw_dict();
+    let mut readings = serde_json::Map::new();
+    for r in vals {
+        let risk = raw_signal_risk(&r.name);
+        let masked = risk == RawSignalRisk::Secret && !reveal_secrets && r.value.is_some();
+        let d = dict.get(&r.name);
+        readings.insert(
+            r.name.clone(),
+            json!({
+                "name": r.name,
+                "ok": r.ok,
+                "value": if masked { None } else { r.value },
+                "redacted": r.redacted,
+                "invalid": r.invalid,
+                "masked": masked,
+                "masked_preview": masked.then_some("•••"),
+                "title_zh": d.map(|x| x.title_zh.as_str()),
+                "unit": d.and_then(|x| x.unit.as_deref()),
+                "risk": risk,
+            }),
+        );
+    }
+    Ok(json!({"readings": readings}))
+}
+
+pub(crate) async fn raw_diff(core: &Arc<Core>, owner: &str, p: Value) -> Result<Value, ApiError> {
+    #[derive(Deserialize)]
+    struct P {
+        action: String,
+        #[serde(default)]
+        snapshot_id: Option<String>,
+        #[serde(default)]
+        names: Option<Vec<String>>,
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        service: Option<String>,
+    }
+    let P { action, snapshot_id, names, prefix, service } = params(p)?;
+    let map_err = |o: Outcome| match o {
+        Outcome::Offline => ApiError::from(ErrorCode::VehicleOffline),
+        Outcome::Timeout => ApiError::from(ErrorCode::Timeout),
+        _ => ApiError::from(ErrorCode::Internal),
+    };
+    match action.as_str() {
+        "start" => {
+            let target_names: Vec<String> = if let Some(list) = names {
+                for n in &list {
+                    if !is_valid_raw_signal_name(n) {
+                        return Err(ApiError::invalid(format!("无效的变量名：{n}")));
+                    }
+                }
+                list.into_iter().take(1200).collect()
+            } else {
+                let all = core.vehicle.raw_index(false).await.map_err(map_err)?;
+                let svc = service.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let pref = prefix.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                all.into_iter()
+                    .filter(|e| svc.is_none_or(|s| e.service.eq_ignore_ascii_case(s)))
+                    .filter(|e| pref.is_none_or(|p| e.prefix.eq_ignore_ascii_case(p)))
+                    .take(1200)
+                    .map(|e| e.name)
+                    .collect()
+            };
+            let mut baseline = std::collections::BTreeMap::new();
+            for chunk in target_names.chunks(120) {
+                for r in core.vehicle.raw_read(chunk).await.map_err(map_err)? {
+                    let val = if raw_signal_risk(&r.name) == RawSignalRisk::Secret {
+                        r.value.map(|_| "•••".to_owned())
+                    } else {
+                        r.value
+                    };
+                    baseline.insert(r.name, val);
+                }
+            }
+            let id = crate::session::random_hex::<6>();
+            let count = baseline.len();
+            let mut guard = core.raw_snapshots.lock().unwrap();
+            let per_owner = guard.entry(owner.to_owned()).or_default();
+            while per_owner.len() >= 4 {
+                if let Some(first) = per_owner.keys().next().cloned() {
+                    per_owner.remove(&first);
+                }
+            }
+            per_owner.insert(id.clone(), baseline);
+            Ok(json!({"snapshot_id": id, "count": count, "changed": []}))
+        }
+        "compare" => {
+            let sid = snapshot_id.ok_or_else(|| ApiError::invalid("缺少 snapshot_id"))?;
+            let baseline = core
+                .raw_snapshots
+                .lock()
+                .unwrap()
+                .get(owner)
+                .and_then(|m| m.get(&sid))
+                .cloned()
+                .ok_or_else(|| ApiError::invalid("找不到该变化捕捉基线，请重新开始捕捉"))?;
+            let names: Vec<String> = baseline.keys().cloned().collect();
+            let dict = core.raw_dict();
+            let mut changed = Vec::new();
+            for chunk in names.chunks(120) {
+                for r in core.vehicle.raw_read(chunk).await.map_err(map_err)? {
+                    let risk = raw_signal_risk(&r.name);
+                    let after = if risk == RawSignalRisk::Secret { r.value.map(|_| "•••".to_owned()) } else { r.value };
+                    let before = baseline.get(&r.name).cloned().flatten();
+                    if before != after {
+                        let d = dict.get(&r.name);
+                        changed.push(json!({
+                            "name": r.name,
+                            "title_zh": d.map(|x| x.title_zh.as_str()),
+                            "unit": d.and_then(|x| x.unit.as_deref()),
+                            "risk": risk,
+                            "before": before,
+                            "after": after,
+                        }));
+                    }
+                }
+            }
+            Ok(json!({"snapshot_id": sid, "count": baseline.len(), "changed": changed}))
+        }
+        "clear" => {
+            let sid = snapshot_id.unwrap_or_default();
+            let mut guard = core.raw_snapshots.lock().unwrap();
+            if let Some(per_owner) = guard.get_mut(owner) {
+                if sid.is_empty() {
+                    per_owner.clear();
+                } else {
+                    per_owner.remove(&sid);
+                }
+            }
+            Ok(json!({"snapshot_id": sid, "count": 0, "changed": []}))
+        }
+        _ => Err(ApiError::invalid("action 应为 start、compare 或 clear")),
+    }
+}
+
+pub(crate) async fn raw_write(core: &Arc<Core>, owner: &str, name: &str, value: &str, cap: Option<Cap>) -> Result<Value, ApiError> {
+    let risk = raw_signal_risk(name);
+    let res = core.vehicle.raw_write(owner, name, value).await;
+    let outcome_json = from_outcome(res.outcome)?;
+    core.audit(
+        owner,
+        cap,
+        if cap.is_some() { "allowed" } else { "system" },
+        &format!("写入 {name}：{} → {}", res.prev.as_deref().unwrap_or("未知"), res.now.as_deref().unwrap_or(value)),
+    );
+    Ok(json!({
+        "outcome": outcome_json["outcome"],
+        "prev": res.prev,
+        "now": res.now,
+        "ledger_tracked": res.ledger_tracked,
+        "risk": risk,
+    }))
 }

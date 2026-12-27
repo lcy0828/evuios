@@ -2297,7 +2297,7 @@ async fn p1_twelve_category_vehicle_registry_and_sensitive_field_permissions() {
 /// L2 + L3: Full-access raw vehicle directory (6 services, hot-updatable Chinese dict),
 /// on-demand batch reads with secret masking/reveal, diff capture, P-gear writes, critical
 /// unlock + mandatory per-write confirmation even with Always grant, ledger restore, and
-/// `packages/evui.workshop` manifest/scanner compliance.
+/// Settings built-in owner raw-signal inspection/editing (`raw.*`).
 #[tokio::test(flavor = "multi_thread")]
 async fn raw_vehicle_full_access_diff_secret_mask_critical_guard_and_ledger_restore() {
     let w = World::dev("raw-vehicle-full").await;
@@ -2465,4 +2465,44 @@ async fn raw_vehicle_full_access_diff_secret_mask_critical_guard_and_ledger_rest
         .await;
     assert_eq!(after_restore["result"]["readings"]["GUI_ambientLightBrightness"]["value"], "65", "{after_restore}");
     assert_eq!(after_restore["result"]["readings"]["ESP_brakeHoldMode"]["value"], "Hold", "{after_restore}");
+
+    // 8. Owner Settings raw.* endpoints work directly without installing any separate app.
+    let sys_idx = w.system("raw.index", json!({"prefix": "HVAC", "limit": 20})).await;
+    assert_eq!(sys_idx["ok"], true, "{sys_idx}");
+    assert!(sys_idx["result"]["items"].as_array().unwrap().iter().any(|x| x["name"] == "HVAC_fanSpeed"), "{sys_idx}");
+    let sys_rd = w.system("raw.read", json!({"names": ["HVAC_fanSpeed", "CONN_wifiPassword"]})).await;
+    assert_eq!(sys_rd["ok"], true, "{sys_rd}");
+    assert_eq!(sys_rd["result"]["readings"]["HVAC_fanSpeed"]["value"], "3");
+    assert_eq!(sys_rd["result"]["readings"]["CONN_wifiPassword"]["masked"], true);
+
+    let sys_diff0 = w.system("raw.diff", json!({"action": "start", "prefix": "HVAC"})).await;
+    assert_eq!(sys_diff0["ok"], true, "{sys_diff0}");
+    let sys_sid = sys_diff0["result"]["snapshot_id"].as_str().unwrap().to_owned();
+    let sys_write = w.system("raw.write", json!({"name": "HVAC_fanSpeed", "value": "6"})).await;
+    assert_eq!(sys_write["ok"], true, "{sys_write}");
+    assert_eq!(sys_write["result"]["prev"], "3");
+    assert_eq!(sys_write["result"]["now"], "6");
+    assert_eq!(sys_write["result"]["ledger_tracked"], true);
+
+    let sys_diff1 = w.system("raw.diff", json!({"action": "compare", "snapshot_id": sys_sid})).await;
+    assert!(
+        sys_diff1["result"]["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "HVAC_fanSpeed" && c["before"] == "3" && c["after"] == "6"),
+        "{sys_diff1}"
+    );
+    // Settings critical write still requires confirmed=true (and allow_critical_raw_write=true).
+    let sys_crit_unconfirmed = w.system("raw.write", json!({"name": "ESP_brakeHoldMode", "value": "Off"})).await;
+    assert_eq!(sys_crit_unconfirmed["ok"], false, "{sys_crit_unconfirmed}");
+    let sys_crit_ok = w.system("raw.write", json!({"name": "ESP_brakeHoldMode", "value": "Off", "confirmed": true})).await;
+    assert_eq!(sys_crit_ok["ok"], true, "{sys_crit_ok}");
+
+    // Restoring factory defaults undoes Settings raw writes too.
+    assert_eq!(w.system("system.restore_car", json!({})).await["ok"], true);
+    w.until("settings raw ledger restored", |w| w.core.vehicle.ledger_entries().is_empty()).await;
+    let sys_after = w.system("raw.read", json!({"names": ["HVAC_fanSpeed", "ESP_brakeHoldMode"]})).await;
+    assert_eq!(sys_after["result"]["readings"]["HVAC_fanSpeed"]["value"], "3", "{sys_after}");
+    assert_eq!(sys_after["result"]["readings"]["ESP_brakeHoldMode"]["value"], "Hold", "{sys_after}");
 }

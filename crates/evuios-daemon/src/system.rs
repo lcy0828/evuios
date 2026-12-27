@@ -366,6 +366,30 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             ok()
         }
         "vehicle.catalog" => Ok(core.vehicle_catalog(true)),
+        "raw.index" => api::raw_index(core, p).await.map_err(|e| e.message),
+        "raw.read" => api::raw_read(core, p).await.map_err(|e| e.message),
+        "raw.diff" => api::raw_diff(core, "evuios", p).await.map_err(|e| e.message),
+        "raw.write" => {
+            only_in_car("修改原始车况变量")?;
+            let (name, value): (String, String) = (get(&p, "name")?, get(&p, "value")?);
+            if !evpkg_spec::is_valid_raw_signal_name(&name) || value.len() > 256 || value.contains(['\0', '\n', '\r']) {
+                return Err("信号名或目标值无效".into());
+            }
+            if !core.vehicle.is_parked() {
+                return Err("请先挂入 P 挡并停稳".into());
+            }
+            if evpkg_spec::raw_signal_risk(&name) == evpkg_spec::RawSignalRisk::Critical {
+                if !core.settings.read(|s| s.allow_critical_raw_write) {
+                    return Err(format!("“{name}”属于高危行车或安全相关变量，请先在「设置 → 高级」开启“允许高危原始变量写入”后再试"));
+                }
+                if p["confirmed"] != true {
+                    return Err("写入高危原始变量前必须经过二次确认".into());
+                }
+            }
+            let out = api::raw_write(core, "evuios", &name, &value, None).await.map_err(|e| e.message)?;
+            changed(core);
+            Ok(out)
+        }
         "app.set_partner" => {
             core.set_right(&app()?, &Right::App(get::<String>(&p, "other")?), get::<Grant>(&p, "grant")?).map_err(|e| e.message)?;
             ok()
