@@ -1,20 +1,55 @@
 /* EvuiOS 自己的页面 */
-.bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; min-height: 72px; padding: 10px 28px; background: var(--evui-surface); border-bottom: 1px solid var(--evui-border); }
-.bar .evui-title { font-size: 22px; }
+.bar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; min-height: 70px; padding: 10px 28px;
+  background: color-mix(in srgb, var(--evui-surface) 90%, transparent);
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--evui-border);
+}
+.bar .evui-title { font-size: 22px; letter-spacing: .1px; }
 .bar .evui-tag { white-space: nowrap; }
-.main { width: min(1320px, 100%); margin: 0 auto; padding: 28px; }
+.main { width: min(1320px, 100%); margin: 0 auto; padding: 24px 28px 40px; }
 .message { display: grid; place-content: center; justify-items: center; gap: 16px; min-height: 100vh; text-align: center; padding: 24px; }
 .message h1 { font-size: 30px; }
-.icon { flex: none; width: 60px; height: 60px; border-radius: 15px; background: var(--evui-card-active); object-fit: cover; display: block; }
-.icon.big { width: 96px; height: 96px; border-radius: 23px; }
-.letter { display: grid; place-items: center; color: #fff; font-size: 40px; font-weight: 700; }
-.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 28px 12px; }
-.app { position: relative; display: grid; justify-items: center; gap: 10px; padding: 10px 4px; border: 0; border-radius: 18px; background: none; color: inherit; text-align: center; font-weight: 600; cursor: pointer; }
-.app:active { background: var(--evui-card-active); }
-.app .dot { position: absolute; top: 4px; right: calc(50% - 52px); width: 16px; height: 16px; border-radius: 50%; background: var(--evui-primary); border: 3px solid var(--evui-bg); }
+.icon { flex: none; width: 58px; height: 58px; border-radius: 15px; background: var(--evui-card-active); object-fit: cover; display: block; }
+.icon.big { width: 88px; height: 88px; border-radius: 22px; box-shadow: 0 8px 20px rgba(0, 0, 0, .16); }
+.letter { display: grid; place-items: center; color: #fff; font-size: 38px; font-weight: 700; }
+
+/* 桌面仪表概览卡 + 精致应用磁贴 */
+.dash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.dash-card {
+  display: flex; align-items: center; gap: 14px; padding: 16px 20px; width: 100%; text-align: left;
+  border-radius: var(--evui-radius-card); background: var(--evui-card); border: 1px solid var(--evui-border);
+  color: inherit; cursor: pointer; transition: transform .1s ease, border-color .15s ease, background .15s ease;
+}
+.dash-card:hover { border-color: color-mix(in srgb, var(--evui-primary) 40%, var(--evui-border)); }
+.dash-card:active { transform: scale(.985); background: var(--evui-card-active); }
+.dash-ico {
+  width: 44px; height: 44px; border-radius: 13px; flex: none; display: grid; place-items: center;
+  background: var(--evui-card-active); color: var(--evui-primary);
+}
+.dash-ico.ok { background: color-mix(in srgb, var(--evui-success) 16%, transparent); color: var(--evui-success); }
+.dash-ico.warn { background: color-mix(in srgb, var(--evui-warning) 16%, transparent); color: var(--evui-warning); }
+.dash-ico.danger { background: color-mix(in srgb, var(--evui-danger) 16%, transparent); color: var(--evui-danger); }
+.dash-card strong { display: block; font-size: 16px; line-height: 1.3; }
+.dash-card small { display: block; margin-top: 3px; font-size: 14px; color: var(--evui-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.apps-label { font-size: 14px; font-weight: 600; color: var(--evui-muted); letter-spacing: .4px; padding: 4px 2px 0; }
+.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); gap: 16px; }
+.app {
+  position: relative; display: grid; justify-items: center; align-content: start; gap: 12px;
+  padding: 20px 12px 16px; border: 1px solid transparent; border-radius: calc(var(--evui-radius-card) + 4px);
+  background: color-mix(in srgb, var(--evui-card) 72%, transparent); color: inherit;
+  text-align: center; font-weight: 600; font-size: 16px; cursor: pointer;
+  transition: transform .1s ease, background .14s ease, border-color .14s ease;
+}
+.app:hover { background: var(--evui-card); border-color: var(--evui-border); }
+.app:active { transform: scale(.97); background: var(--evui-card-active); }
+.app .dot { position: absolute; top: 14px; right: 18px; width: 12px; height: 12px; border-radius: 50%; background: var(--evui-primary); box-shadow: 0 0 0 3px var(--evui-card); }
+.app .pin-mark { position: absolute; top: 12px; left: 14px; font-size: 12px; color: var(--evui-muted); opacity: .75; }
 .clip { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .notice { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-radius: var(--evui-radius-card); background: var(--evui-card); border: 1px solid var(--evui-border); }
-.notice.warning { border-color: var(--evui-warning); }
+.notice.warning { border-color: color-mix(in srgb, var(--evui-warning) 55%, var(--evui-border)); background: color-mix(in srgb, var(--evui-warning) 9%, var(--evui-card)); }
+.notice.danger { border-color: color-mix(in srgb, var(--evui-danger) 60%, var(--evui-border)); background: color-mix(in srgb, var(--evui-danger) 11%, var(--evui-card)); }
 .notice > .evui-grow { white-space: pre-line; overflow-wrap: anywhere; }
 
 /* 系统弹窗。比页面亮一层，不描边，里面也不再套框；第二层文字用没有颜色的灰。 */
@@ -84,4 +119,4 @@
 .keys { display: grid; grid-template-columns: repeat(3, 84px); gap: 12px; justify-content: center; }
 .keys .evui-btn { min-height: 68px; padding: 0; font-size: 24px; }
 pre { margin: 0; white-space: pre-wrap; word-break: break-all; font: 14px/1.5 ui-monospace, Menlo, monospace; }
-@media (max-width: 720px) { .bar { padding: 8px 14px; } .bar #tabs { order: 9; flex-basis: 100%; } .bar:has(#tabs) { flex-wrap: wrap; row-gap: 4px; justify-content: flex-end; } .bar:has(#tabs) h1 { flex: 1; } .bar .evui-btn { white-space: nowrap; } .main { padding: 16px; } .apps { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); } .dialog { padding: 24px 20px 20px; } }
+@media (max-width: 720px) { .bar { padding: 8px 14px; } .bar #tabs { order: 9; flex-basis: 100%; } .bar:has(#tabs) { flex-wrap: wrap; row-gap: 4px; justify-content: flex-end; } .bar:has(#tabs) h1 { flex: 1; } .bar .evui-btn { white-space: nowrap; } .main { padding: 16px; } .dash-grid { grid-template-columns: 1fr; } .apps { grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 12px; } .icon.big { width: 72px; height: 72px; border-radius: 18px; } .dialog { padding: 24px 20px 20px; } }

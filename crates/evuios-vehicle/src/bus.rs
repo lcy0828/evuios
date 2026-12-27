@@ -312,10 +312,11 @@ impl Car {
         if order["cmd"] == "raw_write" {
             let (key, value) = (text("key"), text("value"));
             let restore = order["restore"] == true;
+            let bypass_park = order["bypass_park"] == true;
             if !is_valid_raw_signal_name(key) {
                 return Ok(json!({"type": "raw_write_ack", "id": order["id"], "ok": false, "key": key, "reason": "invalid_signal"}));
             }
-            if !restore && !self.is_live_parked().await? {
+            if !restore && !bypass_park && !self.is_live_parked().await? {
                 return Ok(json!({"type": "raw_write_ack", "id": order["id"], "ok": false, "key": key, "reason": "interlock_not_parked"}));
             }
             let before = self.read_raw_one(key).await?;

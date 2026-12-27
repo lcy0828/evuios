@@ -638,11 +638,18 @@ impl VehicleService {
 
     /// Write an arbitrary raw DataValue while parked, recording its prior value in the restore ledger.
     pub async fn raw_write(&self, owner: &str, key: &str, value: &str) -> RawWriteOutcome {
+        self.raw_write_direct(owner, key, value, true).await
+    }
+
+    /// Write an arbitrary raw DataValue with optional park-interlock enforcement (used internally by
+    /// owner-configured car modes and wake-maintain reconciliation), still recording its prior value
+    /// in the crash-safe restore ledger.
+    pub async fn raw_write_direct(&self, owner: &str, key: &str, value: &str, require_park: bool) -> RawWriteOutcome {
         let fail = |outcome| RawWriteOutcome { outcome, prev: None, now: None, ledger_tracked: false };
         if !evpkg_spec::is_valid_raw_signal_name(key) || value.len() > 256 || value.contains(['\0', '\n', '\r']) {
             return fail(Outcome::Rejected { reason: "invalid_signal_or_value".into() });
         }
-        if !self.is_parked() {
+        if require_park && !self.is_parked() {
             return fail(Outcome::Rejected { reason: "interlock_not_parked".into() });
         }
         let rx = {
@@ -654,7 +661,7 @@ impl VehicleService {
                 return fail(Outcome::Rejected { reason: format!("held_by:{holder}") });
             }
             let (tx, rx) = oneshot::channel();
-            g.write_raw(key, value, false, Some(tx));
+            g.write_raw(key, value, false, !require_park, Some(tx));
             rx
         };
         match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
@@ -672,9 +679,9 @@ impl VehicleService {
     }
 
     pub fn release_all(&self) {
-        let owners: Vec<String> = self.inner.lock().unwrap().ledger.entries().values().map(|e| e.owner.clone()).collect();
-        for o in owners {
-            self.release(&o);
+        let mut g = self.inner.lock().unwrap();
+        for (key, value) in g.ledger.release_all() {
+            g.write(&key, &value, true, None);
         }
     }
 
@@ -694,7 +701,7 @@ async fn wait(rx: oneshot::Receiver<Outcome>) -> Outcome {
 impl Inner {
     fn write(&mut self, key: &str, value: &str, restore: bool, done: Option<oneshot::Sender<Outcome>>) {
         if !is_writable(key, value) && done.is_none() {
-            self.write_raw(key, value, restore, None);
+            self.write_raw(key, value, restore, restore, None);
             return;
         }
         let Some((_, link)) = &self.link else { return };
@@ -703,12 +710,15 @@ impl Inner {
         }
     }
 
-    fn write_raw(&mut self, key: &str, value: &str, restore: bool, done: Option<oneshot::Sender<RawWriteOutcome>>) {
+    fn write_raw(&mut self, key: &str, value: &str, restore: bool, bypass_park: bool, done: Option<oneshot::Sender<RawWriteOutcome>>) {
         let Some((_, link)) = &self.link else { return };
         self.command_seq += 1;
         let id = format!("rw{}", self.command_seq);
         if link
-            .send(format!("{}\n", json!({"cmd": "raw_write", "id": id, "key": key, "value": value, "restore": restore})))
+            .send(format!(
+                "{}\n",
+                json!({"cmd": "raw_write", "id": id, "key": key, "value": value, "restore": restore, "bypass_park": bypass_park})
+            ))
             .is_ok()
         {
             self.raw_write_waiters.insert(id, RawWriteWait { key: key.into(), value: value.into(), restore, done });

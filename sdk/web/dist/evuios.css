@@ -77,10 +77,37 @@ button.evui-item:active { background: var(--evui-card-active); }
 .evui-tab[aria-selected="true"], .evui-tab[aria-pressed="true"] { background: var(--evui-card-active); color: var(--evui-text); }
 
 .evui-tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--evui-card-active); color: var(--evui-muted); font-size: 14px; font-weight: 600; white-space: nowrap; }
-.evui-tag-warning { color: var(--evui-warning); }
-.evui-tag-danger { color: var(--evui-danger); }
-.evui-tag-success { color: var(--evui-success); }
+.evui-tag-warning { color: var(--evui-warning); background: color-mix(in srgb, var(--evui-warning) 14%, transparent); }
+.evui-tag-danger { color: var(--evui-danger); background: color-mix(in srgb, var(--evui-danger) 15%, transparent); }
+.evui-tag-success { color: var(--evui-success); background: color-mix(in srgb, var(--evui-success) 15%, transparent); }
 .evui-empty { padding: 48px 24px; text-align: center; color: var(--evui-muted); }
+
+/* 分段胶囊选择器：适合 2–4 档车机一触即达切换，替代笨重下拉框。 */
+.evui-seg {
+  display: inline-flex; align-items: center; gap: 3px; padding: 3px;
+  border-radius: calc(var(--evui-radius-btn) + 2px);
+  background: var(--evui-card-active); border: 1px solid var(--evui-border);
+}
+.evui-seg-btn {
+  min-height: 40px; padding: 0 14px; border: 0; border-radius: var(--evui-radius-btn);
+  background: transparent; color: var(--evui-muted); font-size: 15px; font-weight: 600;
+  white-space: nowrap; cursor: pointer; transition: background .14s ease, color .14s ease, box-shadow .14s ease;
+}
+.evui-seg-btn[aria-pressed="true"] {
+  background: var(--evui-primary); color: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .2);
+}
+.evui-seg-btn:disabled { opacity: .45; cursor: default; }
+
+/* 状态指示圆点与仪表概览卡 */
+.evui-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--evui-muted); }
+.evui-dot.ok { background: var(--evui-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--evui-success) 22%, transparent); }
+.evui-dot.warn { background: var(--evui-warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--evui-warning) 22%, transparent); }
+.evui-dot.danger { background: var(--evui-danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--evui-danger) 24%, transparent); }
+.evui-danger-card {
+  background: color-mix(in srgb, var(--evui-danger) 8%, var(--evui-card));
+  border: 1px solid color-mix(in srgb, var(--evui-danger) 30%, var(--evui-border));
+  border-radius: var(--evui-radius-card); padding: 18px 20px;
+}
 
 /* 手机：文字留够宽度，放不下的按钮换到下一行。 */
 @media (max-width: 640px) {

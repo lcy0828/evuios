@@ -137,6 +137,27 @@ impl Default for StatusBarConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModePersistPolicy {
+    /// Active for the current session only; never re-applied after sleep or UI reload.
+    #[default]
+    Session,
+    /// Re-applied across sleep/wake and QtCar reloads for 24 hours, then automatically pruned.
+    Hours24,
+    /// Re-applied across sleep/wake and QtCar reloads until the owner disables it.
+    Always,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedModeEntry {
+    pub value: String,
+    #[serde(default)]
+    pub policy: ModePersistPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -170,6 +191,12 @@ pub struct Settings {
     pub withdrawn: BTreeMap<String, String>,
     /// App -> individually restricted sensitive vehicle signal IDs (overrides category grant).
     pub denied_vehicle_signals: BTreeMap<String, BTreeSet<String>>,
+    /// Owner-configured engineering & scene mode persistence targets (`mode_id -> entry`).
+    pub car_modes: BTreeMap<String, PersistedModeEntry>,
+    /// Per-app override for whether an icon is placed in the car's own app drawer.
+    pub launcher_icons: BTreeMap<String, bool>,
+    /// Whether hidden bundled apps (e.g. `evui.automation`, `evui.trips`) are shown again.
+    pub show_hidden_apps: bool,
 }
 
 impl Default for Settings {
@@ -195,6 +222,9 @@ impl Default for Settings {
             background_off: BTreeSet::new(),
             withdrawn: BTreeMap::new(),
             denied_vehicle_signals: BTreeMap::new(),
+            car_modes: BTreeMap::new(),
+            launcher_icons: BTreeMap::new(),
+            show_hidden_apps: false,
         }
     }
 }
@@ -218,6 +248,7 @@ impl Settings {
         self.background_off.remove(app_id);
         self.withdrawn.remove(app_id);
         self.denied_vehicle_signals.remove(app_id);
+        self.launcher_icons.remove(app_id);
         self.statusbar.hidden_items.remove(app_id);
         self.statusbar.hidden_items.remove(&format!("app:{app_id}"));
         self.home.take_if(|h| h == app_id);

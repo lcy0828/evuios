@@ -126,6 +126,7 @@ pub struct Core {
     pub links: crate::to_phone::Links,
     pub logs: crate::logs::Logs,
     pub launcher: crate::launcher::Health,
+    pub modes: crate::modes::ModeKeeper,
     pub statusbar: crate::statusbar::StatusBar,
     pub updates: crate::updates::Updates,
     pub usage: crate::usage::Usage,
@@ -209,6 +210,7 @@ impl Core {
             links: crate::to_phone::Links::default(),
             logs: crate::logs::Logs::default(),
             launcher: crate::launcher::Health::default(),
+            modes: crate::modes::ModeKeeper::default(),
             statusbar: crate::statusbar::StatusBar::default(),
             updates: crate::updates::Updates::default(),
             usage: crate::usage::Usage::default(),
@@ -250,6 +252,12 @@ impl Core {
     /// Official means signed with the official key, not named like it.
     pub fn is_official(&self, app_id: &str) -> bool {
         self.apps.get(app_id).is_some_and(|a| a.official)
+    }
+
+    /// Bundled apps marked `hidden` in `preinstalled.json` remain out of sight until explicitly
+    /// revealed in Advanced settings (`show_hidden_apps`).
+    pub fn is_app_hidden(&self, app_id: &str) -> bool {
+        !self.settings.read(|s| s.show_hidden_apps) && self.preinstalled.is_hidden(app_id)
     }
 
     // ------------------------------------------------------------ permissions

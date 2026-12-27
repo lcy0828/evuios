@@ -435,9 +435,17 @@ pub async fn halt_programs(core: &Core, app_id: &str) {
 /// Icon and background parts, according to what is installed and allowed.
 pub fn activate(core: &Arc<Core>, app_id: &str) {
     let (Some(m), Some(dir)) = (core.apps.manifest(app_id), core.apps.dir(app_id)) else { return };
+    if core.is_app_hidden(app_id) {
+        if !core.cfg.dev {
+            launcher::remove_app(app_id);
+        }
+        return;
+    }
     if !core.cfg.dev {
-        if !core.preinstalled.is_in_settings(app_id) {
+        if launcher::wants_icon(core, &m) {
             launcher::put_app(&m, &dir, core.port());
+        } else {
+            launcher::remove_app(app_id);
         }
         for s in core.settings.read(|s| s.shortcuts.get(app_id).cloned().unwrap_or_default()) {
             launcher::put_shortcut(app_id, &s, core.port());
@@ -584,6 +592,9 @@ pub struct Preinstalled {
     upgrade_channels: BTreeSet<String>,
     /// So is this. It is opened from the settings, and has no icon of its own.
     in_settings: BTreeSet<String>,
+    /// Bundled apps kept in the repository/data but hidden from default UI & launcher unless the
+    /// owner explicitly enables them in Advanced settings.
+    hidden: BTreeSet<String>,
     /// What the owner removes stays away, and like everything else in the bundled source it is offered in
     /// the store.
     once: BTreeSet<String>,
@@ -597,6 +608,14 @@ impl Preinstalled {
 
     pub fn is_in_settings(&self, app_id: &str) -> bool {
         self.in_settings.contains(app_id)
+    }
+
+    pub fn is_hidden(&self, app_id: &str) -> bool {
+        self.hidden.contains(app_id)
+    }
+
+    pub fn hidden_ids(&self) -> Vec<String> {
+        self.hidden.iter().cloned().collect()
     }
 
     pub fn upgrade_channel(&self, app_id: &str) -> bool {
@@ -640,6 +659,9 @@ pub async fn install_bundled(core: &Arc<Core>) {
     let ids: BTreeSet<String> =
         core.sources.offers().into_iter().filter(|o| o.source_url == url && o.official).map(|o| o.entry.manifest.app_id).collect();
     for id in ids {
+        if core.is_app_hidden(&id) {
+            continue;
+        }
         let Some(o) = find_offer(core, &id, &url) else { continue };
         let once = core.preinstalled.once.contains(&id) && !core.settings.read(|s| s.bundled.contains(&id));
         let wanted = match core.apps.get(&id) {

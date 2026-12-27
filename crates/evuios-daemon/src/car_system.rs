@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DiskUsageInfo {
@@ -41,8 +41,42 @@ pub struct OtaCacheStatus {
     pub installing: bool,
     pub files: usize,
     pub bytes: u64,
+    pub firmware_bytes: u64,
+    pub maps_bytes: u64,
+    pub games_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScreenshotResult {
+    pub saved_path: String,
+    pub local_path: String,
+    pub usb: bool,
+    pub size_kb: u64,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvuiHotspotState {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub ssid: String,
+    #[serde(default)]
+    pub channel: u8,
+    #[serde(default)]
+    pub frequency_mhz: u32,
+    #[serde(default)]
+    pub share_cellular_active: bool,
+    #[serde(default)]
+    pub client_count: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +140,180 @@ fn statvfs_usage(path: &Path) -> DiskUsageInfo {
             used_gb: (used * 10.0).round() / 10.0,
             free_gb: (free * 10.0).round() / 10.0,
         }
+    }
+}
+
+/// Read cumulative CPU `(total, idle)` jiffies from `<system>/proc/stat` (zero forks).
+pub fn read_cpu_stat(system: &Path) -> Option<(u64, u64)> {
+    let txt = fs::read_to_string(system.join("proc/stat")).ok()?;
+    let line = txt.lines().find(|l| l.starts_with("cpu "))?;
+    let mut vals = line.split_whitespace().skip(1).filter_map(|t| t.parse::<u64>().ok());
+    let user = vals.next()?;
+    let nice = vals.next()?;
+    let sys = vals.next()?;
+    let idle = vals.next()?;
+    let iowait = vals.next().unwrap_or(0);
+    let irq = vals.next().unwrap_or(0);
+    let softirq = vals.next().unwrap_or(0);
+    let steal = vals.next().unwrap_or(0);
+    let total = user
+        .saturating_add(nice)
+        .saturating_add(sys)
+        .saturating_add(idle)
+        .saturating_add(iowait)
+        .saturating_add(irq)
+        .saturating_add(softirq)
+        .saturating_add(steal);
+    Some((total, idle.saturating_add(iowait)))
+}
+
+/// Read the live shared state written by the standalone `evui.hotspot` daemon.
+pub fn read_evui_hotspot_state(run_root: &Path, installed: bool) -> EvuiHotspotState {
+    if !installed {
+        return EvuiHotspotState::default();
+    }
+    let candidates = [
+        run_root.join("hotspot/state.json"),
+        PathBuf::from("/run/evuios/hotspot/state.json"),
+    ];
+    for p in candidates {
+        let Ok(raw) = fs::read_to_string(&p) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
+        let state = v["state"].as_str().unwrap_or("off").to_owned();
+        let pid = v["pid"].as_u64().unwrap_or(0) as i32;
+        // Verify process liveness if pid > 0 and we are inspecting the real host runtime.
+        let pid_alive = pid <= 0 || unsafe { libc::kill(pid, 0) == 0 };
+        let running = pid_alive && !matches!(state.as_str(), "" | "stopped");
+        let client_count = v["leases"].as_array().map_or(0, Vec::len);
+        return EvuiHotspotState {
+            available: true,
+            running,
+            state: if running { state } else { "off".into() },
+            message: v["message"].as_str().unwrap_or("").to_owned(),
+            ssid: v["ssid"].as_str().unwrap_or("").to_owned(),
+            channel: v["channel"].as_u64().unwrap_or(0) as u8,
+            frequency_mhz: v["frequency_mhz"].as_u64().unwrap_or(0) as u32,
+            share_cellular_active: running && v["share_cellular_active"] == true,
+            client_count: if running { client_count } else { 0 },
+        };
+    }
+    EvuiHotspotState {
+        available: true,
+        running: false,
+        state: "off".into(),
+        message: "车机热点未开启".into(),
+        ..Default::default()
+    }
+}
+
+/// Atomically enqueue a UI command JSON for the standalone `evui.hotspot` daemon.
+pub fn send_evui_hotspot_request(data_dir: &Path, payload: &serde_json::Value) -> Result<(), String> {
+    let files_dir = data_dir.join("files");
+    fs::create_dir_all(&files_dir).map_err(|e| format!("无法准备热点控制目录：{e}"))?;
+    let tmp = files_dir.join(format!("request.tmp.{}", std::process::id()));
+    let dst = files_dir.join("request.json");
+    let body = serde_json::to_vec(payload).map_err(|e| format!("热点指令编码失败：{e}"))?;
+    fs::write(&tmp, body).map_err(|e| format!("写入热点指令失败：{e}"))?;
+    fs::rename(&tmp, &dst).map_err(|e| format!("提交热点指令失败：{e}"))?;
+    Ok(())
+}
+
+/// Capture a lossless full-screen PNG of the car display (`DISPLAY=:0.0`), preferring a writable
+/// USB drive under `EvuiOS_Screenshots/` and always keeping a local copy under `store_root/screenshots/`.
+pub fn capture_screenshot(system: &Path, store_root: &Path) -> Result<ScreenshotResult, String> {
+    let shot_dir = store_root.join("screenshots");
+    fs::create_dir_all(&shot_dir).map_err(|e| format!("无法创建截图目录：{e}"))?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let filename = format!("evuios_{ts}.png");
+    let local_dst = shot_dir.join(&filename);
+
+    let mut captured = false;
+    let imlib = system.join("usr/bin/imlib2_grab");
+    if imlib.is_file() {
+        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".into());
+        let ok = Command::new(&imlib)
+            .env("DISPLAY", display)
+            .arg(&local_dst)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok && fs::metadata(&local_dst).is_ok_and(|m| m.len() > 0) {
+            captured = true;
+        }
+    }
+    if !captured {
+        let tesla_shot = system.join("usr/local/bin/screenshot");
+        if tesla_shot.is_file() {
+            let tag = format!("evuios-{ts}");
+            let _ = Command::new(&tesla_shot).arg(&tag).output();
+            let dir = system.join("home/tesla/.Tesla/data/screenshots");
+            if let Ok(entries) = fs::read_dir(dir) {
+                let found = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(&tag) && n.ends_with(".png")));
+                if let Some(src) = found
+                    && fs::copy(&src, &local_dst).is_ok()
+                    && fs::metadata(&local_dst).is_ok_and(|m| m.len() > 0)
+                {
+                    captured = true;
+                }
+            }
+        }
+    }
+    if !captured {
+        return Err("截屏失败：当前环境未找到 imlib2_grab / screenshot 或 X11 尚未就绪".into());
+    }
+
+    let bytes = fs::metadata(&local_dst).map(|m| m.len()).unwrap_or(0);
+    let size_kb = bytes.div_ceil(1024);
+
+    // Try copying to the first writable USB mount under `system_root`.
+    let mut usb_candidates: Vec<PathBuf> = vec![system.join("mnt/usb"), system.join("mnt/lightshow")];
+    for parent in ["mnt/media", "media"] {
+        if let Ok(entries) = fs::read_dir(system.join(parent)) {
+            for e in entries.flatten() {
+                if e.path().is_dir() {
+                    usb_candidates.push(e.path());
+                }
+            }
+        }
+    }
+    let mut usb_saved: Option<PathBuf> = None;
+    for dir in usb_candidates {
+        if !dir.is_dir() {
+            continue;
+        }
+        let target_dir = dir.join("EvuiOS_Screenshots");
+        if fs::create_dir_all(&target_dir).is_ok() {
+            let dst = target_dir.join(&filename);
+            if fs::copy(&local_dst, &dst).is_ok() {
+                usb_saved = Some(dst);
+                break;
+            }
+        }
+    }
+
+    let local_str = local_dst.display().to_string();
+    if let Some(usb_path) = usb_saved {
+        let usb_str = usb_path.display().to_string();
+        Ok(ScreenshotResult {
+            saved_path: usb_str.clone(),
+            local_path: local_str,
+            usb: true,
+            size_kb,
+            message: format!("截图已保存至 U 盘：{usb_str}（{size_kb} KB）"),
+        })
+    } else {
+        Ok(ScreenshotResult {
+            saved_path: local_str.clone(),
+            local_path: local_str.clone(),
+            usb: false,
+            size_kb,
+            message: format!("未检测到可写 U 盘，截图已保存在车机：{local_str}（{size_kb} KB）"),
+        })
     }
 }
 
@@ -412,30 +620,58 @@ pub fn ota_is_installing(system: &Path) -> bool {
     active
 }
 
+/// Separate map and game staging subdirectories under `system_root` (reported in OTA details).
+const OTA_MAP_DIRS: &[&str] = &[
+    "var/spool/ota/maps",
+    "var/spool/maps",
+];
+const OTA_GAME_DIRS: &[&str] = &[
+    "var/spool/ota/games",
+    "var/spool/games",
+];
+
 /// Inspect residual OTA cache status directly without PlaidBox toolbox.
 pub fn ota_cache_status(system: &Path) -> OtaCacheStatus {
     let dirs: Vec<PathBuf> = OTA_CACHE_DIRS.iter().map(|rel| system.join(rel)).filter(|p| is_real_dir(p)).collect();
-    let base_exists = is_real_dir(&system.join("var/spool/ota")) || !dirs.is_empty();
+    let map_dirs: Vec<PathBuf> = OTA_MAP_DIRS.iter().map(|rel| system.join(rel)).filter(|p| is_real_dir(p)).collect();
+    let game_dirs: Vec<PathBuf> = OTA_GAME_DIRS.iter().map(|rel| system.join(rel)).filter(|p| is_real_dir(p)).collect();
+    let base_exists = is_real_dir(&system.join("var/spool/ota")) || !dirs.is_empty() || !map_dirs.is_empty() || !game_dirs.is_empty();
     if !base_exists {
         return OtaCacheStatus {
             supported: false,
             installing: false,
             files: 0,
             bytes: 0,
+            firmware_bytes: 0,
+            maps_bytes: 0,
+            games_bytes: 0,
             reason: Some("这台车没有发现可清理的系统升级缓存目录".into()),
         };
     }
     let mut files = 0usize;
-    let mut bytes = 0u64;
+    let mut firmware_bytes = 0u64;
+    let mut maps_bytes = 0u64;
+    let mut games_bytes = 0u64;
     let mut active = OTA_ACTIVE_MARKERS.iter().any(|m| system.join(m).exists());
     for d in &dirs {
-        scan_dir(d, &mut files, &mut bytes, &mut active);
+        scan_dir(d, &mut files, &mut firmware_bytes, &mut active);
     }
+    let mut extra_files = 0usize;
+    for d in &map_dirs {
+        scan_dir(d, &mut extra_files, &mut maps_bytes, &mut active);
+    }
+    for d in &game_dirs {
+        scan_dir(d, &mut extra_files, &mut games_bytes, &mut active);
+    }
+    let bytes = firmware_bytes.saturating_add(maps_bytes).saturating_add(games_bytes);
     OtaCacheStatus {
         supported: true,
         installing: active,
         files,
         bytes,
+        firmware_bytes,
+        maps_bytes,
+        games_bytes,
         reason: active.then(|| "车机正在准备或安装系统升级，当前不能清理缓存".into()),
     }
 }
@@ -648,5 +884,76 @@ mod tests {
         assert!(execute_car_restart(&root, CarRestartKind::FullReboot).is_ok());
         assert_eq!(fs::read_to_string(&log).unwrap(), "sv restart qtcar\nreboot\n");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn screenshot_captures_locally_and_copies_to_usb_when_present() {
+        let sys = temp_root("shot-sys");
+        let store = temp_root("shot-store");
+        assert!(capture_screenshot(&sys, &store).is_err());
+
+        put_script(&sys, "usr/bin/imlib2_grab", "printf '\\211PNG\\r\\n\\032\\nFAKEPNG' > \"$1\"");
+        let r1 = capture_screenshot(&sys, &store).expect("local fallback screenshot");
+        assert!(!r1.usb && Path::new(&r1.local_path).is_file() && r1.size_kb >= 1);
+
+        // Attach writable USB mount under system_root/mnt/usb
+        fs::create_dir_all(sys.join("mnt/usb")).unwrap();
+        let r2 = capture_screenshot(&sys, &store).expect("usb screenshot");
+        assert!(r2.usb && r2.saved_path.contains("EvuiOS_Screenshots") && Path::new(&r2.saved_path).is_file());
+
+        let _ = fs::remove_dir_all(sys);
+        let _ = fs::remove_dir_all(store);
+    }
+
+    #[test]
+    fn ota_cache_reports_split_firmware_maps_and_games_bytes() {
+        let root = temp_root("ota-split");
+        fs::create_dir_all(root.join("var/spool/ota/downloads")).unwrap();
+        fs::create_dir_all(root.join("var/spool/ota/maps")).unwrap();
+        fs::create_dir_all(root.join("var/spool/ota/games")).unwrap();
+        fs::write(root.join("var/spool/ota/downloads/fw.tar"), vec![1u8; 4096]).unwrap();
+        fs::write(root.join("var/spool/ota/maps/cn.pak"), vec![2u8; 8192]).unwrap();
+        fs::write(root.join("var/spool/ota/games/cuphead.pak"), vec![3u8; 2048]).unwrap();
+
+        let st = ota_cache_status(&root);
+        assert!(st.supported);
+        assert_eq!(st.firmware_bytes, 4096);
+        assert_eq!(st.maps_bytes, 8192);
+        assert_eq!(st.games_bytes, 2048);
+        assert_eq!(st.bytes, 4096 + 8192 + 2048);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn evui_hotspot_state_and_request_ipc_work() {
+        let run = temp_root("hs-run");
+        let data = temp_root("hs-data");
+        assert!(!read_evui_hotspot_state(&run, false).available);
+
+        fs::create_dir_all(run.join("hotspot")).unwrap();
+        fs::write(
+            run.join("hotspot/state.json"),
+            serde_json::json!({
+                "pid": std::process::id(),
+                "state": "ready",
+                "message": "热点运行中（5 GHz）",
+                "ssid": "EvuiOS-5G",
+                "channel": 36,
+                "frequency_mhz": 5180,
+                "share_cellular_active": true,
+                "leases": ["10.77.0.2", "10.77.0.3"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let st = read_evui_hotspot_state(&run, true);
+        assert!(st.available && st.running && st.state == "ready" && st.share_cellular_active && st.client_count == 2);
+
+        send_evui_hotspot_request(&data, &serde_json::json!({"do": "set_enabled", "enabled": false})).unwrap();
+        let req = fs::read_to_string(data.join("files/request.json")).unwrap();
+        assert!(req.contains("set_enabled"));
+
+        let _ = fs::remove_dir_all(run);
+        let _ = fs::remove_dir_all(data);
     }
 }

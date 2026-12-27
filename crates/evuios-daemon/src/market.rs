@@ -63,6 +63,9 @@ pub fn list(core: &Core, icon: impl Fn(&str, &str) -> Option<String>) -> Value {
     json!({
         "offers": core.sources.offers().into_iter().filter(|o| {
             let id = &o.entry.manifest.app_id;
+            if core.is_app_hidden(id) {
+                return false;
+            }
             !core.preinstalled.is_in_settings(id) || apps.get(id).is_some_and(|a| o.official && o.updates(a))
         }).map(offer).collect::<Vec<_>>(),
         "sources": core.sources.list().iter().map(|s| source_view(core, s)).collect::<Vec<_>>(),

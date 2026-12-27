@@ -112,6 +112,29 @@ fn seed_raw_signals() -> BTreeMap<String, (String, String, String)> {
         ("CenterDisplay", "GUI_blindspotCameraShowing", "bool", "false"),
         ("CenterDisplay", "GUI_backupCameraShowing", "bool", "false"),
         ("CenterDisplay", "GUI_otaBlocked", "bool", "false"),
+        ("CenterDisplay", "GUI_softwareUpdateVersion", "string", "2026.26.200.12"),
+        ("CenterDisplay", "GUI_softwareUpdateStatus", "enum", "Available"),
+        ("CenterDisplay", "GUI_softwareUpdateState", "enum", "Downloading"),
+        ("CenterDisplay", "GUI_softwareUpdatePackageDownloadProgress", "int", "42"),
+        ("CenterDisplay", "GUI_softwareUpdateScheduled", "bool", "false"),
+        ("CenterDisplay", "GUI_softwareUpdateGatewayInProgress", "bool", "false"),
+        ("CenterDisplay", "GUI_serviceMode", "bool", "false"),
+        ("CenterDisplay", "GUI_serviceModePlus", "bool", "false"),
+        ("CenterDisplay", "GUI_developerMode", "bool", "false"),
+        ("CenterDisplay", "GUI_debugToolsMenu", "bool", "false"),
+        ("CenterDisplay", "GUI_dasDebugOn", "bool", "false"),
+        ("CenterDisplay", "GUI_chromiumDebugLogsEnabled", "bool", "false"),
+        ("CenterDisplay", "GUI_showroomMode", "bool", "false"),
+        ("CenterDisplay", "GUI_screenCleaningMode", "bool", "false"),
+        ("CenterDisplay", "GUI_arcadePassengerPlayAllowed", "bool", "false"),
+        ("CenterDisplay", "FEATURE_disablePassengerPlay", "bool", "true"),
+        ("CenterDisplay", "FEATURE_ignorePassengerPlaySeatSensor", "bool", "false"),
+        ("CenterDisplay", "GUI_theaterIsLimitedToAudioOnly", "bool", "true"),
+        ("CenterDisplay", "GUI_rearTheaterIsLimitedToAudioOnly", "bool", "true"),
+        ("CenterDisplay", "GUI_browserIsLimitedToAudioOnly", "bool", "true"),
+        ("CenterDisplay", "GUI_007Mode", "bool", "false"),
+        ("CenterDisplay", "GUI_factoryMode", "bool", "false"),
+        ("CenterDisplay", "GUI_factoryModeLimitOverride", "bool", "false"),
         ("CenterDisplay", "GUI_timeZoneId", "string", "Asia/Shanghai"),
         ("CenterDisplay", "GUI_ambientLightBrightness", "int", "65"),
         ("CenterDisplay", "GUI_windowRequest", "int", "0"),
@@ -360,7 +383,8 @@ impl Car {
         if m["cmd"] == "raw_write" {
             let value = m["value"].as_str().unwrap_or_default().to_owned();
             let restore = m["restore"] == true;
-            if !restore && !parked {
+            let bypass_park = m["bypass_park"] == true;
+            if !restore && !bypass_park && !parked {
                 return json!({"type": "raw_write_ack", "id": m["id"], "ok": false, "key": now, "reason": "interlock_not_parked"});
             }
             let prev = self.raw.get(&now).map(|e| e.2.clone());

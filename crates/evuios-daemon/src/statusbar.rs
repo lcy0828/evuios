@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 use crate::bus::To;
 use crate::core::Core;
 use crate::state::{StatusBarAnchor, StatusBarConfig, StatusBarStyle};
-use crate::{api, car_system, media, power};
+use crate::{api, car_system, media, modes, power};
 
 /// Minimum time a dynamic HUD slot retains its peak width before shrinking, preventing jitter.
 const WIDTH_HOLD: Duration = Duration::from_secs(3);
@@ -110,12 +110,20 @@ struct NetSample {
     kbps: u32,
 }
 
+struct CpuSample {
+    at: Instant,
+    total: u64,
+    idle: u64,
+    percent: u8,
+}
+
 #[derive(Default)]
 struct Inner {
     items: BTreeMap<String, AppBarItem>,
     fullscreen: bool,
     width_locks: BTreeMap<String, WidthLock>,
     net_sample: Option<NetSample>,
+    cpu_sample: Option<CpuSample>,
     health: StatusBarHealth,
     crash_times: VecDeque<Instant>,
     child_pid: Option<u32>,
@@ -243,6 +251,30 @@ impl StatusBar {
         }
         Some(kbps)
     }
+
+    /// Reads CPU busy percentage from `/proc/stat` deltas only when system HUD is on and display is awake.
+    fn sample_cpu_percent(&self, sys_root: &Path, now: Instant) -> Option<u8> {
+        let (total, idle) = car_system::read_cpu_stat(sys_root)?;
+        let mut g = self.inner.lock().unwrap();
+        let percent = match &g.cpu_sample {
+            Some(prev) => {
+                let dt = now.duration_since(prev.at).as_secs_f64();
+                let d_total = total.saturating_sub(prev.total);
+                let d_idle = idle.saturating_sub(prev.idle);
+                if dt >= 0.4 && d_total > 0 {
+                    let busy = d_total.saturating_sub(d_idle) as f64;
+                    ((busy / d_total as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+                } else {
+                    prev.percent
+                }
+            }
+            None => 0,
+        };
+        if g.cpu_sample.as_ref().is_none_or(|p| now.duration_since(p.at) >= Duration::from_millis(400)) {
+            g.cpu_sample = Some(CpuSample { at: now, total, idle, percent });
+        }
+        Some(percent)
+    }
 }
 
 /// Sanitize and validate an app-submitted status bar label/detail.
@@ -339,18 +371,26 @@ pub fn snapshot(core: &Core) -> Value {
     };
 
     let watching: Vec<String> = media::watching(core).into_iter().map(str::to_owned).collect();
+    let mode_summary = core.modes.active_summary(core);
     let keep_awake = core.awake.get();
     let ledger_count = core.vehicle.ledger_entries().len();
+    let hotspot_installed = core.apps.get("evui.hotspot").is_some();
+    let evui_hotspot = car_system::read_evui_hotspot_state(&core.cfg.run_root, hotspot_installed);
     let sys_snap = if display_on && (cfg.show_hud_sys || !cfg.hidden_items.contains("system.tailscale")) {
         Some(car_system::collect_system_snapshot(&core.cfg.store_root, &core.cfg.system_root))
     } else {
         None
     };
     let tailscale_ip = sys_snap.as_ref().and_then(|s| s.tailscale_ip.clone());
-    let hotspot_supported = car_system::oem_hotspot_supported(&core.cfg.system_root);
-    let hotspot_on = sys_snap.as_ref().map(|s| s.oem_hotspot_enabled).unwrap_or_else(|| {
-        hotspot_supported && car_system::query_oem_hotspot_enabled(&core.cfg.system_root)
-    });
+    let oem_hotspot_supported = !hotspot_installed && car_system::oem_hotspot_supported(&core.cfg.system_root);
+    let oem_hotspot_on = if oem_hotspot_supported {
+        sys_snap
+            .as_ref()
+            .map(|s| s.oem_hotspot_enabled)
+            .unwrap_or_else(|| car_system::query_oem_hotspot_enabled(&core.cfg.system_root))
+    } else {
+        false
+    };
 
     let mut bar_items: Vec<BarItemView> = Vec::new();
     let mut all_items: Vec<Value> = Vec::new();
@@ -367,6 +407,32 @@ pub fn snapshot(core: &Core) -> Value {
             label,
             detail: Some(detail),
             tone: "danger".into(),
+            dot: true,
+            tabular: false,
+            min_width_px: w,
+            badge: None,
+            app_id: None,
+        });
+    }
+
+    // 1b. Active engineering / factory / showroom mode indicator.
+    // Factory Mode is NEVER hideable so the owner always has an X11 escape hatch above Factory UI.
+    all_items.push(json!({
+        "id": "system.modes",
+        "title": "工程/场景模式指示",
+        "hidden": cfg.hidden_items.contains("system.modes"),
+    }));
+    if let Some(label) = &mode_summary.primary_label
+        && (mode_summary.factory_active || !cfg.hidden_items.contains("system.modes"))
+    {
+        let w = core.statusbar.stabilize_width("system.modes", estimate_item_width_px(label, true, true, false), now);
+        bar_items.push(BarItemView {
+            id: "system.modes".into(),
+            kind: if mode_summary.factory_active { "privacy" } else { "system" }.into(),
+            icon: "wrench".into(),
+            label: label.clone(),
+            detail: Some(format!("当前已开启：{}（点击快捷面板可一键退出）", mode_summary.active_titles.join("、"))),
+            tone: mode_summary.primary_tone.into(),
             dot: true,
             tabular: false,
             min_width_px: w,
@@ -425,6 +491,40 @@ pub fn snapshot(core: &Core) -> Value {
             min_width_px: w,
             badge: None,
             app_id: Some(k.app_id.clone()),
+        });
+    }
+
+    all_items.push(json!({
+        "id": "system.hotspot",
+        "title": "车机热点状态",
+        "hidden": cfg.hidden_items.contains("system.hotspot"),
+    }));
+    if evui_hotspot.available
+        && evui_hotspot.state == "ready"
+        && !cfg.hidden_items.contains("system.hotspot")
+    {
+        let label = if evui_hotspot.client_count > 0 {
+            format!("热点 {}", evui_hotspot.client_count)
+        } else {
+            "热点".into()
+        };
+        let w = core.statusbar.stabilize_width("system.hotspot", estimate_item_width_px(&label, true, true, false), now);
+        bar_items.push(BarItemView {
+            id: "system.hotspot".into(),
+            kind: "system".into(),
+            icon: "wifi".into(),
+            label,
+            detail: Some(format!(
+                "车机热点 {}{}",
+                evui_hotspot.ssid,
+                if evui_hotspot.share_cellular_active { " · 共享车机流量" } else { " · 仅局域网" }
+            )),
+            tone: if evui_hotspot.share_cellular_active { "ok" } else { "neutral" }.into(),
+            dot: evui_hotspot.share_cellular_active,
+            tabular: false,
+            min_width_px: w,
+            badge: None,
+            app_id: Some("evui.hotspot".into()),
         });
     }
 
@@ -507,24 +607,40 @@ pub fn snapshot(core: &Core) -> Value {
 
     if cfg.show_hud_sys && display_on {
         let mut parts = Vec::new();
-        let mut hot = false;
+        let mut tone = "neutral";
+        if let Some(cpu) = core.statusbar.sample_cpu_percent(&core.cfg.system_root, now) {
+            if cpu >= 80 {
+                tone = "danger";
+            } else if cpu >= 50 {
+                tone = "warning";
+            }
+            parts.push(format!("CPU {cpu}%"));
+        }
         if let Some(temp) = sys_snap.as_ref().and_then(|s| s.cpu_temp_c) {
-            hot = temp >= 82.0;
+            if temp >= 82.0 && tone != "danger" {
+                tone = "warning";
+            }
             parts.push(format!("{temp:.0}°C"));
+        }
+        if let Some(s) = &sys_snap
+            && s.mem_total_gb > 0.1
+        {
+            let mem_pct = ((s.mem_used_gb / s.mem_total_gb) * 100.0).round().clamp(0.0, 100.0) as u8;
+            parts.push(format!("RAM {mem_pct}%"));
         }
         if let Some(kbps) = core.statusbar.sample_rx_kbps(&core.cfg.system_root, now) {
             parts.push(format_rate_kbps(kbps));
         }
         if !parts.is_empty() {
-            let label = parts.join(" ");
+            let label = parts.join(" · ");
             let w = core.statusbar.stabilize_width("hud.sys", estimate_item_width_px(&label, false, false, false), now);
             bar_items.push(BarItemView {
                 id: "hud.sys".into(),
                 kind: "hud".into(),
                 icon: "cpu".into(),
                 label,
-                detail: Some("处理器温度与实时下行".into()),
-                tone: if hot { "warning" } else { "neutral" }.into(),
+                detail: Some("处理器负载、温度、内存与实时下行".into()),
+                tone: tone.into(),
                 dot: false,
                 tabular: true,
                 min_width_px: w,
@@ -548,12 +664,48 @@ pub fn snapshot(core: &Core) -> Value {
             danger: true,
         });
     }
-    if hotspot_supported {
+    if mode_summary.any_active {
+        controls.push(PanelControl {
+            id: "exit_modes".into(),
+            title: if mode_summary.factory_active { "立即退出工厂模式" } else { "退出全部工程与场景模式" }.into(),
+            subtitle: format!("当前已开启：{}", mode_summary.active_titles.join("、")),
+            on: true,
+            requires_park: false,
+            disabled: false,
+            disabled_reason: None,
+            danger: true,
+        });
+    }
+    if evui_hotspot.available {
+        let on = matches!(evui_hotspot.state.as_str(), "ready" | "starting");
+        let sub = if evui_hotspot.state == "ready" {
+            format!(
+                "{} · 已连 {} 台{}",
+                evui_hotspot.ssid,
+                evui_hotspot.client_count,
+                if evui_hotspot.share_cellular_active { " · 共享流量" } else { "" }
+            )
+        } else if !evui_hotspot.message.is_empty() {
+            evui_hotspot.message.clone()
+        } else {
+            "点击一键开启 5 GHz 车机热点".into()
+        };
+        controls.push(PanelControl {
+            id: "toggle_hotspot".into(),
+            title: "车机热点".into(),
+            subtitle: sub,
+            on,
+            requires_park: false,
+            disabled: false,
+            disabled_reason: None,
+            danger: false,
+        });
+    } else if oem_hotspot_supported {
         controls.push(PanelControl {
             id: "toggle_hotspot".into(),
             title: "原厂热点".into(),
-            subtitle: if hotspot_on { "已开启" } else { "点击通过原车接口开启" }.into(),
-            on: hotspot_on,
+            subtitle: if oem_hotspot_on { "已开启" } else { "点击通过原车接口开启" }.into(),
+            on: oem_hotspot_on,
             requires_park: false,
             disabled: false,
             disabled_reason: None,
@@ -600,8 +752,13 @@ pub fn snapshot(core: &Core) -> Value {
     });
 
     let mut apps = vec![PanelApp { app_id: "evuios".into(), title: "EvuiOS 首页".into(), target: "/".into() }];
-    for (id, title) in [("evui.sentry-viewer", "哨兵记录仪"), ("evui.remote", "远程"), ("evui.connect", "EVUI 投屏")] {
-        if core.apps.get(id).is_some() {
+    for (id, title) in [
+        ("evui.connect", "EVUI 投屏"),
+        ("evui.sentry-viewer", "哨兵记录仪"),
+        ("evui.hotspot", "车机热点"),
+        ("evui.remote", "远程"),
+    ] {
+        if core.apps.get(id).is_some() && !core.is_app_hidden(id) {
             apps.push(PanelApp { app_id: id.into(), title: title.into(), target: format!("/open/{id}") });
         }
     }
@@ -708,7 +865,25 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
             core.bus.send(To::System, "state.changed", json!({}));
             Ok(json!({"message": "已锁定远程会话并关闭远程摄像头"}))
         }
+        "exit_modes" => modes::exit_all(core).await,
         "toggle_hotspot" => {
+            if let Some(data_dir) = core.apps.data_dir("evui.hotspot") {
+                let run_root = core.cfg.run_root.clone();
+                let cur = tokio::task::spawn_blocking(move || car_system::read_evui_hotspot_state(&run_root, true))
+                    .await
+                    .map_err(|_| "内部错误".to_owned())?;
+                let next = !matches!(cur.state.as_str(), "ready" | "starting");
+                tokio::task::spawn_blocking(move || {
+                    car_system::send_evui_hotspot_request(&data_dir, &json!({"do": "set_enabled", "enabled": next}))
+                })
+                .await
+                .map_err(|_| "内部错误".to_owned())??;
+                let msg = if next { "已请求开启车机热点" } else { "已请求关闭车机热点" };
+                core.audit("evuios", None, "system", msg);
+                core.statusbar.notify();
+                core.bus.send(To::System, "state.changed", json!({}));
+                return Ok(json!({"message": msg, "on": next}));
+            }
             let sys_root = core.cfg.system_root.clone();
             let cur = tokio::task::spawn_blocking(move || car_system::query_oem_hotspot_enabled(&sys_root))
                 .await

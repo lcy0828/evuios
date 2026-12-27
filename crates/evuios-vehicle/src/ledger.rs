@@ -95,12 +95,26 @@ impl Ledger {
         }
     }
 
-    /// Mark everything `owner` changed for undoing; returns what to send to the car.
+    /// Mark everything `owner` changed for undoing; returns only this owner's restores to send.
     pub fn release(&mut self, owner: &str) -> Vec<(String, String)> {
         for e in self.entries.values_mut().filter(|e| e.owner == owner) {
             e.restoring = true;
         }
         // Without an original value the car never reported a successful write.
+        self.entries.retain(|_, e| !(e.restoring && e.original.is_none()));
+        self.save();
+        self.entries
+            .iter()
+            .filter(|(_, e)| e.owner == owner && e.restoring)
+            .filter_map(|(k, e)| Some((k.clone(), e.original.clone()?)))
+            .collect()
+    }
+
+    /// Mark every tracked change across all owners for undoing once and return each restore once.
+    pub fn release_all(&mut self) -> Vec<(String, String)> {
+        for e in self.entries.values_mut() {
+            e.restoring = true;
+        }
         self.entries.retain(|_, e| !(e.restoring && e.original.is_none()));
         self.save();
         self.restores()

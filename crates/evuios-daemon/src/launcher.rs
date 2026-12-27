@@ -311,6 +311,28 @@ fn car_roots() -> Vec<&'static Path> {
     }
 }
 
+/// Default Tesla app-drawer icon visibility when the owner has not set an explicit override.
+/// Keeps the car's bottom drawer clean: only core driving apps (`evui.connect`, `evui.sentry-viewer`)
+/// and user-installed third-party apps appear on the car launcher by default; utility/config apps
+/// (`evui.store`, `evui.files`, `evui.hotspot`, `evui.remote`) live inside EvuiOS/Settings/StatusBar
+/// unless pinned to the car drawer by the owner.
+pub fn default_has_icon(core: &Core, app_id: &str) -> bool {
+    if core.is_app_hidden(app_id) || core.preinstalled.is_in_settings(app_id) {
+        return false;
+    }
+    !matches!(app_id, "evui.store" | "evui.files")
+}
+
+/// Whether `m` should currently have an icon in Tesla's own app drawer.
+pub fn wants_icon(core: &Core, m: &Manifest) -> bool {
+    if m.ui.is_none() || !is_valid_app_id(&m.app_id) || core.is_app_hidden(&m.app_id) {
+        return false;
+    }
+    core.settings
+        .read(|s| s.launcher_icons.get(&m.app_id).copied())
+        .unwrap_or_else(|| default_has_icon(core, &m.app_id))
+}
+
 /// `app_dir`: where the package is unpacked, for its own icon.
 pub fn put_app(m: &Manifest, app_dir: &Path, port: u16) {
     put_app_in(m, app_dir, port, &car_roots());
@@ -446,16 +468,22 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
         }
     }
 
-    // 2. Installed UI apps (excluding apps embedded in settings).
+    // 2. Installed UI apps (respecting per-app launcher icon preferences & hidden apps).
     let port = core.port();
     let installed = core.apps.snapshot();
     for app in installed.apps.values() {
         let m = app.manifest();
-        if m.ui.is_none() || core.preinstalled.is_in_settings(&m.app_id) || !is_valid_app_id(&m.app_id) {
+        if m.ui.is_none() || !is_valid_app_id(&m.app_id) {
+            continue;
+        }
+        let icon_id = app_icon(&m.app_id);
+        if !wants_icon(core, m) {
+            if !writable.is_empty() {
+                remove_in(&writable, |name| name == icon_id);
+            }
             continue;
         }
         let Some(app_dir) = core.apps.dir(&m.app_id) else { continue };
-        let icon_id = app_icon(&m.app_id);
         report.expected += 1;
         if writable.is_empty() {
             continue;

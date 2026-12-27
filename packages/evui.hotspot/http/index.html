@@ -6,33 +6,34 @@
 <title>车机热点</title>
 <link rel="stylesheet" href="/sdk/v1/evuios.css">
 <style>
-  main { max-width: 1020px; margin: 0 auto; }
-  .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 36px; align-items: center; padding: 28px 32px; }
-  .hero h2 { margin: 0; font-size: 32px; line-height: 1.3; }
-  .hero p { margin: 8px 0 0; font-size: 19px; line-height: 1.5; color: var(--evui-muted); }
+  main { max-width: 1040px; margin: 0 auto; gap: 18px; }
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 32px; align-items: center; padding: 28px 32px; }
+  .hero-head { display: flex; align-items: center; gap: 12px; }
+  .hero h2 { margin: 0; font-size: 28px; line-height: 1.3; letter-spacing: .1px; }
+  .hero p { margin: 10px 0 0; font-size: 17px; line-height: 1.55; color: var(--evui-muted); }
   .notice { color: var(--evui-warning) !important; }
-  .actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 24px; }
-  .actions .evui-btn { min-width: 164px; min-height: 58px; font-size: 19px; }
-  figure { margin: 0; width: 236px; }
-  #qr { display: block; width: 100%; background: #fff; border-radius: 16px; }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 12px 0 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
+  .actions .evui-btn { min-width: 152px; min-height: 52px; font-size: 17px; }
+  figure { margin: 0; width: 228px; padding: 14px; border-radius: var(--evui-radius-card); background: var(--evui-surface); border: 1px solid var(--evui-border); }
+  #qr { display: block; width: 100%; background: #fff; border-radius: 12px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 12px 0 0; font-size: 15px; }
   dt { color: var(--evui-muted); }
   dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; user-select: text; }
-  .row-card { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; padding: 22px 28px; }
-  .row-card h3 { margin: 0; font-size: 22px; font-weight: 600; }
-  .row-card p { margin: 6px 0 0; font-size: 17px; color: var(--evui-muted); line-height: 1.5; }
-  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; margin-left: 10px; vertical-align: middle; background: var(--evui-card-active); color: var(--evui-muted); }
-  .badge.on { background: rgba(22, 163, 103, 0.18); color: #16a367; }
-  .badge.warn { background: rgba(245, 158, 11, 0.18); color: #f59e0b; }
+  .row-card { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; padding: 22px 26px; }
+  .row-card h3 { margin: 0; font-size: 20px; font-weight: 650; }
+  .row-card p { margin: 6px 0 0; font-size: 15px; color: var(--evui-muted); line-height: 1.5; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; margin-left: 10px; vertical-align: middle; background: var(--evui-card-active); color: var(--evui-muted); }
+  .badge.on { background: color-mix(in srgb, var(--evui-success) 16%, transparent); color: var(--evui-success); }
+  .badge.warn { background: color-mix(in srgb, var(--evui-warning) 16%, transparent); color: var(--evui-warning); }
   .edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
-  label { display: flex; flex-direction: column; gap: 8px; font-size: 16px; color: var(--evui-muted); }
-  input { font: inherit; font-size: 18px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--evui-border, rgba(255,255,255,0.14)); background: var(--evui-bg, rgba(0,0,0,0.2)); color: var(--evui-text); }
-  .device { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--evui-border, rgba(255,255,255,0.08)); }
+  label { display: flex; flex-direction: column; gap: 8px; font-size: 15px; color: var(--evui-muted); }
+  input { font: inherit; font-size: 17px; min-height: 48px; padding: 10px 14px; border-radius: var(--evui-radius-btn); border: 1px solid var(--evui-border); background: var(--evui-surface); color: var(--evui-text); }
+  .device { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--evui-border); }
   .device:first-child { border-top: 0; padding-top: 0; }
-  .device b { font-size: 19px; }
-  .device small { display: block; color: var(--evui-muted); font-size: 15px; margin-top: 2px; }
+  .device b { font-size: 17px; }
+  .device small { display: block; color: var(--evui-muted); font-size: 14px; margin-top: 2px; }
   [hidden] { display: none !important; }
-  @media (max-width: 760px) { .hero { grid-template-columns: 1fr; } .edit-grid { grid-template-columns: 1fr; } figure { width: 100%; max-width: 260px; margin: 0 auto; } }
+  @media (max-width: 760px) { .hero { grid-template-columns: 1fr; padding: 20px; } .edit-grid { grid-template-columns: 1fr; } figure { width: 100%; max-width: 248px; margin: 0 auto; } }
 </style>
 </head>
 <body>
@@ -40,7 +41,7 @@
 
   <section class="evui-card hero">
     <div>
-      <h2 id="title">正在读取热点状态…</h2>
+      <div class="hero-head"><span id="ap-dot" class="evui-dot"></span><h2 id="title">正在读取热点状态…</h2></div>
       <p id="message"></p>
       <p id="notice" class="notice" hidden></p>
       <div class="actions">
@@ -136,6 +137,7 @@ function render(data) {
   $('share-card').hidden = false;
 
   const titleMap = { ready: '车机热点已开启', starting: '正在启动车机热点…', waiting: '等待车机 Wi-Fi 就绪', off: '车机热点已关闭', failed: '当前车机不支持热点' };
+  $('ap-dot').className = 'evui-dot ' + (s.state === 'ready' ? 'ok' : s.state === 'starting' || s.state === 'waiting' ? 'warn' : s.state === 'failed' ? 'danger' : '');
   $('title').textContent = titleMap[s.state] || '车机热点';
   $('message').textContent = s.message || '';
   $('notice').textContent = s.notice || '';

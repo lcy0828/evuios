@@ -99,7 +99,8 @@ fi
 cat >"$REPO_DIR/preinstalled.json" <<'JSON'
 {"built_in": ["evui.connect", "evui.hotspot", "evui.remote"],
  "upgrade_channels": ["evui.remote"],
- "in_settings": ["evui.hotspot", "evui.remote", "evui.automation", "evui.trips"],
+ "in_settings": ["evui.hotspot", "evui.remote"],
+ "hidden": ["evui.automation", "evui.trips"],
  "once": ["evui.store", "evui.sentry-viewer"]}
 JSON
 "$EVPKG" repo "$REPO_DIR" --key "$KEY_DIR/official/publisher.secret" --id evui.official --name "EvuiOS 自带应用"

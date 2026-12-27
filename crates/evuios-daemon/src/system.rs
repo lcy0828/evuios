@@ -14,7 +14,7 @@ use crate::core::Core;
 use crate::events::car_view;
 use crate::partners::{self, Right};
 use crate::privacy::{self, Way};
-use crate::{api, asks, automation, backup, car_system, dashcam, devices, home, market, module, native, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
+use crate::{api, asks, automation, backup, car_system, dashcam, devices, home, launcher, market, modes, module, native, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
 
 /// Native car-side maintenance actions. Never falls back to PlaidBox's `tesla.toolbox`.
 async fn set_extra(core: &Arc<Core>, key: &str, on: bool) -> Result<String, String> {
@@ -84,16 +84,17 @@ fn updates_held(core: &Core) -> Value {
 
 async fn restore_car(core: &Arc<Core>) -> Result<(), String> {
     core.end_keep_awake();
+    let _ = modes::exit_all(core).await;
     core.vehicle.release_all();
     let _ = core.settings.change(|s| s.oem_extras.clear());
     core.audit("evuios", None, "system", "已恢复车辆原厂默认设置");
+    core.statusbar.notify();
     changed(core);
     Ok(())
 }
 
 const HOLD_UPDATES: &str = "ota_guard";
 const EXTRAS: &[(&str, &str, &str)] = &[
-    ("prevent_service_persist", "重启后退出工程模式", "避免车机重启后自动回到工程或服务模式。"),
     ("clean_ota_cache", "清理系统升级缓存", "删除已下载但没有安装的升级包，不影响以后升级。"),
     // Not only the toolbox can do this one, so it is not in the list of the others.
     (HOLD_UPDATES, "暂缓系统升级", ""),
@@ -130,6 +131,9 @@ pub fn shortcuts(core: &Core) -> Vec<Value> {
 fn app_card(core: &Core, a: &evuios_apps::InstalledApp) -> Value {
     let m = a.manifest();
     let update = core.sources.update_for(a).map(|o| json!({"version": o.entry.manifest.version, "source_url": o.source_url}));
+    let hidden = core.is_app_hidden(&m.app_id);
+    let launcher_default = launcher::default_has_icon(core, &m.app_id);
+    let launcher_icon = launcher::wants_icon(core, m);
     json!({
         "app_id": m.app_id, "name": m.name, "version": m.version, "summary": m.summary, "category": m.category, "official": a.official,
         "unsigned": a.unsigned(), "high": m.declares(Cap::Root), "publisher": core.publisher_label(&m.app_id), "has_ui": m.ui.is_some(),
@@ -138,11 +142,15 @@ fn app_card(core: &Core, a: &evuios_apps::InstalledApp) -> Value {
         "missing": m.platform.features.iter().filter(|f| core.unavailable(f).is_some()).collect::<Vec<_>>(),
         "home": home::can_be(m), "withdrawn": market::withdrawn(core, a), "removable": store::why_it_stays(core, &m.app_id).is_none(),
         "in_settings": core.preinstalled.is_in_settings(&m.app_id),
+        "hidden": hidden,
+        "launcher_icon": launcher_icon,
+        "launcher_icon_default": launcher_default,
     })
 }
 
 fn overview(core: &Core, in_car: bool) -> Value {
-    let (developer, maintenance, allow_critical_raw_write) = core.settings.read(|s| (s.developer_mode, s.maintenance, s.allow_critical_raw_write));
+    let (developer, maintenance, allow_critical_raw_write, show_hidden_apps) =
+        core.settings.read(|s| (s.developer_mode, s.maintenance, s.allow_critical_raw_write, s.show_hidden_apps));
     let keep = core.awake.get();
     let (phone, suspended) = {
         let r = core.runtime.lock().unwrap();
@@ -159,11 +167,22 @@ fn overview(core: &Core, in_car: bool) -> Value {
             damaged.push(what);
         }
     }
+    let hotspot_installed = core.apps.get("evui.hotspot").is_some();
+    let hotspot = car_system::read_evui_hotspot_state(&core.cfg.run_root, hotspot_installed);
+    let places_used = core
+        .apps
+        .snapshot()
+        .apps
+        .values()
+        .any(|a| !core.is_app_hidden(&a.manifest().app_id) && a.manifest().declares(Cap::Places));
     json!({
         "version": env!("CARGO_PKG_VERSION"), "in_car": in_car, "developer_mode": developer, "maintenance": maintenance,
-        "allow_critical_raw_write": allow_critical_raw_write,
+        "allow_critical_raw_write": allow_critical_raw_write, "show_hidden_apps": show_hidden_apps,
+        "hidden_bundled": core.preinstalled.hidden_ids(), "places_used": places_used,
         "safe_mode": *core.safe_mode.lock().unwrap(), "suspended": suspended, "damaged": damaged,
         "features": core.features(), "car": car_view(core),
+        "modes_summary": core.modes.active_summary(core),
+        "hotspot": hotspot,
         "apps": core.apps.snapshot().apps.values().map(|a| app_card(core, a)).collect::<Vec<_>>(),
         "keep_awake": keep.map(|k| json!({"until": rfc3339(k.until), "app_id": k.app_id, "app_name": core.app_name(&k.app_id)})),
         "battery_known": power::battery(core).is_some(),
@@ -551,8 +570,54 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         "mode.maintenance" => {
             let on = get(&p, "on")?;
             core.settings.change(|s| s.maintenance = on).map_err(saved)?;
+            if on {
+                let _ = modes::exit_all(core).await;
+            }
             restart_background(core).await;
             ok()
+        }
+        "mode.show_hidden_apps" => {
+            let on = get(&p, "on")?;
+            core.settings.change(|s| s.show_hidden_apps = on).map_err(saved)?;
+            core.audit("evuios", None, "system", if on { "重新显示已隐藏的自带应用" } else { "隐藏默认不常用的自带应用" });
+            restart_background(core).await;
+            ok()
+        }
+        "modes.view" => Ok(modes::view(core).await),
+        "modes.set" => {
+            let id: String = get(&p, "id")?;
+            let confirmed = p["confirmed"] == true;
+            modes::set_mode(core, &id, &p["value"], &p["policy"], confirmed, in_car).await
+        }
+        "modes.exit_all" => modes::exit_all(core).await,
+        "launcher.set_icon" => {
+            let id = app()?;
+            let show: bool = get(&p, "show")?;
+            let m = core.apps.manifest(&id).ok_or("应用没有安装")?;
+            if m.ui.is_none() {
+                return Err("这个应用没有页面，不能放进原车应用栏".into());
+            }
+            core.settings.change(|s| s.launcher_icons.insert(id.clone(), show)).map_err(saved)?;
+            if !core.cfg.dev {
+                if show && let Some(dir) = core.apps.dir(&id) {
+                    let port = core.port();
+                    let m2 = m.clone();
+                    let _ = blocking(move || launcher::put_app(&m2, &dir, port)).await;
+                } else {
+                    let id2 = id.clone();
+                    let _ = blocking(move || launcher::remove_app(&id2)).await;
+                }
+            }
+            core.audit("evuios", None, "system", &format!("{}了「{}」的原车应用栏图标", if show { "开启" } else { "隐藏" }, m.name));
+            changed(core);
+            Ok(json!({"app_id": id, "launcher_icon": show}))
+        }
+        "system.screenshot" => {
+            let sys = core.cfg.system_root.clone();
+            let store = core.cfg.store_root.clone();
+            let res = blocking(move || car_system::capture_screenshot(&sys, &store)).await??;
+            core.audit("evuios", None, "system", &res.message);
+            Ok(json!(res))
         }
         "mode.leave_safe" => {
             *core.safe_mode.lock().unwrap() = None;
@@ -573,17 +638,55 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         "system.snapshot" => {
             let root = core.cfg.store_root.clone();
             let sys_root = core.cfg.system_root.clone();
-            let (s, usb, ota_cache, hotspot_ok, service_persist, restart) = blocking(move || {
+            let run_root = core.cfg.run_root.clone();
+            let hotspot_installed = core.apps.get("evui.hotspot").is_some();
+            let (s, usb, ota_cache, hotspot_ok, evui_hotspot, restart) = blocking(move || {
                 (
                     car_system::collect_system_snapshot(&root, &sys_root),
                     dashcam::locate_teslacam_root().is_some(),
                     car_system::ota_cache_status(&sys_root),
                     car_system::oem_hotspot_supported(&sys_root),
-                    car_system::service_persist_status(&sys_root),
+                    car_system::read_evui_hotspot_state(&run_root, hotspot_installed),
                     car_system::car_restart_capabilities(&sys_root),
                 )
             })
             .await?;
+            let ota_live = if core.vehicle.is_connected() {
+                let keys: Vec<String> = [
+                    "GUI_softwareUpdateVersion",
+                    "GUI_softwareUpdateStatus",
+                    "GUI_softwareUpdateState",
+                    "GUI_softwareUpdatePackageDownloadProgress",
+                    "GUI_softwareUpdateScheduled",
+                    "GUI_softwareUpdateGatewayInProgress",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+                let mut map = std::collections::BTreeMap::new();
+                if let Ok(list) = core.vehicle.raw_read(&keys).await {
+                    for r in list {
+                        if let Some(v) = r.value {
+                            map.insert(r.name, v);
+                        }
+                    }
+                }
+                let progress = map
+                    .get("GUI_softwareUpdatePackageDownloadProgress")
+                    .and_then(|s| s.trim().trim_end_matches('%').parse::<f64>().ok())
+                    .map(|n| n.clamp(0.0, 100.0).round() as u8);
+                json!({
+                    "available": !map.is_empty(),
+                    "target_version": map.get("GUI_softwareUpdateVersion").map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
+                    "status": map.get("GUI_softwareUpdateStatus").cloned(),
+                    "state": map.get("GUI_softwareUpdateState").cloned(),
+                    "download_progress": progress,
+                    "scheduled": map.get("GUI_softwareUpdateScheduled").is_some_and(|v| matches!(v.trim(), "true" | "True" | "1")),
+                    "flashing": map.get("GUI_softwareUpdateGatewayInProgress").is_some_and(|v| matches!(v.trim(), "true" | "True" | "1")),
+                })
+            } else {
+                json!({"available": false})
+            };
             let on = core.settings.read(|s| s.oem_extras.clone());
             let extras: Vec<Value> = EXTRAS
                 .iter()
@@ -591,7 +694,6 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
                 .map(|(k, t, d)| {
                     let (available, reason) = match *k {
                         "clean_ota_cache" => (ota_cache.supported && !ota_cache.installing, ota_cache.reason.clone()),
-                        "prevent_service_persist" => (service_persist.available, service_persist.reason.clone()),
                         _ => (false, Some("暂不支持".into())),
                     };
                     json!({
@@ -625,11 +727,14 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
                 "system": s,
                 "dashcam_drive": usb,
                 "ota_cache": ota_cache,
+                "ota_live": ota_live,
+                "evui_hotspot": evui_hotspot,
                 "oem_hotspot_available": hotspot_ok,
                 "extras": extras,
                 "extras_available": extras_available,
                 "restart": restart,
                 "launcher": core.launcher.view(),
+                "modes_summary": core.modes.active_summary(core),
                 "ledger": ledger,
                 "plugins_strict": core.plugins.strict(),
             }))
@@ -757,6 +862,7 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
 pub async fn hold_back(core: &Arc<Core>, why: &str) {
     *core.safe_mode.lock().unwrap() = Some(why.into());
     let _ = core.settings.change(|s| s.held_back = Some(why.into()));
+    let _ = modes::exit_all(core).await;
     core.audit("evuios", None, "system", &format!("{why}，暂停了全部应用"));
     restart_background(core).await;
 }

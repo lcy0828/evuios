@@ -102,7 +102,14 @@ pub fn list(core: &Core, icon: impl Fn(&str, &str) -> Option<String>) -> Value {
             "has_ui": m.ui.is_some(), "theme_only": m.theme.is_some() && m.ui.is_none(), "update": core.sources.update_for(a).map(|o| o.entry.manifest.version),
             "playing": playing.contains(&m.app_id), "removable": store::why_it_stays(core, &m.app_id).is_none()})
     };
-    let apps: Vec<Value> = core.apps.snapshot().apps.values().filter(|a| !core.preinstalled.is_in_settings(&a.manifest().app_id)).map(app).collect();
+    let apps: Vec<Value> = core
+        .apps
+        .snapshot()
+        .apps
+        .values()
+        .filter(|a| !core.preinstalled.is_in_settings(&a.manifest().app_id) && !core.is_app_hidden(&a.manifest().app_id))
+        .map(app)
+        .collect();
     json!({"apps": apps, "shortcuts": crate::system::shortcuts(core)})
 }
 

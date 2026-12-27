@@ -605,6 +605,16 @@ impl Canvas {
                 self.fill_circle(cx + 5.5, cy, 2.5, fg);
                 self.fill_round_rect(cx - 4.0, cy - 1.0, 8.0, 2.0, 1.0, fg);
             }
+            "wifi" => {
+                self.stroke_ring(cx, cy + 3.0, 7.2, 1.8, fg);
+                self.stroke_ring(cx, cy + 3.0, 4.0, 1.6, fg);
+                self.fill_circle(cx, cy + 4.0, 1.8, fg);
+            }
+            "wrench" => {
+                self.stroke_ring(cx - 3.5, cy - 2.5, 4.0, 1.8, fg);
+                self.fill_round_rect(cx - 1.0, cy - 1.0, 8.5, 2.4, 1.2, fg);
+                self.fill_circle(cx + 6.5, cy + 0.2, 1.8, fg);
+            }
             _ => self.fill_circle(cx, cy, 3.0, fg),
         }
     }
@@ -1094,7 +1104,7 @@ fn render_bar(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<(i16, i16
             c.fill_circle(cx as f32, cy, 3.6, if item.kind == "privacy" { Rgba(255, 220, 120, 255) } else { tone_color(&item.tone, snap.light) });
             cx += 10;
         }
-        if matches!(item.icon.as_str(), "evuios" | "eye" | "awake" | "link") {
+        if matches!(item.icon.as_str(), "evuios" | "eye" | "awake" | "link" | "wifi" | "wrench") {
             c.draw_icon(&item.icon, (cx + 4) as f32, cy, item_fg);
             cx += 18;
         }

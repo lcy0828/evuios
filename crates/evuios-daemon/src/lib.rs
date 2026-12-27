@@ -38,6 +38,7 @@ pub mod logs;
 pub mod market;
 pub mod mdns;
 pub mod media;
+pub mod modes;
 pub mod module;
 pub mod native;
 pub mod native_host;
@@ -136,6 +137,7 @@ pub async fn start(cfg: Config) -> std::io::Result<(Arc<Core>, TcpListener)> {
     tokio::spawn(dashcam::run(core.clone()));
     tokio::spawn(core.cameras.clone().clean_up_after_a_crash());
     tokio::spawn(launcher::run(core.clone()));
+    tokio::spawn(modes::run(core.clone()));
     tokio::spawn(statusbar::run(core.clone()));
     tokio::spawn(updates::run_watcher(core.clone()));
     let c = core.clone();

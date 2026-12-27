@@ -2614,3 +2614,70 @@ async fn statusbar_native_state_avoidance_privacy_quick_panel_and_app_capsules()
     assert_eq!(pushed["visible"], true);
     assert_eq!(pushed["style"], "native");
 }
+
+/// Engineering & scene modes, wake-maintain policies, Factory Mode LimitOverride guard,
+/// statusbar mode escape hatch, screenshot, per-app launcher icon overrides, and hidden bundled apps.
+#[tokio::test(flavor = "multi_thread")]
+async fn engineering_modes_wake_maintain_screenshot_and_icon_controls() {
+    let imlib_script = "printf '\\211PNG\\r\\n\\032\\nSHOTDATA' > \"$1\"\n";
+    let w = World::with_tools("modes-e2e", &[("usr/bin/imlib2_grab", imlib_script)]).await;
+    w.install(&demo("1.0.0", &["vehicle.state"]), 1).await;
+
+    // 1. Seed simulated car in Park with initial engineering mode signals.
+    w.car(json!({"gear": "park", "speed_kph": 0, "soc": 80, "display_on": true})).await;
+    w.until("parked", |w| w.core.vehicle.is_parked()).await;
+
+    let mv = w.system("modes.view", json!({})).await;
+    assert_eq!(mv["ok"], true, "{mv}");
+    assert_eq!(mv["result"]["items"].as_array().unwrap().len(), 10);
+
+    // 2. Service Mode std + 24h wake-maintain policy persists and surfaces in statusbar.
+    let sm = w.system("modes.set", json!({"id": "service_mode", "value": "std", "policy": "hours24"})).await;
+    assert_eq!(sm["ok"], true, "{sm}");
+    assert_eq!(sm["result"]["summary"]["any_active"], true);
+    assert_eq!(sm["result"]["summary"]["primary_label"], "服务模式");
+    let sb1 = w.system("statusbar.view", json!({})).await["result"].clone();
+    assert!(sb1["bar_items"].as_array().unwrap().iter().any(|i| i["id"] == "system.modes" && i["label"] == "服务模式"), "{sb1}");
+    assert!(sb1["panel"]["controls"].as_array().unwrap().iter().any(|c| c["id"] == "exit_modes"), "{sb1}");
+
+    // 3. Showroom Mode rejects persistence across wake.
+    let bad_showroom = w.system("modes.set", json!({"id": "showroom_mode", "value": true, "policy": "always"})).await;
+    assert_eq!(bad_showroom["ok"], false, "{bad_showroom}");
+    let ok_showroom = w.system("modes.set", json!({"id": "showroom_mode", "value": true, "policy": "session"})).await;
+    assert_eq!(ok_showroom["ok"], true, "{ok_showroom}");
+
+    // 4. Factory Mode enforces red confirmation and succeeds with LimitOverride check, then exits via statusbar.
+    let fm_no_confirm = w.system("modes.set", json!({"id": "factory_mode", "value": true})).await;
+    assert_eq!(fm_no_confirm["ok"], false, "{fm_no_confirm}");
+    let fm_ok = w.system("modes.set", json!({"id": "factory_mode", "value": true, "confirmed": true})).await;
+    assert_eq!(fm_ok["ok"], true, "{fm_ok}");
+    let sb_fm = w.system("statusbar.view", json!({})).await["result"].clone();
+    assert!(sb_fm["bar_items"].as_array().unwrap().iter().any(|i| i["id"] == "system.modes" && i["label"] == "工厂模式" && i["tone"] == "danger"), "{sb_fm}");
+
+    // Exiting all modes via statusbar quick panel clears Factory Mode + persisted modes cleanly.
+    let exited = w.system("statusbar.action", json!({"action": "exit_modes"})).await;
+    assert_eq!(exited["ok"], true, "{exited}");
+    let sb_after = w.system("statusbar.view", json!({})).await["result"].clone();
+    assert!(!sb_after["bar_items"].as_array().unwrap().iter().any(|i| i["id"] == "system.modes"));
+
+    // 5. Passenger Play sets all 6 signals and works with wake-maintain.
+    let pp = w.system("modes.set", json!({"id": "passenger_play", "value": true, "policy": "always"})).await;
+    assert_eq!(pp["ok"], true, "{pp}");
+    let pp_off = w.system("modes.set", json!({"id": "passenger_play", "value": false})).await;
+    assert_eq!(pp_off["ok"], true, "{pp_off}");
+
+    // 6. Full-screen screenshot saves PNG cleanly (and copies to USB when mounted).
+    std::fs::create_dir_all(w.root.join("car/mnt/usb")).unwrap();
+    let shot = w.system("system.screenshot", json!({})).await;
+    assert_eq!(shot["ok"], true, "{shot}");
+    assert_eq!(shot["result"]["usb"], true);
+
+    // 7. Per-app Tesla app-drawer icon toggle updates settings and overview cleanly.
+    let icon_off = w.system("launcher.set_icon", json!({"app_id": DEMO, "show": false})).await;
+    assert_eq!(icon_off["ok"], true, "{icon_off}");
+    let ov = w.system("overview", json!({})).await["result"].clone();
+    let demo_card = ov["apps"].as_array().unwrap().iter().find(|a| a["app_id"] == DEMO).unwrap();
+    assert_eq!(demo_card["launcher_icon"], false);
+    let icon_on = w.system("launcher.set_icon", json!({"app_id": DEMO, "show": true})).await;
+    assert_eq!(icon_on["ok"], true, "{icon_on}");
+}
