@@ -57,7 +57,7 @@ pub struct Act {
     pub done: Option<[String; 2]>,
 }
 
-/// Where the steering wheel's buttons are inside the object that manages them.
+/// Where the steering wheel's buttons (and optional volume target struct) are inside the object that manages them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wheel {
     pub next: u32,
@@ -65,6 +65,10 @@ pub struct Wheel {
     pub press: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_target: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_source: Option<u32>,
 }
 
 /// `VAPI_shiftState`: never the name of a function of some library.
@@ -134,6 +138,9 @@ impl CarTable {
                 } else {
                     let _ = writeln!(o, "wheel {} {} {}", b.next, b.prev, b.press);
                 }
+                if let (Some(target), Some(source)) = (b.volume_target, b.volume_source) {
+                    let _ = writeln!(o, "wheel_volume {target} {source}");
+                }
             }
             for (what, names) in &c.reads {
                 let _ = writeln!(o, "read {what} {}", names.join(" "));
@@ -163,13 +170,21 @@ impl CarModel {
         if w < 320 || h < 320 || x.max(y).max(w).max(h) > 8192 {
             return Err("frame 超出范围".into());
         }
-        if self.wheel.as_ref().is_some_and(|b| {
-            [b.next, b.prev, b.press]
+        if let Some(b) = &self.wheel {
+            if [b.next, b.prev, b.press]
                 .into_iter()
                 .chain(b.voice)
+                .chain(b.volume_target)
+                .chain(b.volume_source)
                 .any(|o| !(8..=16384).contains(&o) || !o.is_multiple_of(8))
-        }) {
-            return Err("wheel 的位置应为 8 到 16384，且是 8 的倍数".into());
+            {
+                return Err("wheel 的位置应为 8 到 16384，且是 8 的倍数".into());
+            }
+            match (b.volume_target, b.volume_source) {
+                (None, None) => {}
+                (Some(t), Some(s)) if s == t.saturating_add(40) => {}
+                _ => return Err("wheel.volume_target 与 wheel.volume_source 必须成对出现且相差 40 字节".into()),
+            }
         }
         for (what, names) in &self.reads {
             if !is_word(what) || names.is_empty() || names.len() > 4 || !names.iter().all(|n| is_signal(n)) {

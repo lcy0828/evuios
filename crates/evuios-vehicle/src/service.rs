@@ -111,6 +111,8 @@ enum Inbound {
         #[serde(default)]
         ui_popup: Option<bool>,
         #[serde(default)]
+        driver_alert: Option<bool>,
+        #[serde(default)]
         extended: BTreeMap<String, serde_json::Value>,
     },
     SteeringKey {
@@ -204,6 +206,8 @@ struct Inner {
     raw_read_waiters: BTreeMap<String, oneshot::Sender<Vec<RawReading>>>,
     raw_write_waiters: BTreeMap<String, RawWriteWait>,
     voice_capture: bool,
+    phone_state: String,
+    prompt_playing: bool,
 }
 
 pub struct VehicleService {
@@ -244,6 +248,8 @@ impl VehicleService {
                 raw_read_waiters: BTreeMap::new(),
                 raw_write_waiters: BTreeMap::new(),
                 voice_capture: false,
+                phone_state: "none".into(),
+                prompt_playing: false,
             }),
             state: watch::Sender::new(Snapshot::default()),
             keys: broadcast::Sender::new(32),
@@ -354,16 +360,38 @@ impl VehicleService {
     }
 
     /// Enable or disable steering-wheel voice long-press capture in the QtCar bridge plugin.
-    /// Short tap always remains Tesla native voice; long press is only captured while an active
-    /// projection or voice client requests it.
     pub fn set_voice_capture(&self, active: bool) {
+        let (phone, prompt) = {
+            let g = self.inner.lock().unwrap();
+            (g.phone_state.clone(), g.prompt_playing)
+        };
+        self.set_wheel_state(active, &phone, prompt);
+    }
+
+    /// Synchronize steering-wheel voice capture, phone call state (`"none" | "ringing" | "active"`),
+    /// and navigation prompt audio state (independent scroll-wheel volume target) with the QtCar bridge plugin.
+    pub fn set_wheel_state(&self, voice_capture: bool, phone_state: &str, prompt_playing: bool) {
+        let phone = match phone_state {
+            "ringing" | "active" => phone_state,
+            _ => "none",
+        };
         let mut g = self.inner.lock().unwrap();
-        if g.voice_capture == active {
+        if g.voice_capture == voice_capture && g.phone_state == phone && g.prompt_playing == prompt_playing {
             return;
         }
-        g.voice_capture = active;
+        g.voice_capture = voice_capture;
+        g.phone_state = phone.to_owned();
+        g.prompt_playing = prompt_playing;
         if let Some((_, link)) = &g.link {
-            let _ = link.send(format!("{}\n", json!({"cmd": "voice_capture", "active": active})));
+            let _ = link.send(format!(
+                "{}\n",
+                json!({
+                    "cmd": "wheel_state",
+                    "voice_capture": voice_capture,
+                    "phone_state": phone,
+                    "prompt_playing": prompt_playing,
+                })
+            ));
         }
     }
 
@@ -424,10 +452,18 @@ impl VehicleService {
             for (key, value) in g.ledger.active() {
                 g.write(&key, &value, false, None);
             }
-            if g.voice_capture
+            if (g.voice_capture || g.phone_state != "none" || g.prompt_playing)
                 && let Some((_, link)) = &g.link
             {
-                let _ = link.send(format!("{}\n", json!({"cmd": "voice_capture", "active": true})));
+                let _ = link.send(format!(
+                    "{}\n",
+                    json!({
+                        "cmd": "wheel_state",
+                        "voice_capture": g.voice_capture,
+                        "phone_state": g.phone_state,
+                        "prompt_playing": g.prompt_playing,
+                    })
+                ));
             }
             id
         };
@@ -470,7 +506,7 @@ impl VehicleService {
                 self.inner.lock().unwrap().hello = Some(h);
                 self.state.send_modify(|_| {});
             }
-            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, gps, ui_popup, extended } => {
+            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, gps, ui_popup, driver_alert, extended } => {
                 let now = Instant::now();
                 self.state.send_modify(|s| {
                     let mut next_ext = if s.connected { std::mem::take(&mut s.extended) } else { BTreeMap::new() };
@@ -508,6 +544,7 @@ impl VehicleService {
                         location,
                         gps,
                         ui_popup,
+                        driver_alert,
                         extended: next_ext,
                         extended_at: next_at,
                     }

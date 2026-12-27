@@ -46,6 +46,22 @@ const POPUP_BOOL_SIGNALS: &[&str] = &[
     "GUI_ambientColorizerPopupOpen",
 ];
 const VOICE_REC_STATE: &str = "GUI_voiceRecState";
+/// ADAS / safety alerts (FCW, ADDW distraction, DDAW drowsiness, Park Assist, AP takeover).
+const ALERT_BOOL_SIGNALS: &[&str] = &[
+    "GUI_parkAssistActive",
+    "PARK_AP_parkAssistActive",
+    "GUI_showingAlertImageContextMessage",
+    "GUI_autopilotNotificationTakeover",
+    "GUI_centerDisplayTakeOverNow",
+];
+const ALERT_EXTRA_SIGNALS: &[&str] = &[
+    "DAS_longCollisionWarning",
+    "APP_ADDWSystemStatus",
+    "APP_DDAWSystemStatus",
+    "GUI_driverDistractionWarningEnabled",
+    "GUI_driverDrowsinessWarningEnabled",
+    "DAS_autopilotHandsOnState",
+];
 /// Why the car would not switch it on now, or nothing.
 const SENTRY_REFUSED: &str = "GUI_sentryModeUnavailableReason";
 /// Those of its words an owner can do something about.
@@ -168,7 +184,9 @@ impl Car {
             .chain(acts)
             .chain(WRITABLE_SIGNALS.iter().map(|(k, _)| *k))
             .chain([SENTRY, VOICE_REC_STATE])
-            .chain(POPUP_BOOL_SIGNALS.iter().copied());
+            .chain(POPUP_BOOL_SIGNALS.iter().copied())
+            .chain(ALERT_BOOL_SIGNALS.iter().copied())
+            .chain(ALERT_EXTRA_SIGNALS.iter().copied());
         let mut left: BTreeSet<String> = all.filter(|n| !self.has.contains(*n)).map(str::to_owned).collect();
         let before = self.has.len();
         for i in 0..tries {
@@ -257,6 +275,11 @@ impl Car {
         if self.has.contains(VOICE_REC_STATE) {
             wanted.push((VOICE_REC_STATE, VOICE_REC_STATE.into()));
         }
+        for &sig in ALERT_BOOL_SIGNALS.iter().chain(ALERT_EXTRA_SIGNALS.iter()) {
+            if self.has.contains(sig) {
+                wanted.push((sig, sig.into()));
+            }
+        }
         if all {
             for spec in VEHICLE_SIGNALS {
                 let Some(rk) = spec.read_key else { continue };
@@ -294,6 +317,12 @@ impl Car {
         }
         let ui_popup = POPUP_BOOL_SIGNALS.iter().any(|sig| said(sig).and_then(yes) == Some(true))
             || said(VOICE_REC_STATE).is_some_and(|v| !matches!(v, "Inactive" | "0" | "None" | ""));
+        let int_of = |sig: &str| said(sig).and_then(|v| v.trim().parse::<i32>().ok());
+        let driver_alert = ALERT_BOOL_SIGNALS.iter().any(|sig| said(sig).and_then(yes) == Some(true))
+            || int_of("DAS_longCollisionWarning").is_some_and(|v| (1..=12).contains(&v))
+            || int_of("DAS_autopilotHandsOnState").is_some_and(|v| matches!(v, 3..=7 | 9..=10))
+            || (int_of("APP_ADDWSystemStatus") == Some(2) && said("GUI_driverDistractionWarningEnabled").and_then(yes) != Some(false))
+            || (int_of("APP_DDAWSystemStatus") == Some(1) && said("GUI_driverDrowsinessWarningEnabled").and_then(yes) != Some(false));
         tell.push(json!({
             "type": "telemetry",
             "gear": said("gear").map_or("unknown", gear),
@@ -307,6 +336,7 @@ impl Car {
             "lat_e6": degrees("latitude"),
             "lon_e6": degrees("longitude"),
             "ui_popup": ui_popup,
+            "driver_alert": driver_alert,
             "extended": extended,
         }));
         Ok(tell)
