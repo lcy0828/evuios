@@ -69,6 +69,74 @@ pub struct AppRules {
     pub own: Vec<Automation>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusBarStyle {
+    /// Borderless monochrome icons & text blending directly into Tesla's OEM status bar.
+    #[default]
+    Native,
+    /// Subtle translucent frosted surface.
+    Glass,
+    /// Rounded pill frame.
+    Pill,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusBarAnchor {
+    /// Automatically chooses the open OEM gap and mirrors between LHD and RHD vehicles.
+    #[default]
+    Auto,
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusBarConfig {
+    pub enabled: bool,
+    /// One-tap privacy hide without stopping background apps or services.
+    pub hidden: bool,
+    pub style: StatusBarStyle,
+    pub position: StatusBarAnchor,
+    /// Horizontal fine-tuning in pixels (`-360..=360`).
+    pub offset_x: i16,
+    /// Probe OEM top-bar occupancy and shift clear of dynamic OEM icons.
+    pub auto_avoid: bool,
+    /// Auto-hide when fullscreen media/games or `screen.fill(true)` is active.
+    pub hide_in_fullscreen: bool,
+    /// Auto-hide all third-party items while the car screen privacy lock is active.
+    pub hide_when_locked: bool,
+    /// Optional tabular low-voltage battery HUD (e.g. `15.4V`). Off by default.
+    pub show_hud_lv: bool,
+    /// Optional tabular CPU temp / network rate HUD. Off by default.
+    pub show_hud_sys: bool,
+    /// Long-press (0.6s) action on the EvuiOS bar emblem: `open_home`, `open_sentry`, or `toggle_hidden`.
+    pub long_press_action: String,
+    /// Individual item or app IDs hidden from the top bar for privacy.
+    pub hidden_items: BTreeSet<String>,
+}
+
+impl Default for StatusBarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hidden: false,
+            style: StatusBarStyle::Native,
+            position: StatusBarAnchor::Auto,
+            offset_x: 0,
+            auto_avoid: true,
+            hide_in_fullscreen: true,
+            hide_when_locked: true,
+            show_hud_lv: false,
+            show_hud_sys: false,
+            long_press_action: "open_home".into(),
+            hidden_items: BTreeSet::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -76,6 +144,7 @@ pub struct Settings {
     pub home: Option<String>,
     pub theme: String,
     pub theme_follows_day_night: bool,
+    pub statusbar: StatusBarConfig,
     pub developer_mode: bool,
     /// Unlock writing `Critical` raw vehicle signals (steering, brakes, gear, autopilot, auth)
     /// on the car screen while parked, with mandatory per-write red confirmation.
@@ -109,6 +178,7 @@ impl Default for Settings {
             home: None,
             theme: "theme.evui-projection".into(),
             theme_follows_day_night: false,
+            statusbar: StatusBarConfig::default(),
             developer_mode: false,
             allow_critical_raw_write: false,
             maintenance: false,
@@ -148,6 +218,8 @@ impl Settings {
         self.background_off.remove(app_id);
         self.withdrawn.remove(app_id);
         self.denied_vehicle_signals.remove(app_id);
+        self.statusbar.hidden_items.remove(app_id);
+        self.statusbar.hidden_items.remove(&format!("app:{app_id}"));
         self.home.take_if(|h| h == app_id);
     }
 }

@@ -726,6 +726,24 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         }
         "privacy.lock" => {
             core.privacy.lock().unwrap().lock_all();
+            core.statusbar.notify();
+            ok()
+        }
+        "statusbar.view" => Ok(crate::statusbar::snapshot(core)),
+        "statusbar.configure" => {
+            crate::statusbar::configure(core, &p)?;
+            Ok(crate::statusbar::snapshot(core))
+        }
+        "statusbar.action" => {
+            let action: String = get(&p, "action")?;
+            crate::statusbar::execute_action(core, &action, p["arg"].as_str()).await
+        }
+        "statusbar.restart" => {
+            core.statusbar.request_restart();
+            ok()
+        }
+        "statusbar.fullscreen" => {
+            core.statusbar.set_fullscreen(get::<bool>(&p, "full")?);
             ok()
         }
         _ => {

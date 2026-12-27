@@ -125,6 +125,7 @@ pub struct Core {
     pub links: crate::to_phone::Links,
     pub logs: crate::logs::Logs,
     pub launcher: crate::launcher::Health,
+    pub statusbar: crate::statusbar::StatusBar,
     pub updates: crate::updates::Updates,
     pub usage: crate::usage::Usage,
     /// App -> snapshot_id -> (signal_name -> baseline value) for `vehicle.raw.diff`.
@@ -206,6 +207,7 @@ impl Core {
             links: crate::to_phone::Links::default(),
             logs: crate::logs::Logs::default(),
             launcher: crate::launcher::Health::default(),
+            statusbar: crate::statusbar::StatusBar::default(),
             updates: crate::updates::Updates::default(),
             usage: crate::usage::Usage::default(),
             raw_snapshots: Mutex::default(),

@@ -2506,3 +2506,111 @@ async fn raw_vehicle_full_access_diff_secret_mask_critical_guard_and_ledger_rest
     assert_eq!(sys_after["result"]["readings"]["HVAC_fanSpeed"]["value"], "3", "{sys_after}");
     assert_eq!(sys_after["result"]["readings"]["ESP_brakeHoldMode"]["value"], "Hold", "{sys_after}");
 }
+
+/// Tesla-native top status bar: LHD/RHD auto-mirror, day/night sync, safety & privacy auto-hide
+/// gates, opt-in tabular HUD, app capsules + per-item hiding, quick-panel P-gear interlock, and
+/// event-driven Unix socket broadcast.
+#[tokio::test(flavor = "multi_thread")]
+async fn statusbar_native_state_avoidance_privacy_quick_panel_and_app_capsules() {
+    let w = World::dev("statusbar-native").await;
+    w.install(&demo("1.0.0", &["vehicle.state"]), 1).await;
+    let o = w.open(DEMO).await;
+
+    // 1. Defaults: borderless native Tesla style, LHD right-of-center anchor, HUDs off.
+    let v0 = w.system("statusbar.view", json!({})).await["result"].clone();
+    assert_eq!(v0["visible"], true, "{v0}");
+    assert_eq!(v0["style"], "native");
+    assert_eq!(v0["anchor"], "right");
+    assert_eq!(v0["light"], false);
+    assert_eq!(v0["config"]["show_hud_lv"], false);
+    assert_eq!(v0["config"]["show_hud_sys"], false);
+
+    // 2. Day/night & LHD<->RHD auto-mirroring react live to vehicle signals.
+    w.car(json!({"day_mode": true, "right_hand_drive": true})).await;
+    w.until("day + rhd", |w| {
+        let s = w.core.vehicle.snapshot();
+        s.day_mode == Some(true) && s.extended.get("right_hand_drive") == Some(&json!(true))
+    })
+    .await;
+    let v_rhd = w.system("statusbar.view", json!({})).await["result"].clone();
+    assert_eq!(v_rhd["light"], true);
+    assert_eq!(v_rhd["right_hand_drive"], true);
+    assert_eq!(v_rhd["anchor"], "left");
+
+    // 3. Safety & privacy auto-hide gates: reverse gear, blindspot camera, display off, fullscreen, privacy hide.
+    w.car(json!({"gear": "reverse"})).await;
+    w.until("reverse", |w| w.core.vehicle.snapshot().gear == Some(evuios_vehicle::Gear::Reverse)).await;
+    assert_eq!(w.system("statusbar.view", json!({})).await["result"]["hidden_reason"], "reverse_gear");
+
+    w.car(json!({"gear": "park", "blind_spot_showing": true})).await;
+    w.until("blindspot", |w| w.core.vehicle.snapshot().extended.get("blind_spot_showing") == Some(&json!(true))).await;
+    assert_eq!(w.system("statusbar.view", json!({})).await["result"]["hidden_reason"], "camera_overlay");
+
+    w.car(json!({"blind_spot_showing": false, "display_on": false})).await;
+    w.until("display off", |w| w.core.vehicle.snapshot().display_on == Some(false)).await;
+    assert_eq!(w.system("statusbar.view", json!({})).await["result"]["hidden_reason"], "display_off");
+
+    w.car(json!({"display_on": true})).await;
+    w.until("display on", |w| w.core.vehicle.snapshot().display_on == Some(true)).await;
+    assert_eq!(w.system("statusbar.fullscreen", json!({"full": true})).await["ok"], true);
+    assert_eq!(w.system("statusbar.view", json!({})).await["result"]["hidden_reason"], "fullscreen");
+    assert_eq!(w.system("statusbar.fullscreen", json!({"full": false})).await["ok"], true);
+    assert_eq!(w.system("statusbar.view", json!({})).await["result"]["visible"], true);
+
+    // One-tap privacy hide and restore.
+    assert_eq!(w.system("statusbar.action", json!({"action": "toggle_hidden"})).await["ok"], true);
+    assert_eq!(w.system("statusbar.view", json!({})).await["result"]["hidden_reason"], "privacy_hidden");
+    assert_eq!(w.system("statusbar.action", json!({"action": "toggle_hidden"})).await["ok"], true);
+    assert_eq!(w.system("statusbar.view", json!({})).await["result"]["visible"], true);
+
+    // 4. Opt-in low-voltage battery HUD shows tabular reading and warns below 12.2V.
+    assert_eq!(w.system("statusbar.configure", json!({"show_hud_lv": true})).await["ok"], true);
+    let v_lv = w.system("statusbar.view", json!({})).await["result"].clone();
+    let lv_item = v_lv["bar_items"].as_array().unwrap().iter().find(|i| i["id"] == "hud.lv").unwrap();
+    assert_eq!(lv_item["label"], "15.4V");
+    assert_eq!(lv_item["tone"], "neutral");
+    assert_eq!(lv_item["tabular"], true);
+    w.car(json!({"lv_battery_v": 11.8})).await;
+    w.until("lv low", |w| w.core.vehicle.snapshot().extended.get("lv_battery_v") == Some(&json!(11.8))).await;
+    let v_lv_low = w.system("statusbar.view", json!({})).await["result"].clone();
+    let lv_low = v_lv_low["bar_items"].as_array().unwrap().iter().find(|i| i["id"] == "hud.lv").unwrap();
+    assert_eq!(lv_low["label"], "11.8V");
+    assert_eq!(lv_low["tone"], "warning");
+
+    // 5. Third-party app capsule (`statusbar.set` / `statusbar.clear`), per-item hide & uninstall cleanup.
+    let pub_ok = w.call(SITE, &o.token, "statusbar.set", json!({"label": "充电 11kW", "tone": "ok", "dot": true})).await;
+    assert_eq!(pub_ok["ok"], true, "{pub_ok}");
+    assert_eq!(pub_ok["result"]["visible"], true);
+    let v_app = w.system("statusbar.view", json!({})).await["result"].clone();
+    assert!(v_app["bar_items"].as_array().unwrap().iter().any(|i| i["id"] == format!("app:{DEMO}") && i["label"] == "充电 11kW"), "{v_app}");
+
+    assert_eq!(w.system("statusbar.configure", json!({"hide_item": format!("app:{DEMO}")})).await["ok"], true);
+    let v_hid = w.system("statusbar.view", json!({})).await["result"].clone();
+    assert!(!v_hid["bar_items"].as_array().unwrap().iter().any(|i| i["id"] == format!("app:{DEMO}")));
+    assert_eq!(w.system("statusbar.configure", json!({"show_item": format!("app:{DEMO}")})).await["ok"], true);
+
+    assert_eq!(w.call(SITE, &o.token, "statusbar.clear", json!({})).await["ok"], true);
+    let v_clr = w.system("statusbar.view", json!({})).await["result"].clone();
+    assert!(!v_clr["bar_items"].as_array().unwrap().iter().any(|i| i["id"] == format!("app:{DEMO}")));
+
+    // 6. Quick panel enforces P-gear interlock while driving and succeeds in Park.
+    w.car(json!({"gear": "drive", "speed_kph": 40})).await;
+    w.until("driving", |w| !w.core.vehicle.is_parked()).await;
+    let drv_ota = w.system("statusbar.action", json!({"action": "toggle_ota_hold"})).await;
+    assert_eq!(drv_ota["ok"], false, "{drv_ota}");
+    w.car(json!({"gear": "park", "speed_kph": 0})).await;
+    w.until("parked", |w| w.core.vehicle.is_parked()).await;
+    let park_ota = w.system("statusbar.action", json!({"action": "toggle_ota_hold"})).await;
+    assert_eq!(park_ota["ok"], true, "{park_ota}");
+    assert_eq!(w.system("statusbar.action", json!({"action": "toggle_ota_hold"})).await["ok"], true);
+
+    // 7. Renderer Unix socket delivers live NDJSON snapshots immediately on connect.
+    let sock = w.core.cfg.run_root.join("statusbar.sock");
+    let stream = tokio::net::UnixStream::connect(&sock).await.expect("statusbar.sock connectable");
+    let mut reader = tokio::io::BufReader::new(stream);
+    let mut line = String::new();
+    tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line).await.unwrap();
+    let pushed: serde_json::Value = serde_json::from_str(&line).expect("valid snapshot JSON");
+    assert_eq!(pushed["visible"], true);
+    assert_eq!(pushed["style"], "native");
+}

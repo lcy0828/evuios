@@ -455,6 +455,10 @@ export interface Methods {
   'notify.show': { params: { id?: string; text: string; level?: 'info' | 'warning' }; result: { id: string; shown: boolean } };
   /** 收回一条提醒。 */
   'notify.clear': { params: { id: string }; result: {} };
+  /** 在 EvuiOS 统一管理的原车顶部状态栏展示一条简短状态（最多 16 字），由平台统一跟随日夜、自动避让原车图标并在倒车或息屏时自动隐藏。车主可随时在设置里单独隐藏。应用停止或卸载时自动清除。 */
+  'statusbar.set': { params: { label: string; detail?: string; tone?: 'neutral' | 'ok' | 'warning' | 'danger'; dot?: boolean; priority?: number }; result: { visible: boolean } };
+  /** 清除自己发布在原车顶部状态栏上的状态。 */
+  'statusbar.clear': { params: {}; result: {} };
   /** 设置定时器，到时收到 `timer` 事件。`after_s` 之后来一次，`every_s` 每隔这么久来一次，两个都写时先等前者；都可以写小数，从 0.05 秒到 366 天，最多 1000 个。隔一段来一次的按时间表走，处理得慢也不会越来越晚。车休眠的时间算在内：醒来时已经过了的马上来，错过几次也只来一次。 */
   'timer.set': { params: { id: string; after_s?: number; every_s?: number }; result: {} };
   /** 取消定时器。 */

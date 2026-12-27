@@ -55,6 +55,8 @@ const SAYS: &[(&str, &str, &str)] = &[
     ("store.stop", "停下正在下载的应用", "停下的结果"),
     ("notify.show", "提醒你", "提醒的结果"),
     ("notify.clear", "收回提醒", "收回的结果"),
+    ("statusbar.set", "更新原车顶栏状态", "顶栏状态是否显示"),
+    ("statusbar.clear", "清除原车顶栏状态", "清除的结果"),
     ("plugin.send", "通知自己的插件和程序", "通知的结果"),
     ("power.keep_awake", "锁车后保持唤醒", "保持到什么时候"),
     ("native.status", "查看自己的程序有没有在运行", "自己的程序的状态"),

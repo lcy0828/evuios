@@ -28,6 +28,25 @@
   .sig-val.changed { outline: 2px solid var(--evui-primary); }
   .sig-val.muted { color: var(--evui-muted); font-weight: 400; }
   .sig-danger { background: rgba(239, 68, 68, 0.16); color: var(--evui-danger); border: 1px solid rgba(239, 68, 68, 0.35); }
+  .sb-stage { position: relative; border-radius: 16px; border: 1px solid var(--evui-border); overflow: visible; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; font-variant-numeric: tabular-nums; }
+  .sb-stage.dark { background: #14171e; color: #eef2f8; }
+  .sb-stage.light { background: #f3f5f8; color: #191d26; }
+  .sb-oem { display: flex; align-items: center; gap: 10px; opacity: .55; font-size: 13px; white-space: nowrap; }
+  .sb-slot { flex: 1; display: flex; align-items: center; min-height: 36px; overflow: hidden; }
+  .sb-slot.left { justify-content: flex-start; }
+  .sb-slot.center { justify-content: center; }
+  .sb-slot.right { justify-content: flex-end; }
+  .sb-bar { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 16px; cursor: pointer; border: 1px solid transparent; transition: transform .15s; }
+  .sb-bar.glass { background: rgba(127, 136, 154, .22); border-color: rgba(127, 136, 154, .3); backdrop-filter: blur(8px); }
+  .sb-bar.pill { background: var(--evui-card); border-color: var(--evui-border); box-shadow: 0 2px 10px rgba(0, 0, 0, .18); }
+  .sb-item { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .sb-item.privacy { background: #b91c1c; color: #fff; padding: 2px 9px; border-radius: 999px; }
+  .sb-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .sb-dot.ok { background: #10b981; }
+  .sb-dot.warning { background: #f59e0b; }
+  .sb-dot.danger { background: #ef4444; }
+  .sb-dot.neutral { background: currentColor; opacity: .5; }
+  .sb-panel { margin-top: 8px; max-width: 380px; margin-left: auto; border-radius: 16px; border: 1px solid var(--evui-border); background: var(--evui-card); padding: 12px; display: grid; gap: 8px; }
 </style>
 </head>
 <body>
@@ -292,14 +311,108 @@ const views = {
   },
 
   async theme() {
-    const [t, o] = await Promise.all([Sys.call('theme.list'), Sys.call('overview')]);
+    const [t, o, sb] = await Promise.all([Sys.call('theme.list'), Sys.call('overview'), Sys.call('statusbar.view')]);
     const homes = o.apps.filter((a) => a.home);
-    return section('外观', list(
-      item('首页', homes.length ? '打开 EvuiOS 时先看到什么。自带的首页一直都在，点屏幕最上面可以找到' : '打开 EvuiOS 时先看到什么。装上能当首页的应用后，可以在这里换',
-        pick([['', 'EvuiOS 自带'], ...homes.map((a) => [a.app_id, a.name])], o.home?.app_id ?? '', (id) => Sys.call('home.set', { app_id: id || null }), '首页')),
-      item('白天自动用浅色', '跟随车辆的日夜模式', toggle(t.follow, (on) => Sys.call('theme.follow', { on }), '白天自动用浅色'))),
-      h('div', { class: 'themes' }, t.themes.map((x) => h('button', { class: 'evui-card theme', 'aria-pressed': String(x.active), onclick: (e) => Sys.run(e.currentTarget, async () => { await Sys.call('theme.set', { theme_id: x.theme_id }); await draw(); }) },
-        h('i', { style: `background:${x.tokens.bg}` }, h('b', { style: `background:${x.tokens.card}` }), h('b', { style: `background:${x.tokens.card_active}` }), h('b', { style: `background:${x.tokens.primary}` })), h('strong', {}, x.name), h('span', { class: 'evui-small evui-muted' }, x.summary)))));
+    const cfg = sb.config;
+    const REASON_ZH = {
+      disabled: '已关闭', privacy_hidden: '隐私隐身中', privacy_locked: '隐私锁屏已隐藏',
+      display_off: '息屏休眠隐藏', reverse_gear: '倒车自动隐藏', camera_overlay: '盲区/倒车影像避让中', fullscreen: '全屏免打扰隐藏',
+    };
+    const saveSb = async (patch) => { await Sys.call('statusbar.configure', patch); await draw(); };
+    const panelBox = h('div', { class: 'sb-panel', hidden: true });
+    const renderPreviewPanel = () => {
+      panelBox.replaceChildren(
+        h('div', { class: 'evui-row' },
+          h('strong', { class: 'evui-grow' }, '快捷控制面板预览'),
+          sb.panel.driving && h('span', { class: 'evui-tag evui-tag-warning' }, '行车中 · 8秒自动收起')),
+        ...sb.panel.controls.map((c) => item(c.title, c.disabled_reason || c.subtitle,
+          c.danger
+            ? button('立即断开', async () => { const r = await Sys.call('statusbar.action', { action: c.id }); toast(r.message || '已执行'); }, 'evui-btn-danger')
+            : h('button', {
+                class: `evui-btn ${c.on ? 'evui-btn-primary' : ''}`,
+                disabled: c.disabled,
+                onclick: async () => {
+                  try { const r = await Sys.call('statusbar.action', { action: c.id }); toast(r.message || '已更新'); await draw(); }
+                  catch (e) { toast(e.message, 'warning'); }
+                },
+              }, c.on ? '已开启' : '开启'))),
+        h('div', { class: 'evui-row evui-wrap' }, ...sb.panel.apps.map((a) =>
+          h('button', { class: 'evui-btn', onclick: () => Sys.go(a.target) }, a.title))),
+        sb.panel.ledger_count > 0 && h('div', { class: 'evui-small evui-muted' }, `已追踪 ${sb.panel.ledger_count} 项原始变量修改（可在「车辆与系统 → 恢复」一键撤销）`),
+      );
+    };
+    renderPreviewPanel();
+
+    const oemLeft = h('div', { class: 'sb-oem' }, 'P', h('span', {}, '12:30'), h('span', {}, '14°C'));
+    const oemRight = h('div', { class: 'sb-oem' }, h('span', {}, 'LTE'), h('span', {}, 'BT'), h('span', {}, '◉'));
+    const barEl = sb.visible
+      ? h('button', {
+          class: `sb-bar ${sb.style}`,
+          style: `transform:translateX(${Math.round(sb.offset_x / 4)}px)`,
+          title: '点击预览快捷控制面板',
+          onclick: () => { panelBox.hidden = !panelBox.hidden; },
+        }, ...sb.bar_items.map((it) => h('span', { class: `sb-item${it.kind === 'privacy' ? ' privacy' : ''}`, title: it.detail || it.label },
+          it.dot && h('i', { class: `sb-dot ${it.tone}` }),
+          it.icon === 'evuios' && h('span', {}, '◎'),
+          it.icon === 'eye' && h('span', {}, '👁'),
+          it.icon === 'awake' && h('span', {}, '☾'),
+          it.icon === 'link' && h('span', {}, '⇄'),
+          it.label && h('span', {}, it.label),
+          it.badge && h('span', { class: 'evui-tag' }, it.badge))))
+      : h('span', { class: 'evui-small evui-muted' }, `顶栏当前隐藏：${REASON_ZH[sb.hidden_reason] || sb.hidden_reason}`);
+
+    const stage = h('div', { class: `sb-stage ${sb.light ? 'light' : 'dark'}` },
+      sb.right_hand_drive ? oemRight : oemLeft,
+      h('div', { class: `sb-slot ${sb.anchor}` }, barEl),
+      sb.right_hand_drive ? oemLeft : oemRight,
+    );
+
+    const hInfo = sb.health;
+    const healthText = hInfo.tripped
+      ? hInfo.reason || '已触发连续异常熔断，点右侧按钮手动重启'
+      : hInfo.running
+        ? `独立轻量进程运行中（PID ${hInfo.pid}，累计自愈 ${hInfo.restarts} 次）`
+        : hInfo.reason || '未运行';
+
+    const offsetSlider = h('input', {
+      type: 'range', min: '-360', max: '360', step: '12', value: String(cfg.offset_x),
+      'aria-label': '水平位置微调', style: 'width:180px',
+      onchange: (e) => saveSb({ offset_x: Number(e.target.value) }),
+    });
+
+    return [
+      section('外观', list(
+        item('首页', homes.length ? '打开 EvuiOS 时先看到什么。自带的首页一直都在，点屏幕最上面可以找到' : '打开 EvuiOS 时先看到什么。装上能当首页的应用后，可以在这里换',
+          pick([['', 'EvuiOS 自带'], ...homes.map((a) => [a.app_id, a.name])], o.home?.app_id ?? '', (id) => Sys.call('home.set', { app_id: id || null }), '首页')),
+        item('白天自动用浅色', '跟随车辆的日夜模式', toggle(t.follow, (on) => Sys.call('theme.follow', { on }), '白天自动用浅色'))),
+        h('div', { class: 'themes' }, t.themes.map((x) => h('button', { class: 'evui-card theme', 'aria-pressed': String(x.active), onclick: (e) => Sys.run(e.currentTarget, async () => { await Sys.call('theme.set', { theme_id: x.theme_id }); await draw(); }) },
+          h('i', { style: `background:${x.tokens.bg}` }, h('b', { style: `background:${x.tokens.card}` }), h('b', { style: `background:${x.tokens.card_active}` }), h('b', { style: `background:${x.tokens.primary}` })), h('strong', {}, x.name), h('span', { class: 'evui-small evui-muted' }, x.summary))))),
+      section('原车顶部状态栏',
+        h('p', { class: 'evui-small evui-muted' }, '独立轻量 X11 渲染进程，不修改原车 QtCar，自动同步原车日夜与左右舵，倒车、盲区影像、全屏或息屏时自动隐身。点击下方预览条可试开快捷控制面板。'),
+        stage,
+        panelBox,
+        list(
+          item('启用原车顶部状态栏', '开启后由 EvuiOS 统一托管状态指示与快捷控制面板', toggle(cfg.enabled, (on) => saveSb({ enabled: on }), '启用原车顶部状态栏')),
+          item('隐私隐身', '一键隐藏顶栏全部内容，后台服务不受影响', toggle(cfg.hidden, (on) => saveSb({ hidden: on }), '隐私隐身')),
+          item('视觉样式', '默认「原厂无框」，直接融入特斯拉原厂顶部图标风格',
+            pick([['native', '原厂无框（推荐）'], ['glass', '轻盈毛玻璃'], ['pill', '圆角胶囊']], cfg.style, (v) => saveSb({ style: v }), '视觉样式')),
+          item('停靠位置', '选择「自动」时会根据左右舵自动镜像到原车顶栏空白处',
+            pick([['auto', '自动（跟随左右舵）'], ['left', '居中偏左'], ['center', '居中'], ['right', '居中偏右']], cfg.position, (v) => saveSb({ position: v }), '停靠位置')),
+          item('水平微调', `当前偏移 ${cfg.offset_x} px`, h('div', { class: 'evui-row' }, offsetSlider, cfg.offset_x !== 0 && button('归零', () => saveSb({ offset_x: 0 })))),
+          item('自动避让原车图标', '检测到原车新出现定位箭头、蓝牙或告警图标时自动横移让位', toggle(cfg.auto_avoid, (on) => saveSb({ auto_avoid: on }), '自动避让原车图标')),
+          item('全屏免打扰', '全屏看视频、玩游戏或应用占满屏幕时自动隐藏顶栏', toggle(cfg.hide_in_fullscreen, (on) => saveSb({ hide_in_fullscreen: on }), '全屏免打扰')),
+          item('隐私锁屏自动隐身', '开启车机隐私锁或代驾模式时自动隐藏顶栏状态', toggle(cfg.hide_when_locked, (on) => saveSb({ hide_when_locked: on }), '隐私锁屏自动隐身')),
+          item('低压电瓶 HUD（可选）', '在顶栏以等宽数字显示低压电瓶电压，低于 12.2V 自动变黄提醒', toggle(cfg.show_hud_lv, (on) => saveSb({ show_hud_lv: on }), '低压电瓶 HUD')),
+          item('处理器温度与网速 HUD（可选）', '以等宽防抖数字显示温度与实时下行，息屏时零采样不耗电', toggle(cfg.show_hud_sys, (on) => saveSb({ show_hud_sys: on }), '系统 HUD')),
+          item('长按顶栏图标动作', '短按打开快捷控制面板，长按 0.6 秒执行下方动作',
+            pick([['open_home', '打开 EvuiOS 首页'], ['open_sentry', '打开哨兵记录仪'], ['toggle_hidden', '一键隐私隐身']], cfg.long_press_action, (v) => saveSb({ long_press_action: v }), '长按动作')),
+          item('顶栏进程状态', healthText, button('重启顶栏', async () => { await Sys.call('statusbar.restart'); toast('已重新拉起顶栏进程'); }))),
+        sb.all_items.length > 0 && h('details', { class: 'evui-card' },
+          h('summary', { class: 'evui-muted' }, `分项显隐控制（${sb.all_items.length} 项，远程观看隐私提示不可隐藏）`),
+          h('div', { class: 'evui-list', style: 'margin-top:10px' }, sb.all_items.map((it) =>
+            item(it.title, it.hidden ? '已在顶栏隐藏，后台继续运行' : '正在顶栏显示',
+              toggle(!it.hidden, (show) => saveSb(show ? { show_item: it.id } : { hide_item: it.id }), it.title)))))),
+    ];
   },
 
   async sources() {

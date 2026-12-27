@@ -15,11 +15,21 @@
   button.on { background: #3e6ae1; border-color: transparent; }
   input[type=range] { width: 100%; }
   pre { margin: 0; padding: 14px; border-radius: 10px; background: #0d0f13; min-height: 120px; white-space: pre-wrap; }
+  .tesla-top { border-radius: 14px; padding: 10px 16px; border: 1px solid #2a303d; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; font-variant-numeric: tabular-nums; transition: background .2s, color .2s; }
+  .tesla-top.dark { background: #101319; color: #eef2f8; }
+  .tesla-top.light { background: #f2f4f8; color: #181c24; border-color: #d6dce6; }
+  .tesla-oem { display: flex; align-items: center; gap: 10px; opacity: .65; font-size: 13px; white-space: nowrap; }
+  .tesla-slot { flex: 1; display: flex; align-items: center; justify-content: flex-end; }
+  .tesla-slot.left { justify-content: flex-start; }
+  .tesla-pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 14px; font-size: 13px; font-weight: 600; background: rgba(127, 136, 154, .18); }
+  .tesla-pill.warn { color: #f59e0b; }
+  .tesla-hidden { font-size: 12px; opacity: .65; }
 </style>
 </head>
 <body>
 <main>
   <h1>模拟车辆</h1>
+  <div id="tesla-bar" class="tesla-top dark"></div>
   <div class="row"><span>挡位</span><div class="group" id="gear"></div></div>
   <label class="row"><span>车速</span><input type="range" id="speed_kph" max="150"><output></output></label>
   <label class="row"><span>电量</span><input type="range" id="battery_soc_percent" max="100"><output></output></label>
@@ -38,7 +48,7 @@
 <script>
 const $ = (s) => document.querySelector(s);
 const FLAGS = { connected: '已连接', silent: '不上报', refuse: '拒绝命令', limited: '只支持车窗', camera: '摄像头', day_mode: '白天', display_on: '屏幕亮' };
-const EXT_FLAGS = { right_hand_drive: '右舵', locked: '已上锁', hvac_on: '空调开', sentry_mode: '原车哨兵', driver_seat_occupied: '主驾有人' };
+const EXT_FLAGS = { right_hand_drive: '右舵', locked: '已上锁', hvac_on: '空调开', sentry_mode: '原车哨兵', blind_spot_showing: '盲区影像', driver_seat_occupied: '主驾有人' };
 let v;
 const set = async (x) => { v = await (await fetch('/set', { method: 'POST', body: JSON.stringify(x) })).json(); draw(); };
 const button = (box, label, click) => { const b = document.createElement('button'); b.textContent = label; b.onclick = click; $(box).append(b); return b; };
@@ -63,6 +73,22 @@ function draw() {
   for (const [p, b] of ports) b.classList.toggle('on', value('charge_port_type') === p);
   for (const [k, u] of Object.entries(SLIDERS)) { const i = $(`#${k}`); const cur = value(k) ?? 0; i.value = cur; i.nextElementSibling.textContent = cur + u; }
   $('#log').textContent = v.log.join('\n') || '还没有';
+  const bar = $('#tesla-bar');
+  const light = !!value('day_mode');
+  const rhd = !!value('right_hand_drive');
+  const gear = ({ park: 'P', reverse: 'R', neutral: 'N', drive: 'D' })[v.telemetry.gear] || '?';
+  const lv = Number(value('lv_battery_v') ?? 15.4);
+  const temp = value('outside_temp_c') ?? 14;
+  bar.className = `tesla-top ${light ? 'light' : 'dark'}`;
+  const hiddenWhy = !value('display_on') ? '息屏休眠隐藏'
+    : v.telemetry.gear === 'reverse' ? '倒车自动隐藏'
+    : value('blind_spot_showing') ? '盲区影像避让中' : null;
+  const oemDrive = `<div class="tesla-oem"><strong>${gear}</strong><span>12:30</span><span>${temp}°C</span></div>`;
+  const oemTray = `<div class="tesla-oem"><span>LTE</span><span>BT</span><span>${value('sentry_mode') ? '🔴' : '◉'}</span></div>`;
+  const evui = hiddenWhy
+    ? `<span class="tesla-hidden">EvuiOS 顶栏：${hiddenWhy}</span>`
+    : `<span class="tesla-pill${lv < 12.2 ? ' warn' : ''}"><span>◎</span><span>${lv.toFixed(1)}V</span></span>`;
+  bar.innerHTML = `${rhd ? oemTray : oemDrive}<div class="tesla-slot${rhd ? ' left' : ''}">${evui}</div>${rhd ? oemDrive : oemTray}`;
 }
 const poll = async () => { try { v = await (await fetch('/state')).json(); draw(); } catch {} };
 poll(); setInterval(poll, 1000);

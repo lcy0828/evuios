@@ -327,6 +327,19 @@ declare function create(): {
         id: string;
         shown: boolean;
     }>;
+    /** 统一的原车顶部状态栏（由 EvuiOS 统一排版、跟随日夜和倒车隐藏）。 */
+    statusbar: {
+        set: (item: {
+            label: string;
+            detail?: string;
+            tone?: "neutral" | "ok" | "warning" | "danger";
+            dot?: boolean;
+            priority?: number;
+        }) => Promise<{
+            visible: boolean;
+        }>;
+        clear: () => Promise<void>;
+    };
     /** 和应用自己在后台的部分通信：插件，还有随包的原生程序。 */
     plugin: {
         send: (message: Json) => Promise<void>;

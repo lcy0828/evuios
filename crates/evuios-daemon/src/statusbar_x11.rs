@@ -1,0 +1,1514 @@
+//! Zero-dependency pure-Rust X11 renderer for EvuiOS's Tesla-native top status bar and quick panel.
+//!
+//! Invoked by `evuios-daemon` as `evuios-daemon --role statusbar <statusbar.sock>`.
+//! Connects directly to `/tmp/.X11-unix/X<n>` (no libX11, no Cairo, no Chromium/WebView),
+//! uses < 5 MB RAM, 0% idle CPU, and renders anti-aliased Tesla-native icons, tabular numerals,
+//! runtime system TTF glyphs (when present), automatic OEM top-bar collision avoidance, and
+//! a < 16ms native quick-control panel.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::statusbar::{BarItemView, PanelApp, PanelControl};
+
+const BAR_Y: i16 = 8;
+const BAR_H: u16 = 44;
+const PANEL_Y: i16 = 60;
+const PANEL_W: u16 = 344;
+const LONG_PRESS: Duration = Duration::from_millis(600);
+
+// ---------------------------------------------------------------- protocol types from daemon
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct Snapshot {
+    #[serde(default)]
+    visible: bool,
+    #[serde(default)]
+    light: bool,
+    #[serde(default)]
+    style: String,
+    #[serde(default)]
+    anchor: String,
+    #[serde(default)]
+    offset_x: i16,
+    #[serde(default)]
+    auto_avoid: bool,
+    #[serde(default)]
+    long_press_action: String,
+    #[serde(default)]
+    bar_items: Vec<BarItemView>,
+    #[serde(default)]
+    panel: PanelState,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct PanelState {
+    #[serde(default)]
+    driving: bool,
+    #[serde(default)]
+    auto_close_s: u64,
+    #[serde(default)]
+    ledger_count: usize,
+    #[serde(default)]
+    controls: Vec<PanelControl>,
+    #[serde(default)]
+    apps: Vec<PanelApp>,
+}
+
+// ---------------------------------------------------------------- geometry & edge avoidance
+
+/// Safe horizontal margin reserved for Tesla's left driving cluster & right OEM icon tray.
+pub fn compute_bar_x(screen_w: u16, bar_w: u16, anchor: &str, offset_x: i16) -> i16 {
+    let sw = i32::from(screen_w);
+    let bw = i32::from(bar_w);
+    let min_x = (sw / 7).min(260);
+    let max_x = (sw - bw - (sw / 6).min(300)).max(min_x);
+    let base = match anchor {
+        "left" => (sw * 38 / 100).max(min_x),
+        "center" => (sw - bw) / 2,
+        // Default LHD right-of-center open slot, safely left of Tesla's LTE/BT/profile tray.
+        _ => (sw * 64 / 100 - bw).max(min_x),
+    };
+    (base + i32::from(offset_x)).clamp(min_x, max_x) as i16
+}
+
+/// Probe a 1-pixel-high BGRA scanline of the X11 root window at the top bar and shift away from
+/// high-contrast OEM icons if the preferred slot is occupied.
+pub fn avoid_oem_icons(strip_bgra: &[u8], screen_w: u16, preferred_x: i16, bar_w: u16, light: bool) -> i16 {
+    let sw = usize::from(screen_w);
+    if strip_bgra.len() < sw * 4 || bar_w == 0 || screen_w < bar_w {
+        return preferred_x;
+    }
+    let luma = |x: usize| -> i32 {
+        let p = x * 4;
+        (i32::from(strip_bgra[p]) * 114 + i32::from(strip_bgra[p + 1]) * 587 + i32::from(strip_bgra[p + 2]) * 299) / 1000
+    };
+    // Estimate top-bar background brightness from median samples near center.
+    let mut samples: Vec<i32> = (0..16).map(|i| luma((sw * (25 + i * 3) / 100).min(sw - 1))).collect();
+    samples.sort_unstable();
+    let bg = samples[samples.len() / 2];
+    let threshold = if light { 38 } else { 34 };
+    let occupied = |x0: i32| -> bool {
+        let from = x0.max(0) as usize;
+        let to = (x0 + i32::from(bar_w)).min(sw as i32) as usize;
+        let mut hits = 0usize;
+        for x in (from..to).step_by(3) {
+            if (luma(x) - bg).abs() > threshold {
+                hits += 1;
+                if hits >= 4 {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    let pref = i32::from(preferred_x);
+    if !occupied(pref) {
+        return preferred_x;
+    }
+    let min_x = (sw as i32 / 7).min(260);
+    let max_x = (sw as i32 - i32::from(bar_w) - (sw as i32 / 6).min(300)).max(min_x);
+    for step in (24..=240).step_by(24) {
+        for cand in [pref - step, pref + step] {
+            if cand >= min_x && cand <= max_x && !occupied(cand) {
+                return cand as i16;
+            }
+        }
+    }
+    preferred_x
+}
+
+// ---------------------------------------------------------------- pure-Rust X11 wire client
+
+fn parse_display() -> (String, u32) {
+    let d = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+    let num = d.rsplit_once(':').and_then(|(_, r)| r.split('.').next()).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    (format!("/tmp/.X11-unix/X{num}"), num)
+}
+
+/// Parse an Xauthority file (`MIT-MAGIC-COOKIE-1`) for the given display number.
+pub fn parse_xauthority(bytes: &[u8], display_num: u32) -> Option<(Vec<u8>, Vec<u8>)> {
+    let want_disp = display_num.to_string();
+    let mut i = 0usize;
+    let read_u16 = |buf: &[u8], pos: &mut usize| -> Option<u16> {
+        let s = buf.get(*pos..*pos + 2)?;
+        *pos += 2;
+        Some(u16::from_be_bytes([s[0], s[1]]))
+    };
+    let read_vec = |buf: &[u8], pos: &mut usize| -> Option<Vec<u8>> {
+        let n = usize::from(read_u16(buf, pos)?);
+        let s = buf.get(*pos..*pos + n)?.to_vec();
+        *pos += n;
+        Some(s)
+    };
+    let mut fallback = None;
+    while i < bytes.len() {
+        let _family = read_u16(bytes, &mut i)?;
+        let _addr = read_vec(bytes, &mut i)?;
+        let disp = read_vec(bytes, &mut i)?;
+        let name = read_vec(bytes, &mut i)?;
+        let data = read_vec(bytes, &mut i)?;
+        if name == b"MIT-MAGIC-COOKIE-1" {
+            if disp.is_empty() || disp == want_disp.as_bytes() {
+                return Some((name, data));
+            }
+            if fallback.is_none() {
+                fallback = Some((name, data));
+            }
+        }
+    }
+    fallback
+}
+
+fn load_xauth(display_num: u32) -> (Vec<u8>, Vec<u8>) {
+    let mut candidates = Vec::new();
+    if let Ok(p) = std::env::var("XAUTHORITY") {
+        candidates.push(PathBuf::from(p));
+    }
+    if let Ok(h) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(h).join(".Xauthority"));
+    }
+    candidates.push(PathBuf::from("/home/tesla/.Xauthority"));
+    candidates.push(PathBuf::from("/root/.Xauthority"));
+    for p in candidates {
+        if let Ok(bytes) = std::fs::read(p)
+            && let Some(auth) = parse_xauthority(&bytes, display_num)
+        {
+            return auth;
+        }
+    }
+    (Vec::new(), Vec::new())
+}
+
+fn pad4(n: usize) -> usize {
+    (4 - (n % 4)) % 4
+}
+
+struct X11Conn {
+    sock: UnixStream,
+    rid_base: u32,
+    rid_mask: u32,
+    next_id: u32,
+    root: u32,
+    screen_w: u16,
+    depth: u8,
+    visual: u32,
+    colormap: u32,
+    has_alpha: bool,
+    max_req_bytes: usize,
+    seq: u16,
+}
+
+#[derive(Debug)]
+enum XEvent {
+    Expose(u32),
+    ButtonPress { win: u32, x: i16 },
+    ButtonRelease { win: u32, x: i16, y: i16 },
+}
+
+impl X11Conn {
+    fn connect() -> std::io::Result<Self> {
+        let (path, disp_num) = parse_display();
+        let mut sock = UnixStream::connect(&path)?;
+        let (auth_name, auth_data) = load_xauth(disp_num);
+        let mut req = Vec::with_capacity(12 + auth_name.len() + auth_data.len() + 8);
+        req.push(b'l'); // little-endian
+        req.push(0);
+        req.extend_from_slice(&11u16.to_le_bytes());
+        req.extend_from_slice(&0u16.to_le_bytes());
+        req.extend_from_slice(&(auth_name.len() as u16).to_le_bytes());
+        req.extend_from_slice(&(auth_data.len() as u16).to_le_bytes());
+        req.extend_from_slice(&0u16.to_le_bytes());
+        req.extend_from_slice(&auth_name);
+        req.resize(req.len() + pad4(auth_name.len()), 0);
+        req.extend_from_slice(&auth_data);
+        req.resize(req.len() + pad4(auth_data.len()), 0);
+        sock.write_all(&req)?;
+
+        let mut hdr = [0u8; 8];
+        sock.read_exact(&mut hdr)?;
+        if hdr[0] != 1 {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "X11 setup refused"));
+        }
+        let body_len = usize::from(u16::from_le_bytes([hdr[6], hdr[7]])) * 4;
+        let mut body = vec![0u8; body_len];
+        sock.read_exact(&mut body)?;
+
+        let u32_at = |o: usize| u32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]]);
+        let u16_at = |o: usize| u16::from_le_bytes([body[o], body[o + 1]]);
+        let rid_base = u32_at(4);
+        let rid_mask = u32_at(8);
+        let vendor_len = usize::from(u16_at(16));
+        let max_req_len = usize::from(u16_at(18));
+        let num_formats = usize::from(body[21]);
+        let mut off = 32 + vendor_len + pad4(vendor_len) + num_formats * 8;
+        if off + 40 > body.len() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "truncated X11 screen"));
+        }
+        let root = u32_at(off);
+        let default_cmap = u32_at(off + 4);
+        let screen_w = u16_at(off + 20);
+        let root_visual = u32_at(off + 32);
+        let root_depth = body[off + 38];
+        let num_depths = usize::from(body[off + 39]);
+        off += 40;
+
+        // Prefer 32-bit TrueColor ARGB visual so rounded glass & corners blend cleanly.
+        let mut argb_visual = None;
+        for _ in 0..num_depths {
+            if off + 8 > body.len() {
+                break;
+            }
+            let d = body[off];
+            let nvis = usize::from(u16_at(off + 2));
+            off += 8;
+            for _ in 0..nvis {
+                if off + 24 > body.len() {
+                    break;
+                }
+                let vid = u32_at(off);
+                let class = body[off + 4];
+                if d == 32 && class == 4 && argb_visual.is_none() {
+                    argb_visual = Some(vid);
+                }
+                off += 24;
+            }
+        }
+
+        let mut conn = Self {
+            sock,
+            rid_base,
+            rid_mask,
+            next_id: 1,
+            root,
+            screen_w,
+            depth: if argb_visual.is_some() { 32 } else { root_depth },
+            visual: argb_visual.unwrap_or(root_visual),
+            colormap: default_cmap,
+            has_alpha: argb_visual.is_some(),
+            max_req_bytes: (max_req_len.max(1024) * 4).min(262_144),
+            seq: 0,
+        };
+        if conn.has_alpha {
+            let cmap = conn.alloc_id();
+            conn.create_colormap(cmap, conn.root, conn.visual)?;
+            conn.colormap = cmap;
+        }
+        Ok(conn)
+    }
+
+    fn alloc_id(&mut self) -> u32 {
+        let id = self.rid_base | (self.next_id & self.rid_mask);
+        self.next_id = self.next_id.wrapping_add(1);
+        id
+    }
+
+    fn send(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.seq = self.seq.wrapping_add(1);
+        self.sock.write_all(buf)
+    }
+
+    fn create_colormap(&mut self, mid: u32, win: u32, visual: u32) -> std::io::Result<()> {
+        let mut b = [0u8; 16];
+        b[0] = 78; // CreateColormap
+        b[1] = 0; // AllocNone
+        b[2..4].copy_from_slice(&4u16.to_le_bytes());
+        b[4..8].copy_from_slice(&mid.to_le_bytes());
+        b[8..12].copy_from_slice(&win.to_le_bytes());
+        b[12..16].copy_from_slice(&visual.to_le_bytes());
+        self.send(&b)
+    }
+
+    fn create_overlay_window(&mut self, x: i16, y: i16, w: u16, h: u16) -> std::io::Result<u32> {
+        let wid = self.alloc_id();
+        // Mask: BackPixel(0x2) | BorderPixel(0x8) | OverrideRedirect(0x200) | EventMask(0x800) | Colormap(0x2000)
+        let mask: u32 = 0x0002 | 0x0008 | 0x0200 | 0x0800 | 0x2000;
+        let event_mask: u32 = 0x0000_0004 | 0x0000_0008 | 0x0000_8000; // ButtonPress | ButtonRelease | Exposure
+        let mut b = Vec::with_capacity(52);
+        b.push(1); // CreateWindow
+        b.push(self.depth);
+        b.extend_from_slice(&13u16.to_le_bytes()); // 32 + 20 = 52 bytes = 13 words
+        b.extend_from_slice(&wid.to_le_bytes());
+        b.extend_from_slice(&self.root.to_le_bytes());
+        b.extend_from_slice(&x.to_le_bytes());
+        b.extend_from_slice(&y.to_le_bytes());
+        b.extend_from_slice(&w.max(1).to_le_bytes());
+        b.extend_from_slice(&h.max(1).to_le_bytes());
+        b.extend_from_slice(&0u16.to_le_bytes()); // border_width
+        b.extend_from_slice(&1u16.to_le_bytes()); // InputOutput
+        b.extend_from_slice(&self.visual.to_le_bytes());
+        b.extend_from_slice(&mask.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes()); // BackPixel = transparent
+        b.extend_from_slice(&0u32.to_le_bytes()); // BorderPixel = 0
+        b.extend_from_slice(&1u32.to_le_bytes()); // OverrideRedirect = true
+        b.extend_from_slice(&event_mask.to_le_bytes());
+        b.extend_from_slice(&self.colormap.to_le_bytes());
+        self.send(&b)?;
+        Ok(wid)
+    }
+
+    fn create_gc(&mut self, drawable: u32) -> std::io::Result<u32> {
+        let gc = self.alloc_id();
+        let mut b = [0u8; 16];
+        b[0] = 55; // CreateGC
+        b[2..4].copy_from_slice(&4u16.to_le_bytes());
+        b[4..8].copy_from_slice(&gc.to_le_bytes());
+        b[8..12].copy_from_slice(&drawable.to_le_bytes());
+        self.send(&b)?;
+        Ok(gc)
+    }
+
+    fn map(&mut self, wid: u32) -> std::io::Result<()> {
+        let mut b = [0u8; 8];
+        b[0] = 8; // MapWindow
+        b[2..4].copy_from_slice(&2u16.to_le_bytes());
+        b[4..8].copy_from_slice(&wid.to_le_bytes());
+        self.send(&b)
+    }
+
+    fn unmap(&mut self, wid: u32) -> std::io::Result<()> {
+        let mut b = [0u8; 8];
+        b[0] = 10; // UnmapWindow
+        b[2..4].copy_from_slice(&2u16.to_le_bytes());
+        b[4..8].copy_from_slice(&wid.to_le_bytes());
+        self.send(&b)
+    }
+
+    fn configure(&mut self, wid: u32, x: i16, y: i16, w: u16, h: u16) -> std::io::Result<()> {
+        // Mask: X(1) | Y(2) | W(4) | H(8) | StackMode(64)
+        let mut b = [0u8; 32];
+        b[0] = 12; // ConfigureWindow
+        b[2..4].copy_from_slice(&8u16.to_le_bytes());
+        b[4..8].copy_from_slice(&wid.to_le_bytes());
+        b[8..10].copy_from_slice(&0x004Fu16.to_le_bytes());
+        b[12..16].copy_from_slice(&i32::from(x).to_le_bytes());
+        b[16..20].copy_from_slice(&i32::from(y).to_le_bytes());
+        b[20..24].copy_from_slice(&u32::from(w.max(1)).to_le_bytes());
+        b[24..28].copy_from_slice(&u32::from(h.max(1)).to_le_bytes());
+        b[28..32].copy_from_slice(&0u32.to_le_bytes()); // Above
+        self.send(&b)
+    }
+
+    fn put_image(&mut self, wid: u32, gc: u32, canvas: &Canvas) -> std::io::Result<()> {
+        let row_bytes = usize::from(canvas.w) * 4;
+        if row_bytes == 0 || canvas.h == 0 {
+            return Ok(());
+        }
+        let max_rows = ((self.max_req_bytes.saturating_sub(32)) / row_bytes).max(1);
+        let mut y = 0usize;
+        while y < usize::from(canvas.h) {
+            let rows = (usize::from(canvas.h) - y).min(max_rows);
+            let data = &canvas.px[y * row_bytes..(y + rows) * row_bytes];
+            let total = 24 + data.len();
+            let mut b = Vec::with_capacity(total);
+            b.push(72); // PutImage
+            b.push(2); // ZPixmap
+            b.extend_from_slice(&((total / 4) as u16).to_le_bytes());
+            b.extend_from_slice(&wid.to_le_bytes());
+            b.extend_from_slice(&gc.to_le_bytes());
+            b.extend_from_slice(&canvas.w.to_le_bytes());
+            b.extend_from_slice(&(rows as u16).to_le_bytes());
+            b.extend_from_slice(&0i16.to_le_bytes());
+            b.extend_from_slice(&(y as i16).to_le_bytes());
+            b.push(0); // left-pad
+            b.push(self.depth);
+            b.extend_from_slice(&0u16.to_le_bytes());
+            b.extend_from_slice(data);
+            self.send(&b)?;
+            y += rows;
+        }
+        Ok(())
+    }
+
+    /// Capture a 1-row BGRA strip on the root window for OEM icon collision detection.
+    fn probe_root_strip(&mut self, y: i16) -> Option<Vec<u8>> {
+        let mut b = [0u8; 20];
+        b[0] = 73; // GetImage
+        b[1] = 2; // ZPixmap
+        b[2..4].copy_from_slice(&5u16.to_le_bytes());
+        b[4..8].copy_from_slice(&self.root.to_le_bytes());
+        b[8..10].copy_from_slice(&0i16.to_le_bytes());
+        b[10..12].copy_from_slice(&y.to_le_bytes());
+        b[12..14].copy_from_slice(&self.screen_w.to_le_bytes());
+        b[14..16].copy_from_slice(&1u16.to_le_bytes());
+        b[16..20].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        self.send(&b).ok()?;
+        let target_seq = self.seq;
+        let _ = self.sock.set_read_timeout(Some(Duration::from_millis(80)));
+        let mut out = None;
+        for _ in 0..8 {
+            let mut pkt = [0u8; 32];
+            if self.sock.read_exact(&mut pkt).is_err() {
+                break;
+            }
+            if pkt[0] == 1 {
+                let seq = u16::from_le_bytes([pkt[2], pkt[3]]);
+                let extra = (u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]) as usize).saturating_mul(4);
+                let mut data = vec![0u8; extra];
+                if self.sock.read_exact(&mut data).is_ok() && seq == target_seq {
+                    out = Some(data);
+                }
+                break;
+            }
+        }
+        let _ = self.sock.set_read_timeout(None);
+        out
+    }
+
+    fn drain_events(&mut self) -> Vec<XEvent> {
+        let mut out = Vec::new();
+        let _ = self.sock.set_nonblocking(true);
+        let mut pkt = [0u8; 32];
+        while self.sock.read_exact(&mut pkt).is_ok() {
+            let code = pkt[0] & 0x7f;
+            match code {
+                4 => {
+                    // ButtonPress
+                    let win = u32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+                    let x = i16::from_le_bytes([pkt[24], pkt[25]]);
+                    out.push(XEvent::ButtonPress { win, x });
+                }
+                5 => {
+                    // ButtonRelease
+                    let win = u32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+                    let x = i16::from_le_bytes([pkt[24], pkt[25]]);
+                    let y = i16::from_le_bytes([pkt[26], pkt[27]]);
+                    out.push(XEvent::ButtonRelease { win, x, y });
+                }
+                12 => {
+                    // Expose
+                    let win = u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+                    out.push(XEvent::Expose(win));
+                }
+                _ => {}
+            }
+        }
+        let _ = self.sock.set_nonblocking(false);
+        out
+    }
+}
+
+// ---------------------------------------------------------------- pure-Rust SDF Canvas & Icons
+
+#[derive(Clone, Copy)]
+struct Rgba(u8, u8, u8, u8);
+
+pub struct Canvas {
+    pub w: u16,
+    pub h: u16,
+    /// BGRA premultiplied pixels.
+    pub px: Vec<u8>,
+}
+
+impl Canvas {
+    pub fn new(w: u16, h: u16) -> Self {
+        Self { w, h, px: vec![0; usize::from(w) * usize::from(h) * 4] }
+    }
+
+    fn blend_px(&mut self, x: i32, y: i32, c: Rgba, cov: f32) {
+        if x < 0 || y < 0 || x >= i32::from(self.w) || y >= i32::from(self.h) || cov <= 0.0 {
+            return;
+        }
+        let a = (f32::from(c.3) / 255.0) * cov.clamp(0.0, 1.0);
+        if a <= 0.001 {
+            return;
+        }
+        let idx = (y as usize * usize::from(self.w) + x as usize) * 4;
+        let inv = 1.0 - a;
+        let db = f32::from(self.px[idx]);
+        let dg = f32::from(self.px[idx + 1]);
+        let dr = f32::from(self.px[idx + 2]);
+        let da = f32::from(self.px[idx + 3]);
+        self.px[idx] = (f32::from(c.2) * a + db * inv).round().clamp(0.0, 255.0) as u8;
+        self.px[idx + 1] = (f32::from(c.1) * a + dg * inv).round().clamp(0.0, 255.0) as u8;
+        self.px[idx + 2] = (f32::from(c.0) * a + dr * inv).round().clamp(0.0, 255.0) as u8;
+        self.px[idx + 3] = (a * 255.0 + da * inv).round().clamp(0.0, 255.0) as u8;
+    }
+
+    fn fill_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
+        let r = r.min(w * 0.5).min(h * 0.5);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hx = w * 0.5 - r;
+        let hy = h * 0.5 - r;
+        let x0 = (x.floor() as i32 - 1).max(0);
+        let y0 = (y.floor() as i32 - 1).max(0);
+        let x1 = ((x + w).ceil() as i32 + 1).min(i32::from(self.w));
+        let y1 = ((y + h).ceil() as i32 + 1).min(i32::from(self.h));
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_px(px, py, c, cov);
+                }
+            }
+        }
+    }
+
+    fn stroke_round_rect(&mut self, [x, y, w, h]: [f32; 4], r: f32, stroke: f32, c: Rgba) {
+        let r = r.min(w * 0.5).min(h * 0.5);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hx = w * 0.5 - r;
+        let hy = h * 0.5 - r;
+        let half = stroke * 0.5;
+        let x0 = (x.floor() as i32 - 2).max(0);
+        let y0 = (y.floor() as i32 - 2).max(0);
+        let x1 = ((x + w).ceil() as i32 + 2).min(i32::from(self.w));
+        let y1 = ((y + h).ceil() as i32 + 2).min(i32::from(self.h));
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - cy).abs() - hy;
+            for px in x0..x1 {
+                let dx = (px as f32 + 0.5 - cx).abs() - hx;
+                let dist = (dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r).abs();
+                let cov = (half + 0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_px(px, py, c, cov);
+                }
+            }
+        }
+    }
+
+    fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, c: Rgba) {
+        self.fill_round_rect(cx - r, cy - r, r * 2.0, r * 2.0, r, c);
+    }
+
+    fn stroke_ring(&mut self, cx: f32, cy: f32, r: f32, stroke: f32, c: Rgba) {
+        self.stroke_round_rect([cx - r, cy - r, r * 2.0, r * 2.0], r, stroke, c);
+    }
+
+    fn draw_icon(&mut self, kind: &str, cx: f32, cy: f32, fg: Rgba) {
+        match kind {
+            "evuios" => {
+                self.stroke_ring(cx, cy, 8.0, 2.0, fg);
+                self.fill_circle(cx, cy, 2.5, fg);
+            }
+            "eye" => {
+                self.stroke_round_rect([cx - 8.5, cy - 5.0, 17.0, 10.0], 5.0, 1.8, fg);
+                self.fill_circle(cx, cy, 2.8, fg);
+            }
+            "awake" => {
+                self.stroke_ring(cx, cy, 7.2, 2.0, fg);
+                self.fill_circle(cx + 3.0, cy - 2.0, 2.0, fg);
+            }
+            "link" => {
+                self.fill_circle(cx - 5.5, cy, 2.5, fg);
+                self.fill_circle(cx + 5.5, cy, 2.5, fg);
+                self.fill_round_rect(cx - 4.0, cy - 1.0, 8.0, 2.0, 1.0, fg);
+            }
+            _ => self.fill_circle(cx, cy, 3.0, fg),
+        }
+    }
+
+    fn draw_switch(&mut self, x: f32, y: f32, on: bool, light: bool, disabled: bool) {
+        let track = if disabled {
+            if light { Rgba(200, 206, 216, 170) } else { Rgba(64, 70, 82, 160) }
+        } else if on {
+            Rgba(62, 106, 225, 255)
+        } else if light {
+            Rgba(196, 202, 212, 255)
+        } else {
+            Rgba(78, 86, 100, 255)
+        };
+        self.fill_round_rect(x, y, 42.0, 24.0, 12.0, track);
+        let kx = if on { x + 30.0 } else { x + 12.0 };
+        self.fill_circle(kx, y + 12.0, 9.0, Rgba(255, 255, 255, if disabled { 160 } else { 255 }));
+    }
+}
+
+// ---------------------------------------------------------------- built-in tabular ASCII + runtime TTF
+
+/// Crisp 5×7 glyph masks (tabular fixed advance for digits 0-9).
+fn ascii_glyph(ch: char) -> [u8; 7] {
+    match ch {
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        ':' => [0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+        '°' => [0b01100, 0b10010, 0b01100, 0b00000, 0b00000, 0b00000, 0b00000],
+        'A' | 'a' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' | 'b' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' | 'c' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'D' | 'd' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
+        'E' | 'e' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' | 'f' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' | 'g' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        'H' | 'h' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' | 'i' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'K' | 'k' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' | 'l' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' | 'm' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' | 'n' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' | 'o' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' | 'p' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'R' | 'r' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' | 's' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' | 't' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' | 'u' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' | 'v' => [0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b01010, 0b00100],
+        'W' | 'w' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' | 'x' => [0b10001, 0b01010, 0b00100, 0b00100, 0b01010, 0b10001, 0b10001],
+        'Y' | 'y' => [0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        _ => [0; 7],
+    }
+}
+
+/// Minimal pure-Rust TrueType `cmap` (format 4 & 12) + `glyf` scanline rasterizer for car system CJK fonts.
+struct TtfFace {
+    data: Vec<u8>,
+    units_per_em: f32,
+    loca_long: bool,
+    loca_off: usize,
+    glyf_off: usize,
+    hmtx_off: usize,
+    num_hmetrics: usize,
+    cmap_off: usize,
+    cache: HashMap<(char, u16), RasterGlyph>,
+}
+
+struct RasterGlyph {
+    w: usize,
+    h: usize,
+    x_off: i32,
+    y_off: i32,
+    advance: i32,
+    alpha: Vec<u8>,
+}
+
+fn be16(b: &[u8], o: usize) -> Option<u16> {
+    b.get(o..o + 2).map(|s| u16::from_be_bytes([s[0], s[1]]))
+}
+fn bei16(b: &[u8], o: usize) -> Option<i16> {
+    be16(b, o).map(|v| v as i16)
+}
+fn be32(b: &[u8], o: usize) -> Option<u32> {
+    b.get(o..o + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+impl TtfFace {
+    fn load_system() -> Option<Self> {
+        const PATHS: &[&str] = &[
+            "/usr/tesla/UI/assets/fonts/NotoSansCJKsc-Regular.ttf",
+            "/usr/tesla/UI/assets/fonts/GothamSSm-Medium.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        for p in PATHS {
+            if let Ok(bytes) = std::fs::read(p)
+                && let Some(face) = Self::parse(bytes)
+            {
+                return Some(face);
+            }
+        }
+        None
+    }
+
+    fn parse(data: Vec<u8>) -> Option<Self> {
+        let base = if data.get(0..4) == Some(b"ttcf") {
+            be32(&data, 12)? as usize
+        } else {
+            0
+        };
+        let ntables = usize::from(be16(&data, base + 4)?);
+        let mut tables = HashMap::new();
+        for i in 0..ntables {
+            let rec = base + 12 + i * 16;
+            let tag = data.get(rec..rec + 4)?;
+            let off = be32(&data, rec + 8)? as usize;
+            tables.insert([tag[0], tag[1], tag[2], tag[3]], off);
+        }
+        let head = *tables.get(b"head")?;
+        let hhea = *tables.get(b"hhea")?;
+        let loca = *tables.get(b"loca")?;
+        let glyf = *tables.get(b"glyf")?;
+        let hmtx = *tables.get(b"hmtx")?;
+        let cmap = *tables.get(b"cmap")?;
+        let units_per_em = f32::from(be16(&data, head + 18)?);
+        if units_per_em <= 0.0 {
+            return None;
+        }
+        let loca_long = be16(&data, head + 50)? != 0;
+        let num_hmetrics = usize::from(be16(&data, hhea + 34)?);
+        Some(Self {
+            data,
+            units_per_em,
+            loca_long,
+            loca_off: loca,
+            glyf_off: glyf,
+            hmtx_off: hmtx,
+            num_hmetrics,
+            cmap_off: cmap,
+            cache: HashMap::new(),
+        })
+    }
+
+    fn glyph_id(&self, ch: char) -> Option<u16> {
+        let cp = ch as u32;
+        let nsub = usize::from(be16(&self.data, self.cmap_off + 2)?);
+        let mut sub_off = None;
+        for i in 0..nsub {
+            let rec = self.cmap_off + 4 + i * 8;
+            let pid = be16(&self.data, rec)?;
+            let eid = be16(&self.data, rec + 2)?;
+            let off = self.cmap_off + be32(&self.data, rec + 4)? as usize;
+            if (pid == 3 && (eid == 10 || eid == 1)) || pid == 0 {
+                sub_off = Some(off);
+                if eid == 10 {
+                    break;
+                }
+            }
+        }
+        let sub = sub_off?;
+        match be16(&self.data, sub)? {
+            12 => {
+                let ngroups = be32(&self.data, sub + 12)? as usize;
+                for i in 0..ngroups {
+                    let g = sub + 16 + i * 12;
+                    let start = be32(&self.data, g)?;
+                    let end = be32(&self.data, g + 4)?;
+                    if cp >= start && cp <= end {
+                        let gid = be32(&self.data, g + 8)? + (cp - start);
+                        return u16::try_from(gid).ok();
+                    }
+                }
+                None
+            }
+            4 if cp <= 0xFFFF => {
+                let cp16 = cp as u16;
+                let seg_count = usize::from(be16(&self.data, sub + 6)?) / 2;
+                let end_base = sub + 14;
+                let start_base = end_base + seg_count * 2 + 2;
+                let delta_base = start_base + seg_count * 2;
+                let range_base = delta_base + seg_count * 2;
+                for i in 0..seg_count {
+                    let end = be16(&self.data, end_base + i * 2)?;
+                    let start = be16(&self.data, start_base + i * 2)?;
+                    if cp16 >= start && cp16 <= end {
+                        let delta = bei16(&self.data, delta_base + i * 2)?;
+                        let roff = be16(&self.data, range_base + i * 2)?;
+                        let gid = if roff == 0 {
+                            cp16.wrapping_add(delta as u16)
+                        } else {
+                            let idx = range_base + i * 2 + usize::from(roff) + usize::from(cp16 - start) * 2;
+                            let g = be16(&self.data, idx)?;
+                            if g == 0 { 0 } else { g.wrapping_add(delta as u16) }
+                        };
+                        return Some(gid);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn rasterize(&mut self, ch: char, px_size: u16) -> Option<&RasterGlyph> {
+        let key = (ch, px_size);
+        if self.cache.contains_key(&key) {
+            return self.cache.get(&key);
+        }
+        let gid = self.glyph_id(ch)?;
+        let scale = f32::from(px_size) / self.units_per_em;
+        let adv_idx = usize::from(gid).min(self.num_hmetrics.saturating_sub(1));
+        let advance = (f32::from(be16(&self.data, self.hmtx_off + adv_idx * 4)?) * scale).round() as i32;
+        let (g0, g1) = if self.loca_long {
+            (be32(&self.data, self.loca_off + usize::from(gid) * 4)? as usize, be32(&self.data, self.loca_off + (usize::from(gid) + 1) * 4)? as usize)
+        } else {
+            (usize::from(be16(&self.data, self.loca_off + usize::from(gid) * 2)?) * 2, usize::from(be16(&self.data, self.loca_off + (usize::from(gid) + 1) * 2)?) * 2)
+        };
+        if g1 <= g0 {
+            self.cache.insert(key, RasterGlyph { w: 0, h: 0, x_off: 0, y_off: 0, advance, alpha: Vec::new() });
+            return self.cache.get(&key);
+        }
+        let off = self.glyf_off + g0;
+        let ncontours = bei16(&self.data, off)?;
+        if ncontours <= 0 {
+            return None;
+        }
+        let x_min = f32::from(bei16(&self.data, off + 2)?) * scale;
+        let y_min = f32::from(bei16(&self.data, off + 4)?) * scale;
+        let x_max = f32::from(bei16(&self.data, off + 6)?) * scale;
+        let y_max = f32::from(bei16(&self.data, off + 8)?) * scale;
+        let nc = ncontours as usize;
+        let mut ends = Vec::with_capacity(nc);
+        for i in 0..nc {
+            ends.push(usize::from(be16(&self.data, off + 10 + i * 2)?));
+        }
+        let npts = ends.last().copied()? + 1;
+        let ins_len = usize::from(be16(&self.data, off + 10 + nc * 2)?);
+        let mut p = off + 12 + nc * 2 + ins_len;
+        let mut flags = Vec::with_capacity(npts);
+        while flags.len() < npts {
+            let f = *self.data.get(p)?;
+            p += 1;
+            flags.push(f);
+            if f & 8 != 0 {
+                let rep = usize::from(*self.data.get(p)?);
+                p += 1;
+                for _ in 0..rep {
+                    flags.push(f);
+                }
+            }
+        }
+        let mut xs = vec![0i32; npts];
+        let mut cur = 0i32;
+        for i in 0..npts {
+            let f = flags[i];
+            if f & 2 != 0 {
+                let d = i32::from(*self.data.get(p)?);
+                p += 1;
+                cur += if f & 16 != 0 { d } else { -d };
+            } else if f & 16 == 0 {
+                cur += i32::from(bei16(&self.data, p)?);
+                p += 2;
+            }
+            xs[i] = cur;
+        }
+        let mut ys = vec![0i32; npts];
+        cur = 0;
+        for i in 0..npts {
+            let f = flags[i];
+            if f & 4 != 0 {
+                let d = i32::from(*self.data.get(p)?);
+                p += 1;
+                cur += if f & 32 != 0 { d } else { -d };
+            } else if f & 32 == 0 {
+                cur += i32::from(bei16(&self.data, p)?);
+                p += 2;
+            }
+            ys[i] = cur;
+        }
+        let bx0 = x_min.floor() as i32;
+        let by0 = (-y_max).floor() as i32;
+        let w = (x_max.ceil() as i32 - bx0).clamp(1, 64) as usize;
+        let h = ((-y_min).ceil() as i32 - by0).clamp(1, 64) as usize;
+        let pt = |i: usize| -> (f32, f32, bool) {
+            (xs[i] as f32 * scale - bx0 as f32, -(ys[i] as f32 * scale) - by0 as f32, flags[i] & 1 != 0)
+        };
+
+        // Flatten quadratic Bezier contours into line segments.
+        let mut edges: Vec<(f32, f32, f32, f32)> = Vec::new();
+        let mut start = 0usize;
+        for end in ends {
+            if end < start {
+                continue;
+            }
+            let pts: Vec<(f32, f32, bool)> = (start..=end).map(pt).collect();
+            start = end + 1;
+            if pts.len() < 2 {
+                continue;
+            }
+            let mut poly: Vec<(f32, f32)> = Vec::new();
+            let n = pts.len();
+            let first = if pts[0].2 { (pts[0].0, pts[0].1) } else if pts[n - 1].2 { (pts[n - 1].0, pts[n - 1].1) } else { ((pts[0].0 + pts[n - 1].0) * 0.5, (pts[0].1 + pts[n - 1].1) * 0.5) };
+            poly.push(first);
+            let mut k = 0usize;
+            while k < n {
+                let a = pts[k];
+                if a.2 {
+                    poly.push((a.0, a.1));
+                    k += 1;
+                } else {
+                    let prev = *poly.last().unwrap();
+                    let next = pts[(k + 1) % n];
+                    let to = if next.2 { (next.0, next.1) } else { ((a.0 + next.0) * 0.5, (a.1 + next.1) * 0.5) };
+                    for s in 1..=4 {
+                        let t = s as f32 / 4.0;
+                        let mt = 1.0 - t;
+                        poly.push((mt * mt * prev.0 + 2.0 * mt * t * a.0 + t * t * to.0, mt * mt * prev.1 + 2.0 * mt * t * a.1 + t * t * to.1));
+                    }
+                    k += if next.2 { 2 } else { 1 };
+                }
+            }
+            for i in 0..poly.len() {
+                let (x0, y0) = poly[i];
+                let (x1, y1) = poly[(i + 1) % poly.len()];
+                if (y1 - y0).abs() > 1e-4 {
+                    edges.push((x0, y0, x1, y1));
+                }
+            }
+        }
+
+        // 4x vertical oversampled scanline fill.
+        let mut alpha = vec![0u8; w * h];
+        let mut xs_hit = Vec::new();
+        for py in 0..h {
+            for sub in 0..4 {
+                let sy = py as f32 + (sub as f32 + 0.5) * 0.25;
+                xs_hit.clear();
+                for &(x0, y0, x1, y1) in &edges {
+                    if (y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy) {
+                        xs_hit.push(x0 + (sy - y0) * (x1 - x0) / (y1 - y0));
+                    }
+                }
+                xs_hit.sort_by(|a, b| a.total_cmp(b));
+                for pair in xs_hit.chunks_exact(2) {
+                    let from = (pair[0].floor() as i32).max(0) as usize;
+                    let to = (pair[1].ceil() as i32).min(w as i32) as usize;
+                    for px in from..to {
+                        let cov = (pair[1].min(px as f32 + 1.0) - pair[0].max(px as f32)).clamp(0.0, 1.0);
+                        alpha[py * w + px] = alpha[py * w + px].saturating_add((cov * 63.75).round() as u8);
+                    }
+                }
+            }
+        }
+        if self.cache.len() >= 256 {
+            self.cache.clear();
+        }
+        self.cache.insert(key, RasterGlyph { w, h, x_off: bx0, y_off: by0, advance, alpha });
+        self.cache.get(&key)
+    }
+}
+
+struct FontEngine {
+    ttf: Option<TtfFace>,
+}
+
+impl FontEngine {
+    fn new() -> Self {
+        Self { ttf: TtfFace::load_system() }
+    }
+
+    fn draw_text(&mut self, canvas: &mut Canvas, text: &str, (mut x, baseline_y): (i32, i32), px_size: u16, tabular: bool, c: Rgba) {
+        for ch in text.chars() {
+            if ch == ' ' {
+                x += i32::from(px_size) / 3;
+                continue;
+            }
+            if !tabular
+                && let Some(ttf) = &mut self.ttf
+                && let Some(g) = ttf.rasterize(ch, px_size)
+            {
+                let top = baseline_y + g.y_off;
+                let left = x + g.x_off;
+                for gy in 0..g.h {
+                    for gx in 0..g.w {
+                        let a = g.alpha[gy * g.w + gx];
+                        if a > 0 {
+                            canvas.blend_px(left + gx as i32, top + gy as i32, c, f32::from(a) / 255.0);
+                        }
+                    }
+                }
+                x += g.advance.max(4);
+                continue;
+            }
+            // Crisp built-in 5x7 tabular bitmap fallback (guaranteed fixed advance for digits).
+            let scale = (i32::from(px_size) / 8).clamp(1, 3);
+            let top = baseline_y - scale * 7;
+            let mask = ascii_glyph(ch);
+            for (row, bits) in mask.iter().enumerate() {
+                for col in 0..5 {
+                    if bits & (1 << (4 - col)) != 0 {
+                        for dy in 0..scale {
+                            for dx in 0..scale {
+                                canvas.blend_px(x + col * scale + dx, top + row as i32 * scale + dy, c, 1.0);
+                            }
+                        }
+                    }
+                }
+            }
+            x += if ch.is_ascii() { 6 * scale } else { i32::from(px_size) };
+        }
+    }
+}
+
+// ---------------------------------------------------------------- rendering bar & quick panel
+
+fn tone_color(tone: &str, light: bool) -> Rgba {
+    match tone {
+        "ok" => Rgba(16, 185, 129, 255),
+        "warning" => Rgba(245, 158, 11, 255),
+        "danger" => Rgba(239, 68, 68, 255),
+        _ if light => Rgba(28, 32, 40, 235),
+        _ => Rgba(240, 244, 250, 235),
+    }
+}
+
+fn render_bar(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<(i16, i16, String)>) {
+    let mut hits = Vec::new();
+    let gap = 6u16;
+    let pad = 6u16;
+    let total_w: u16 = snap.bar_items.iter().map(|i| i.min_width_px).sum::<u16>()
+        + gap * snap.bar_items.len().saturating_sub(1) as u16
+        + pad * 2;
+    let total_w = total_w.clamp(48, 920);
+    let mut c = Canvas::new(total_w, BAR_H);
+    let fg = if snap.light { Rgba(24, 28, 36, 235) } else { Rgba(242, 245, 250, 235) };
+
+    match snap.style.as_str() {
+        "glass" => {
+            let bg = if snap.light { Rgba(246, 248, 252, 200) } else { Rgba(22, 26, 34, 195) };
+            let bd = if snap.light { Rgba(0, 0, 0, 24) } else { Rgba(255, 255, 255, 34) };
+            c.fill_round_rect(1.0, 4.0, f32::from(total_w - 2), f32::from(BAR_H - 8), 16.0, bg);
+            c.stroke_round_rect([1.0, 4.0, f32::from(total_w - 2), f32::from(BAR_H - 8)], 16.0, 1.0, bd);
+        }
+        "pill" => {
+            let bg = if snap.light { Rgba(255, 255, 255, 232) } else { Rgba(30, 35, 44, 228) };
+            let bd = if snap.light { Rgba(0, 0, 0, 32) } else { Rgba(255, 255, 255, 42) };
+            c.fill_round_rect(1.0, 3.0, f32::from(total_w - 2), f32::from(BAR_H - 6), 19.0, bg);
+            c.stroke_round_rect([1.0, 3.0, f32::from(total_w - 2), f32::from(BAR_H - 6)], 19.0, 1.0, bd);
+        }
+        _ => {} // Native: borderless icons & text blending directly into Tesla's OEM status bar.
+    }
+
+    let mut x = i32::from(pad);
+    let cy = f32::from(BAR_H) * 0.5;
+    for item in &snap.bar_items {
+        let w = i32::from(item.min_width_px);
+        hits.push((x as i16, (x + w) as i16, item.id.clone()));
+        if item.kind == "privacy" {
+            c.fill_round_rect(x as f32, 7.0, w as f32, 30.0, 15.0, Rgba(185, 28, 28, 235));
+        }
+        let item_fg = if item.kind == "privacy" {
+            Rgba(255, 255, 255, 255)
+        } else if item.tone == "warning" || item.tone == "danger" {
+            tone_color(&item.tone, snap.light)
+        } else {
+            fg
+        };
+        let mut cx = x + 10;
+        if item.dot {
+            c.fill_circle(cx as f32, cy, 3.6, if item.kind == "privacy" { Rgba(255, 220, 120, 255) } else { tone_color(&item.tone, snap.light) });
+            cx += 10;
+        }
+        if matches!(item.icon.as_str(), "evuios" | "eye" | "awake" | "link") {
+            c.draw_icon(&item.icon, (cx + 4) as f32, cy, item_fg);
+            cx += 18;
+        }
+        if !item.label.is_empty() {
+            fonts.draw_text(&mut c, &item.label, (cx, (cy + 5.0) as i32), 14, item.tabular, item_fg);
+        }
+        if let Some(badge) = &item.badge {
+            let bx = (x + w - 16) as f32;
+            c.fill_circle(bx, cy - 6.0, 7.0, Rgba(62, 106, 225, 255));
+            fonts.draw_text(&mut c, badge, ((bx - 3.0) as i32, (cy - 3.0) as i32), 9, true, Rgba(255, 255, 255, 255));
+        }
+        x += w + i32::from(gap);
+    }
+    (c, hits)
+}
+
+#[derive(Clone, Debug)]
+struct PanelHit {
+    x0: i16,
+    y0: i16,
+    x1: i16,
+    y1: i16,
+    action: String,
+    arg: Option<String>,
+    disabled: bool,
+}
+
+fn render_panel(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<PanelHit>) {
+    let row_h = 56u16;
+    let head_h = 46u16;
+    let apps_h = if snap.panel.apps.is_empty() { 0 } else { 58u16 };
+    let foot_h = if snap.panel.ledger_count > 0 || snap.panel.driving { 30u16 } else { 12u16 };
+    let h = head_h + row_h * snap.panel.controls.len() as u16 + apps_h + foot_h + 12;
+    let mut c = Canvas::new(PANEL_W, h);
+    let mut hits = Vec::new();
+
+    let bg = if snap.light { Rgba(248, 250, 253, 245) } else { Rgba(24, 28, 36, 244) };
+    let card = if snap.light { Rgba(236, 240, 246, 255) } else { Rgba(36, 41, 52, 255) };
+    let bd = if snap.light { Rgba(0, 0, 0, 28) } else { Rgba(255, 255, 255, 36) };
+    let fg = if snap.light { Rgba(20, 24, 32, 255) } else { Rgba(242, 245, 250, 255) };
+    let muted = if snap.light { Rgba(100, 110, 126, 255) } else { Rgba(150, 160, 178, 255) };
+
+    c.fill_round_rect(1.0, 1.0, f32::from(PANEL_W - 2), f32::from(h - 2), 20.0, bg);
+    c.stroke_round_rect([1.0, 1.0, f32::from(PANEL_W - 2), f32::from(h - 2)], 20.0, 1.0, bd);
+
+    fonts.draw_text(&mut c, "EvuiOS 快捷控制", (18, 30), 16, false, fg);
+    if snap.panel.driving {
+        fonts.draw_text(&mut c, "行车中", (i32::from(PANEL_W) - 66, 30), 13, false, Rgba(245, 158, 11, 255));
+    }
+
+    let mut y = head_h;
+    for ctrl in &snap.panel.controls {
+        let row_bg = if ctrl.danger { Rgba(185, 28, 28, 220) } else { card };
+        c.fill_round_rect(12.0, f32::from(y), f32::from(PANEL_W - 24), f32::from(row_h - 8), 12.0, row_bg);
+        let title_fg = if ctrl.danger { Rgba(255, 255, 255, 255) } else if ctrl.disabled { muted } else { fg };
+        let sub_fg = if ctrl.danger { Rgba(255, 224, 224, 240) } else { muted };
+        fonts.draw_text(&mut c, &ctrl.title, (24, i32::from(y) + 21), 14, false, title_fg);
+        let sub = ctrl.disabled_reason.as_deref().unwrap_or(&ctrl.subtitle);
+        fonts.draw_text(&mut c, sub, (24, i32::from(y) + 39), 11, false, sub_fg);
+        if !ctrl.danger {
+            c.draw_switch(f32::from(PANEL_W) - 66.0, f32::from(y) + 12.0, ctrl.on, snap.light, ctrl.disabled);
+        }
+        hits.push(PanelHit {
+            x0: 12,
+            y0: y as i16,
+            x1: (PANEL_W - 12) as i16,
+            y1: (y + row_h - 8) as i16,
+            action: ctrl.id.clone(),
+            arg: None,
+            disabled: ctrl.disabled,
+        });
+        y += row_h;
+    }
+
+    if !snap.panel.apps.is_empty() {
+        let count = snap.panel.apps.len().min(4);
+        let gap = 8i32;
+        let btn_w = (i32::from(PANEL_W) - 24 - gap * (count as i32 - 1)) / count as i32;
+        for (i, app) in snap.panel.apps.iter().take(count).enumerate() {
+            let bx = 12 + i as i32 * (btn_w + gap);
+            c.fill_round_rect(bx as f32, f32::from(y + 4), btn_w as f32, 42.0, 10.0, card);
+            fonts.draw_text(&mut c, &app.title, (bx + 8, i32::from(y) + 30), 12, false, fg);
+            hits.push(PanelHit {
+                x0: bx as i16,
+                y0: (y + 4) as i16,
+                x1: (bx + btn_w) as i16,
+                y1: (y + 46) as i16,
+                action: "open_app".into(),
+                arg: Some(app.app_id.clone()),
+                disabled: false,
+            });
+        }
+        y += apps_h;
+    }
+
+    if snap.panel.ledger_count > 0 {
+        let msg = format!("已追踪 {} 项原始变量修改（可在设置一键恢复）", snap.panel.ledger_count);
+        fonts.draw_text(&mut c, &msg, (18, i32::from(y) + 18), 11, false, muted);
+    }
+
+    (c, hits)
+}
+
+// ---------------------------------------------------------------- process entry point (`--role statusbar`)
+
+pub fn run(args: &[String]) -> i32 {
+    let Some(sock_path) = args.first() else {
+        return 2;
+    };
+    let Ok(mut x11) = X11Conn::connect() else {
+        return 1;
+    };
+    let Ok(daemon_stream) = UnixStream::connect(Path::new(sock_path)) else {
+        return 1;
+    };
+    let Ok(mut daemon_wr) = daemon_stream.try_clone() else {
+        return 1;
+    };
+    let mut daemon_rd = BufReader::new(daemon_stream);
+    let _ = daemon_rd.get_ref().set_nonblocking(true);
+
+    let Ok(bar_win) = x11.create_overlay_window(1000, BAR_Y, 120, BAR_H) else { return 1 };
+    let Ok(panel_win) = x11.create_overlay_window(900, PANEL_Y, PANEL_W, 200) else { return 1 };
+    let Ok(bar_gc) = x11.create_gc(bar_win) else { return 1 };
+    let Ok(panel_gc) = x11.create_gc(panel_win) else { return 1 };
+
+    let mut fonts = FontEngine::new();
+    let mut snap = Snapshot::default();
+    let mut bar_mapped = false;
+    let mut panel_open = false;
+    let mut panel_touched = Instant::now();
+    let mut bar_canvas = Canvas::new(120, BAR_H);
+    let mut bar_hits: Vec<(i16, i16, String)> = Vec::new();
+    let mut panel_canvas = Canvas::new(PANEL_W, 120);
+    let mut panel_hits: Vec<PanelHit> = Vec::new();
+    let mut bar_x: i16 = 1000;
+    let mut press: Option<(Instant, i16)> = None;
+    let mut line_buf = String::new();
+
+    let send_action = |wr: &mut UnixStream, action: &str, arg: Option<&str>| {
+        let msg = match arg {
+            Some(a) => format!("{{\"action\":\"{action}\",\"arg\":\"{a}\"}}\n"),
+            None => format!("{{\"action\":\"{action}\"}}\n"),
+        };
+        let _ = wr.write_all(msg.as_bytes());
+    };
+
+    loop {
+        // Compute tight poll timeout (infinite when idle, exact ms when holding long-press or driving panel auto-close).
+        let mut timeout_ms: i32 = -1;
+        if let Some((at, _)) = press {
+            let rem = LONG_PRESS.saturating_sub(at.elapsed()).as_millis() as i32;
+            timeout_ms = rem.max(10);
+        } else if panel_open && snap.panel.driving && snap.panel.auto_close_s > 0 {
+            let lim = Duration::from_secs(snap.panel.auto_close_s);
+            let rem = lim.saturating_sub(panel_touched.elapsed()).as_millis() as i32;
+            timeout_ms = rem.max(50);
+        }
+
+        let mut fds = [
+            libc::pollfd { fd: x11.sock.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: daemon_rd.get_ref().as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        // SAFETY: valid pollfd array of length 2.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return 1;
+        }
+
+        // Check long-press fire while still pressed.
+        if let Some((at, _px)) = press
+            && at.elapsed() >= LONG_PRESS
+        {
+            press = None;
+            panel_open = false;
+            let _ = x11.unmap(panel_win);
+            match snap.long_press_action.as_str() {
+                "open_sentry" => send_action(&mut daemon_wr, "open_app", Some("evui.sentry-viewer")),
+                "toggle_hidden" => send_action(&mut daemon_wr, "toggle_hidden", None),
+                _ => send_action(&mut daemon_wr, "open_app", Some("evuios")),
+            }
+        }
+
+        // Auto-close quick panel after inactivity while driving.
+        if panel_open && snap.panel.driving && snap.panel.auto_close_s > 0 && panel_touched.elapsed() >= Duration::from_secs(snap.panel.auto_close_s) {
+            panel_open = false;
+            let _ = x11.unmap(panel_win);
+        }
+
+        // 1. Read daemon snapshot updates.
+        let mut redraw = false;
+        if fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            loop {
+                line_buf.clear();
+                match daemon_rd.read_line(&mut line_buf) {
+                    Ok(0) => return 0,
+                    Ok(_) => {
+                        if let Ok(next) = serde_json::from_str::<Snapshot>(&line_buf)
+                            && (!next.bar_items.is_empty() || !next.visible)
+                        {
+                            snap = next;
+                            redraw = true;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(_) => return 1,
+                }
+            }
+        }
+
+        if redraw {
+            if !snap.visible {
+                if panel_open {
+                    panel_open = false;
+                    let _ = x11.unmap(panel_win);
+                }
+                if bar_mapped {
+                    bar_mapped = false;
+                    let _ = x11.unmap(bar_win);
+                }
+            } else {
+                let (c, h) = render_bar(&snap, &mut fonts);
+                bar_canvas = c;
+                bar_hits = h;
+                let pref_x = compute_bar_x(x11.screen_w, bar_canvas.w, &snap.anchor, snap.offset_x);
+                bar_x = if snap.auto_avoid && !bar_mapped {
+                    if let Some(strip) = x11.probe_root_strip(BAR_Y + (BAR_H as i16 / 2)) {
+                        avoid_oem_icons(&strip, x11.screen_w, pref_x, bar_canvas.w, snap.light)
+                    } else {
+                        pref_x
+                    }
+                } else {
+                    pref_x
+                };
+                if x11.configure(bar_win, bar_x, BAR_Y, bar_canvas.w, bar_canvas.h).is_err() {
+                    return 1;
+                }
+                if !bar_mapped {
+                    let _ = x11.map(bar_win);
+                    bar_mapped = true;
+                }
+                let _ = x11.put_image(bar_win, bar_gc, &bar_canvas);
+
+                if panel_open {
+                    let (pc, ph) = render_panel(&snap, &mut fonts);
+                    panel_canvas = pc;
+                    panel_hits = ph;
+                    let px = (i32::from(bar_x) + i32::from(bar_canvas.w) - i32::from(PANEL_W))
+                        .clamp(16, (i32::from(x11.screen_w) - i32::from(PANEL_W) - 16).max(16)) as i16;
+                    let _ = x11.configure(panel_win, px, PANEL_Y, panel_canvas.w, panel_canvas.h);
+                    let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                }
+            }
+        }
+
+        // 2. Process X11 events.
+        if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            return 1;
+        }
+        if fds[0].revents & libc::POLLIN != 0 {
+            for ev in x11.drain_events() {
+                match ev {
+                    XEvent::Expose(w) if w == bar_win && bar_mapped => {
+                        let _ = x11.put_image(bar_win, bar_gc, &bar_canvas);
+                    }
+                    XEvent::Expose(w) if w == panel_win && panel_open => {
+                        let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                    }
+                    XEvent::ButtonPress { win, x } if win == bar_win => {
+                        press = Some((Instant::now(), x));
+                    }
+                    XEvent::ButtonRelease { win, x, .. } if win == bar_win => {
+                        if let Some((at, _)) = press.take()
+                            && at.elapsed() < LONG_PRESS
+                        {
+                            let _clicked_id = bar_hits.iter().find(|(x0, x1, _)| x >= *x0 && x <= *x1).map(|(_, _, id)| id.as_str());
+                            panel_open = !panel_open;
+                            if panel_open {
+                                panel_touched = Instant::now();
+                                let (pc, ph) = render_panel(&snap, &mut fonts);
+                                panel_canvas = pc;
+                                panel_hits = ph;
+                                let px = (i32::from(bar_x) + i32::from(bar_canvas.w) - i32::from(PANEL_W))
+                                    .clamp(16, (i32::from(x11.screen_w) - i32::from(PANEL_W) - 16).max(16)) as i16;
+                                let _ = x11.configure(panel_win, px, PANEL_Y, panel_canvas.w, panel_canvas.h);
+                                let _ = x11.map(panel_win);
+                                let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                            } else {
+                                let _ = x11.unmap(panel_win);
+                            }
+                        }
+                    }
+                    XEvent::ButtonRelease { win, x, y } if win == panel_win && panel_open => {
+                        panel_touched = Instant::now();
+                        if let Some(hit) = panel_hits.iter().find(|h| x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1)
+                            && !hit.disabled
+                        {
+                            send_action(&mut daemon_wr, &hit.action, hit.arg.as_deref());
+                            if hit.action == "open_app" || hit.action == "toggle_hidden" || hit.action == "disconnect_remote" {
+                                panel_open = false;
+                                let _ = x11.unmap(panel_win);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_position_mirrors_safely_and_edge_avoidance_shifts_around_oem_icons() {
+        let lhd = compute_bar_x(1920, 160, "right", 0);
+        let rhd = compute_bar_x(1920, 160, "left", 0);
+        assert!(lhd > 960 && lhd < 1500, "lhd={lhd}");
+        assert!((260..960).contains(&rhd), "rhd={rhd}");
+
+        // Simulate a dark Tesla top bar (bg=20) with a bright OEM icon blocking `[lhd..lhd+160]`.
+        let mut strip = vec![20u8; 1920 * 4];
+        for x in (lhd as usize)..(lhd as usize + 60) {
+            strip[x * 4] = 240;
+            strip[x * 4 + 1] = 240;
+            strip[x * 4 + 2] = 240;
+        }
+        let shifted = avoid_oem_icons(&strip, 1920, lhd, 160, false);
+        assert_ne!(shifted, lhd, "must move away from occupied OEM pixels");
+        assert!((shifted - lhd).abs() <= 240);
+    }
+
+    #[test]
+    fn xauthority_parser_extracts_mit_magic_cookie() {
+        let mut buf = Vec::new();
+        let push_s = |out: &mut Vec<u8>, s: &[u8]| {
+            out.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            out.extend_from_slice(s);
+        };
+        buf.extend_from_slice(&256u16.to_be_bytes()); // FamilyLocal
+        push_s(&mut buf, b"tesla-car");
+        push_s(&mut buf, b"0");
+        push_s(&mut buf, b"MIT-MAGIC-COOKIE-1");
+        push_s(&mut buf, b"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10");
+        let (name, cookie) = parse_xauthority(&buf, 0).expect("parsed cookie");
+        assert_eq!(name, b"MIT-MAGIC-COOKIE-1");
+        assert_eq!(cookie.len(), 16);
+    }
+
+    #[test]
+    fn rasterizer_draws_visible_pixels_for_native_bar_and_panel() {
+        let snap = Snapshot {
+            visible: true,
+            light: false,
+            style: "glass".into(),
+            anchor: "right".into(),
+            bar_items: vec![
+                BarItemView {
+                    id: "evuios.quick".into(),
+                    kind: "quick".into(),
+                    icon: "evuios".into(),
+                    label: String::new(),
+                    detail: None,
+                    tone: "ok".into(),
+                    dot: true,
+                    tabular: false,
+                    min_width_px: 44,
+                    badge: Some("2".into()),
+                    app_id: None,
+                },
+                BarItemView {
+                    id: "hud.lv".into(),
+                    kind: "hud".into(),
+                    icon: "battery".into(),
+                    label: "15.4V".into(),
+                    detail: None,
+                    tone: "neutral".into(),
+                    dot: false,
+                    tabular: true,
+                    min_width_px: 64,
+                    badge: None,
+                    app_id: None,
+                },
+            ],
+            panel: PanelState {
+                driving: false,
+                auto_close_s: 8,
+                ledger_count: 2,
+                controls: vec![PanelControl {
+                    id: "toggle_hotspot".into(),
+                    title: "原厂热点".into(),
+                    subtitle: "已开启".into(),
+                    on: true,
+                    requires_park: false,
+                    disabled: false,
+                    disabled_reason: None,
+                    danger: false,
+                }],
+                apps: vec![PanelApp { app_id: "evuios".into(), title: "首页".into(), target: "/".into() }],
+            },
+            ..Default::default()
+        };
+        let mut fonts = FontEngine { ttf: None };
+        let (bar, hits) = render_bar(&snap, &mut fonts);
+        assert_eq!(hits.len(), 2);
+        assert!(bar.px.iter().any(|&b| b > 0));
+        let (panel, phits) = render_panel(&snap, &mut fonts);
+        assert_eq!(phits.len(), 2);
+        assert!(panel.px.iter().any(|&b| b > 0));
+    }
+}

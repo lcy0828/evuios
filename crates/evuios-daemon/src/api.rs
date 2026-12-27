@@ -982,6 +982,41 @@ async fn run(core: &Arc<Core>, m: &Manifest, who: &Caller, method: &str, p: Valu
             Ok(module::view(core, app))
         }
         "root.run" => root::run(core, m, root::Command::read(&p)?).await,
+        "statusbar.set" => {
+            #[derive(Deserialize)]
+            struct P {
+                label: String,
+                #[serde(default)]
+                detail: Option<String>,
+                #[serde(default)]
+                tone: Option<String>,
+                #[serde(default)]
+                dot: bool,
+                #[serde(default)]
+                priority: i32,
+            }
+            let P { label, detail, tone, dot, priority } = params(p)?;
+            let label = crate::statusbar::sanitize_text(&label, 16);
+            if label.is_empty() {
+                return Err(ApiError::invalid("label 不能为空"));
+            }
+            let detail = detail.map(|d| crate::statusbar::sanitize_text(&d, 48)).filter(|d| !d.is_empty());
+            let item = crate::statusbar::AppBarItem {
+                app_id: app.to_owned(),
+                label,
+                detail,
+                tone: crate::statusbar::normalize_tone(tone.as_deref()),
+                dot,
+                priority: priority.clamp(-100, 100),
+            };
+            let hidden = core.settings.read(|s| s.statusbar.hidden_items.clone());
+            let visible = core.statusbar.set_app_item(item, &hidden);
+            Ok(json!({"visible": visible}))
+        }
+        "statusbar.clear" => {
+            core.statusbar.clear_app_item(app);
+            Ok(json!({}))
+        }
         other => {
             tracing::error!(other, "listed but not implemented");
             Err(ErrorCode::Internal.into())

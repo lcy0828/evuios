@@ -544,6 +544,7 @@ pub async fn uninstall(core: &Arc<Core>, app_id: &str, delete_data: bool) -> Res
     native::forget_app(core, app_id);
     module::forget_app(core, app_id);
     core.provided.forget_app(core, app_id);
+    core.statusbar.clear_app_item(app_id);
     core.vehicle.release(app_id);
     if core.is_kept_awake_by(app_id) {
         core.end_keep_awake();

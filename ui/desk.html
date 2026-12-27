@@ -307,9 +307,15 @@ function close(p) {
 
 /** 横屏左右排，竖屏上下排，每半太小时不分。 */
 const direction = () => (innerWidth >= innerHeight ? (innerWidth >= 1000 ? 'row' : null) : innerHeight >= 1100 && innerWidth >= 700 ? 'column' : null);
+let lastStatusFull = null;
 function layout() {
   if (!direction()) slots.length = 1;
   desk.classList.toggle('stacked', direction() === 'column');
+  const nowFull = !!full;
+  if (SYS.in_car && nowFull !== lastStatusFull) {
+    lastStatusFull = nowFull;
+    Sys.call('statusbar.fullscreen', { full: nowFull }).catch(() => {});
+  }
   for (const [key, p] of panes) {
     const on = shows(key);
     p.el.hidden = !on;
@@ -520,6 +526,7 @@ Sys.on('desk.open', ({ page, path, shortcut }) => {
   if (p && shortcut) openShortcut(shortcut).catch((e) => toast(e.message, 'warning'));
   else if (p) go(path, p.key);
 });
+Sys.on('statusbar.open', ({ url }) => { if (SYS.in_car && url) go(url); });
 function showViewing(what = []) {
   const badge = $('#watching');
   badge.hidden = !SYS.in_car || !what.length;

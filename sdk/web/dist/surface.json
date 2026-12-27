@@ -83,6 +83,8 @@
   "devices.connect": {"args":[{"name":"id","optional":false,"type":"string"},{"name":"path","optional":true,"type":"string"},{"name":"options","optional":true,"type":"ConnectOptions"}],"calls":["devices.fetch"]},
   "devices.onChange": {"args":[{"name":"fn","optional":false,"type":"(devices: { id: string; title: string; linked: boolean; }[]) => void"}],"events":["devices.changed"]},
   "notify": {"args":[{"name":"text","optional":false,"type":"string"},{"name":"level","optional":true,"type":"'info' | 'warning'"},{"name":"id","optional":true,"type":"string | undefined"}],"calls":["notify.show"]},
+  "statusbar.set": {"args":[{"name":"item","optional":false,"type":"{ label: string; detail?: string; tone?: 'neutral' | 'ok' | 'warning' | 'danger'; dot?: boolean; priority?: number; }"}],"calls":["statusbar.set"]},
+  "statusbar.clear": {"args":[],"calls":["statusbar.clear"]},
   "plugin.send": {"args":[{"name":"message","optional":false,"type":"Json"}],"calls":["plugin.send"]},
   "plugin.onMessage": {"args":[{"name":"fn","optional":false,"type":"(message: Json, from: Events['plugin.message']['from']) => void"}],"events":["plugin.message"]},
   "native.status": {"args":[],"calls":["native.status"]},

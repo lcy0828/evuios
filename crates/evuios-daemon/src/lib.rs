@@ -65,6 +65,8 @@ pub mod shell;
 pub mod shelves;
 pub mod simulator;
 pub mod state;
+pub mod statusbar;
+pub mod statusbar_x11;
 pub mod store;
 pub mod system;
 pub mod themes;
@@ -132,6 +134,7 @@ pub async fn start(cfg: Config) -> std::io::Result<(Arc<Core>, TcpListener)> {
     tokio::spawn(dashcam::run(core.clone()));
     tokio::spawn(core.cameras.clone().clean_up_after_a_crash());
     tokio::spawn(launcher::run(core.clone()));
+    tokio::spawn(statusbar::run(core.clone()));
     tokio::spawn(updates::run_watcher(core.clone()));
     let c = core.clone();
     tokio::spawn(async move {
@@ -189,6 +192,7 @@ pub fn helper(args: &[String]) -> Option<i32> {
         [first, role, rest @ ..] if first == "--role" => match role.as_str() {
             "plugin-host" => Some(evuios_plugin_host::run_stdio()),
             native_host::ROLE => Some(native_host::run(rest)),
+            "statusbar" => Some(statusbar_x11::run(rest)),
             _ => None,
         },
         _ => None,
@@ -216,6 +220,7 @@ pub async fn shut_down(core: &Arc<Core>, again: bool) {
     ending.spawn(async move { c.cameras.give_back().await });
     let c = core.clone();
     ending.spawn_blocking(move || {
+        c.statusbar.stop_child();
         c.windows.close();
         c.windows.finish();
     });

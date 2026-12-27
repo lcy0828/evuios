@@ -241,6 +241,12 @@ function create() {
       onChange: (fn: (devices: { id: string; title: string; linked: boolean }[]) => void) => on('devices.changed', (e) => fn(e.devices)),
     },
     notify: (text: string, level: 'info' | 'warning' = 'info', id?: string) => call('notify.show', { text, level, ...(id && { id }) }),
+    /** 统一的原车顶部状态栏（由 EvuiOS 统一排版、跟随日夜和倒车隐藏）。 */
+    statusbar: {
+      set: (item: { label: string; detail?: string; tone?: 'neutral' | 'ok' | 'warning' | 'danger'; dot?: boolean; priority?: number }) =>
+        call('statusbar.set', item),
+      clear: () => call('statusbar.clear').then(() => {}),
+    },
     /** 和应用自己在后台的部分通信：插件，还有随包的原生程序。 */
     plugin: {
       send: (message: Json) => call('plugin.send', { message }).then(() => {}),
