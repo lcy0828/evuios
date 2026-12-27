@@ -16,54 +16,79 @@ use crate::partners::{self, Right};
 use crate::privacy::{self, Way};
 use crate::{api, asks, automation, backup, car_system, dashcam, devices, home, market, module, native, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
 
-/// Switches of the car itself that EvuiOS can set through the toolbox helper.
-/// The state is saved only after the car has really been changed.
+/// Native car-side maintenance actions. Never falls back to PlaidBox's `tesla.toolbox`.
 async fn set_extra(core: &Arc<Core>, key: &str, on: bool) -> Result<String, String> {
-    let (system, k) = (core.cfg.system_root.clone(), key.to_owned());
-    let (done, message) = blocking(move || car_system::apply_oem_enhancement_action(&system, &k, on)).await?;
-    if !done {
-        return Err(message);
+    match key {
+        "clean_ota_cache" => {
+            if core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
+                return Err("请先挂入 P 挡并停稳".into());
+            }
+            let system = core.cfg.system_root.clone();
+            let (done, message) = blocking(move || car_system::clean_ota_cache(&system)).await?;
+            if !done {
+                return Err(message);
+            }
+            core.audit("evuios", None, "system", &message);
+            Ok(message)
+        }
+        "prevent_service_persist" => {
+            let status = car_system::service_persist_status(&core.cfg.system_root);
+            if !status.available {
+                if !on {
+                    let _ = core.settings.change(|s| s.oem_extras.remove(key));
+                    return Ok("已清除旧记录".into());
+                }
+                return Err(status.reason.unwrap_or_else(|| "这台车不支持这项设置".into()));
+            }
+            core.settings.change(|s| if on { s.oem_extras.insert(key.into()) } else { s.oem_extras.remove(key) }).map_err(|e| format!("没有保存：{e}"))?;
+            Ok(if on { "重启后不会再回到工程模式" } else { "已恢复原厂设置" }.into())
+        }
+        _ => Err("没有这个选项".into()),
     }
-    if key != "clean_ota_cache" {
-        core.settings.change(|s| if on { s.oem_extras.insert(key.into()) } else { s.oem_extras.remove(key) }).map_err(|e| format!("没有保存：{e}"))?;
-    }
-    Ok(message)
 }
 
-/// One switch for the owner. The plugin in the car's screen does it or, where that is not there, the
-/// toolbox. Off: whoever has set it.
+fn ota_block_reason(reason: evuios_api::FeatureReason) -> &'static str {
+    match reason {
+        evuios_api::FeatureReason::SignalMissing => "这台车没有提供暂缓系统升级的信号",
+        evuios_api::FeatureReason::PluginNotConnected => "现在连不上车机系统，暂不可用",
+        evuios_api::FeatureReason::FirmwareUnsupported => "还没有适配这个车机系统",
+        evuios_api::FeatureReason::PlatformTooOld => "需要更新 EvuiOS",
+        evuios_api::FeatureReason::DisabledByOwner => "已被你关闭",
+    }
+}
+
+/// One switch for the owner, backed solely by EvuiOS's own vehicle interface (no toolbox fallback).
 async fn hold_updates(core: &Arc<Core>, on: bool) -> Result<(), String> {
     if !on {
         core.vehicle.release_all();
+        let _ = core.settings.change(|s| s.oem_extras.remove(HOLD_UPDATES));
+        changed(core);
+        return Ok(());
     }
-    if on && core.unavailable("system.ota_block").is_none() {
-        api::hold_updates(core, "evuios").await.map_err(|e| e.message)?;
-    } else if on || core.settings.read(|s| s.oem_extras.contains(HOLD_UPDATES)) {
-        set_extra(core, HOLD_UPDATES, on).await?;
+    if let Some(reason) = core.unavailable("system.ota_block") {
+        return Err(ota_block_reason(reason).into());
     }
+    api::hold_updates(core, "evuios").await.map_err(|e| e.message)?;
     changed(core);
     Ok(())
 }
 
 fn updates_held(core: &Core) -> Value {
     let by = core.vehicle.changed_by(api::OTA_KEY);
-    let on = by.is_some() || core.settings.read(|s| s.oem_extras.contains(HOLD_UPDATES));
-    let possible = core.unavailable("system.ota_block").is_none() || car_system::has_toolbox(&core.cfg.system_root);
-    json!({"on": on, "possible": possible, "by": by.filter(|a| a != "evuios").map(|a| core.app_name(&a))})
+    let on = by.is_some();
+    let unavailable = core.unavailable("system.ota_block");
+    let possible = unavailable.is_none();
+    let reason = unavailable.map(ota_block_reason);
+    json!({"on": on, "possible": possible, "reason": reason, "by": by.filter(|a| a != "evuios").map(|a| core.app_name(&a))})
 }
 
 async fn restore_car(core: &Arc<Core>) -> Result<(), String> {
     core.end_keep_awake();
     core.vehicle.release_all();
-    let mut failed = Vec::new();
-    for key in core.settings.read(|s| s.oem_extras.clone()) {
-        if let Err(e) = set_extra(core, &key, false).await {
-            let title = EXTRAS.iter().find(|(k, ..)| *k == key).map_or(key.as_str(), |(_, t, _)| t);
-            failed.push(format!("{title}：{e}"));
-        }
-    }
+    let _ = core.settings.change(|s| s.oem_extras.clear());
+    core.audit("evuios", None, "system", "已恢复车辆原厂默认设置");
     changed(core);
-    if failed.is_empty() { Ok(()) } else { Err(format!("有 {} 项没有恢复。{}", failed.len(), failed.join("；"))) }
+    Ok(())
 }
 
 const HOLD_UPDATES: &str = "ota_guard";
@@ -172,6 +197,19 @@ fn detail(core: &Core, app_id: &str) -> Result<Value, String> {
     // The program's own report may contain passwords and stays with the app's page.
     let native = m.native.is_some().then(|| core.native.view(core, app_id));
     let native = native.map(|n| json!({"running": n["running"], "waiting": n["waiting"], "reason": n["reason"], "refused": native::is_refused(core, m)}));
+    let denied_signals = core.denied_signals_for(app_id);
+    let sensitive_signals: Vec<Value> = evpkg_spec::sensitive_signals()
+        .filter(|s| m.declares(s.cap()))
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "title": s.title_zh,
+                "category": s.category.title_zh(),
+                "cap": s.cap().wire(),
+                "denied": denied_signals.contains(s.id),
+            })
+        })
+        .collect();
     let more = json!({
         "description": m.store.description, "changelog": m.store.changelog, "installed_at": a.installed_at, "source": a.source, "publisher_key": a.publisher,
         "is_home": home::chosen(core).is_some_and(|h| h.app_id == app_id),
@@ -181,7 +219,7 @@ fn detail(core: &Core, app_id: &str) -> Result<Value, String> {
             json!({"title": x.title, "kinds": kinds})
         }).collect::<Vec<_>>(),
         "provides": crate::provided::owner_view(core, m), "partners": partners::owner_view(core, m),
-        "permissions": permissions, "domains": m.network.domains, "devices": devices::owner_view(core, m), "settings": m.settings, "values": values, "rules": automation::list(core, m),
+        "permissions": permissions, "sensitive_signals": sensitive_signals, "domains": m.network.domains, "devices": devices::owner_view(core, m), "settings": m.settings, "values": values, "rules": automation::list(core, m),
         "runs": core.automations.history(app_id), "background_on": background_on, "while_off": m.works_while_off(), "data_bytes": usage::data_size(core, app_id), "saving": core.files.view(app_id),
         "program_bytes": usage::program_size(core, app_id), "memory_bytes": usage::memory_size(core, app_id),
         "plugin": m.plugin.is_some().then(|| core.plugins.view(app_id)),
@@ -321,6 +359,12 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             }
             ok()
         }
+        "app.set_signal_denied" => {
+            let (id, signal_id, denied) = (app()?, get::<String>(&p, "signal")?, get::<bool>(&p, "denied")?);
+            core.set_signal_denied(&id, &signal_id, denied).map_err(|e| e.message)?;
+            ok()
+        }
+        "vehicle.catalog" => Ok(core.vehicle_catalog(true)),
         "app.set_partner" => {
             core.set_right(&app()?, &Right::App(get::<String>(&p, "other")?), get::<Grant>(&p, "grant")?).map_err(|e| e.message)?;
             ok()
@@ -490,14 +534,63 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         }
         "system.snapshot" => {
             let root = core.cfg.store_root.clone();
-            let (s, usb) = blocking(move || (car_system::collect_system_snapshot(&root), dashcam::locate_teslacam_root().is_some())).await?;
+            let sys_root = core.cfg.system_root.clone();
+            let (s, usb, ota_cache, hotspot_ok, service_persist, restart) = blocking(move || {
+                (
+                    car_system::collect_system_snapshot(&root, &sys_root),
+                    dashcam::locate_teslacam_root().is_some(),
+                    car_system::ota_cache_status(&sys_root),
+                    car_system::oem_hotspot_supported(&sys_root),
+                    car_system::service_persist_status(&sys_root),
+                    car_system::car_restart_capabilities(&sys_root),
+                )
+            })
+            .await?;
             let on = core.settings.read(|s| s.oem_extras.clone());
-            let extras: Vec<Value> = EXTRAS.iter().filter(|(k, ..)| *k != HOLD_UPDATES).map(|(k, t, d)| json!({"key": k, "title": t, "description": d, "on": on.contains(*k), "once": *k == "clean_ota_cache"})).collect();
-            Ok(json!({"system": s, "dashcam_drive": usb, "extras": extras, "extras_available": car_system::has_toolbox(&core.cfg.system_root), "plugins_strict": core.plugins.strict()}))
+            let extras: Vec<Value> = EXTRAS
+                .iter()
+                .filter(|(k, ..)| *k != HOLD_UPDATES)
+                .map(|(k, t, d)| {
+                    let (available, reason) = match *k {
+                        "clean_ota_cache" => (ota_cache.supported && !ota_cache.installing, ota_cache.reason.clone()),
+                        "prevent_service_persist" => (service_persist.available, service_persist.reason.clone()),
+                        _ => (false, Some("暂不支持".into())),
+                    };
+                    json!({
+                        "key": k,
+                        "title": t,
+                        "description": d,
+                        "on": on.contains(*k),
+                        "once": *k == "clean_ota_cache",
+                        "available": available,
+                        "reason": reason,
+                    })
+                })
+                .collect();
+            let extras_available = extras.iter().any(|x| x["available"] == true);
+            Ok(json!({
+                "system": s,
+                "dashcam_drive": usb,
+                "ota_cache": ota_cache,
+                "oem_hotspot_available": hotspot_ok,
+                "extras": extras,
+                "extras_available": extras_available,
+                "restart": restart,
+                "launcher": core.launcher.view(),
+                "plugins_strict": core.plugins.strict(),
+            }))
+        }
+        "launcher.reconcile" => {
+            let c = core.clone();
+            let report = blocking(move || crate::launcher::reconcile(&c)).await?;
+            if !report.repaired.is_empty() {
+                core.audit("evuios", None, "system", &format!("手动补回车机桌面图标：{}", report.repaired.join("、")));
+            }
+            Ok(json!({"report": report, "launcher": core.launcher.view()}))
         }
         "system.extra" => {
             let (key, on): (String, bool) = (get(&p, "key")?, get(&p, "on")?);
-            if !EXTRAS.iter().any(|(k, ..)| *k == key) {
+            if !EXTRAS.iter().any(|(k, ..)| *k == key && *k != HOLD_UPDATES) {
                 return Err("没有这个选项".into());
             }
             Ok(json!({"message": set_extra(core, &key, on).await?}))
@@ -509,9 +602,41 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         }
         "system.hotspot" => {
             let on = get(&p, "on")?;
-            match blocking(move || car_system::set_oem_hotspot(on)).await? {
-                (true, message) => Ok(json!({"message": message})),
+            let sys_root = core.cfg.system_root.clone();
+            match blocking(move || car_system::set_oem_hotspot(&sys_root, on)).await? {
+                (true, message) => {
+                    core.audit("evuios", None, "system", &message);
+                    Ok(json!({"message": message}))
+                }
                 (false, message) => Err(message),
+            }
+        }
+        "system.restart" => {
+            only_in_car("重启车机")?;
+            if p["confirmed"] != true {
+                return Err("请先确认后再执行重启操作".into());
+            }
+            let target: String = get(&p, "target")?;
+            if target != "evuios" && core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
+                return Err("请先挂入 P 挡并停稳".into());
+            }
+            match target.as_str() {
+                "evuios" => {
+                    core.audit("evuios", None, "system", "手动重启 EvuiOS 服务");
+                    core.audit_log().flush();
+                    core.restart.notify_one();
+                    Ok(json!({"message": "EvuiOS 正在重新启动"}))
+                }
+                "ui" | "reboot" => {
+                    let kind = if target == "ui" { car_system::CarRestartKind::UiReload } else { car_system::CarRestartKind::FullReboot };
+                    let note = if target == "ui" { "执行原车界面软重载" } else { "执行车机整机重启" };
+                    core.audit("evuios", None, "system", note);
+                    core.audit_log().flush();
+                    let sys_root = core.cfg.system_root.clone();
+                    let message = blocking(move || car_system::execute_car_restart(&sys_root, kind)).await??;
+                    Ok(json!({"message": message}))
+                }
+                _ => Err("不支持的重启目标，可选 evuios、ui 或 reboot".into()),
             }
         }
 

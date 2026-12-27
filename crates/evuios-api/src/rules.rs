@@ -16,6 +16,8 @@ const SAYS: &[(&str, &str, &str)] = &[
     ("system.features", "查看这台车能用哪些功能", "可用的功能"),
     ("permissions.status", "查看自己有哪些权限", "自己的权限"),
     ("vehicle.state.get", "读取车辆状态", "车辆状态"),
+    ("vehicle.catalog", "查看车况信号目录", "车况信号目录"),
+    ("vehicle.signals.get", "读取扩展车况读数", "扩展车况读数"),
     ("vehicle.body.command", "执行一个车身动作", "动作的结果"),
     ("vehicle.location.get", "读取车辆位置", "车辆位置"),
     ("places.list", "读取你常去的地方", "常去的地方"),
@@ -115,11 +117,40 @@ pub fn needs(m: &Manifest, r: &Automation, chosen: &dyn Fn(&str) -> Option<Value
     }
     for s in r.takes_along() {
         if let Source::Signal(name) = s.source && !own(name) {
-            let cap = if is_place(name) { Cap::Places } else if name.contains('/') { Cap::Signals } else { Cap::VehicleState };
+            let cap = if is_place(name) {
+                Cap::Places
+            } else if name.contains('/') {
+                Cap::Signals
+            } else if SIGNALS.iter().any(|(k, _)| *k == name) {
+                Cap::VehicleState
+            } else if let Some(spec) = name.strip_prefix("vehicle.").and_then(evpkg_spec::signal_spec) {
+                spec.cap()
+            } else {
+                Cap::VehicleState
+            };
             out.push((cap, name.to_owned()));
         }
     }
     for (call, p) in r.calls().filter(|(call, p)| !ends_something(call, p)) {
+        if method(call).is_some_and(|m| m.cap == CapRule::ByVehicleCategory) {
+            let mut caps = Vec::new();
+            if let Some(cat) = p["category"].as_str().and_then(evpkg_spec::VehicleCategory::parse) {
+                caps.push(cat.cap());
+            } else if let Some(ids) = p["ids"].as_array() {
+                for id in ids.iter().filter_map(Value::as_str) {
+                    if let Some(spec) = evpkg_spec::signal_spec(id)
+                        && !caps.contains(&spec.cap())
+                    {
+                        caps.push(spec.cap());
+                    }
+                }
+            }
+            if caps.is_empty() {
+                caps.push(Cap::VehicleState);
+            }
+            out.extend(caps.into_iter().map(|c| (c, call.to_owned())));
+            continue;
+        }
         let cap = cap_for(call, p, chosen);
         let clips = p["body_parts"].as_array().is_some_and(|all| all.iter().any(|x| x.get("clip").is_some()));
         out.extend(cap.into_iter().chain(clips.then_some(Cap::Dashcam)).map(|c| (c, call.to_owned())));
@@ -133,6 +164,18 @@ fn cap_for(call: &str, p: &Value, chosen: &dyn Fn(&str) -> Option<Value>) -> Opt
         CapRule::None => None,
         CapRule::One(c) => Some(c),
         CapRule::ByBodyAction => body_action(p["action"].as_str()?).map(|a| a.cap),
+        CapRule::ByVehicleCategory => p["category"]
+            .as_str()
+            .and_then(evpkg_spec::VehicleCategory::parse)
+            .map(|c| c.cap())
+            .or_else(|| {
+                p["ids"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .find_map(|id| evpkg_spec::signal_spec(id).map(|s| s.cap()))
+            })
+            .or(Some(Cap::VehicleState)),
         CapRule::ByAddress => Address::of(p["url"].as_str()?, chosen).site().map(|s| cap_at(&s)),
     }
 }
@@ -370,6 +413,19 @@ impl<'a> Teller<'a> {
     fn signal(&self, name: &'a str) -> (String, Say<'a>) {
         if let Some((_, zh)) = SIGNALS.iter().find(|(n, _)| *n == name) {
             return ((*zh).into(), Box::new(move |v| value_zh(name, v)));
+        }
+        if let Some(spec) = name.strip_prefix("vehicle.").and_then(evpkg_spec::signal_spec) {
+            let unit = spec.unit;
+            return (
+                spec.title_zh.into(),
+                Box::new(move |v| match (unit, v) {
+                    (Some(u), Value::Number(_)) => {
+                        let txt = v.as_f64().map_or_else(|| v.to_string(), plain);
+                        if u == "%" { format!("{txt}%") } else { format!("{txt} {u}") }
+                    }
+                    _ => value_zh(name, v),
+                }),
+            );
         }
         if is_place(name) {
             return (format!("是否{}", self.place(name, true, false)), Box::new(|v| value_zh("", v)));

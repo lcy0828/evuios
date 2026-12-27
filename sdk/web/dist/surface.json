@@ -14,6 +14,8 @@
   "permissions.request": {"args":[{"name":"cap","optional":false,"type":"Cap"},{"name":"background","optional":true,"type":"boolean"}],"calls":["permissions.request"]},
   "vehicle.state": {"args":[],"calls":["vehicle.state.get"]},
   "vehicle.onChange": {"args":[{"name":"fn","optional":false,"type":"(s: VehicleState) => void"}],"events":["vehicle.state.changed"]},
+  "vehicle.catalog": {"args":[],"calls":["vehicle.catalog"]},
+  "vehicle.signals": {"args":[{"name":"opts","optional":true,"type":"{ category?: VehicleCategory; ids?: string[]; }"}],"calls":["vehicle.signals.get"]},
   "vehicle.features": {"args":[],"calls":["system.features"]},
   "vehicle.command": {"args":[{"name":"action","optional":false,"type":"BodyAction"}],"calls":["vehicle.body.command"]},
   "vehicle.location": {"args":[],"calls":["vehicle.location.get"]},

@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use evpkg_spec::automation::Automation;
 use evpkg_spec::device::Speaks;
-use evpkg_spec::{Cap, DrivingRule, Grant, Level, Manifest, Site, as_http, is_like_app, site_of};
+use evpkg_spec::{Cap, DrivingRule, Grant, Level, Manifest, SignalSensitivity, Site, VEHICLE_SIGNALS, VehicleCategory, as_http, is_like_app, signal_spec, signals_in_category, site_of};
 use evuios_api::rules::how_long;
 use evuios_api::{ApiError, CallRequest, CapRule, Context, ErrorCode, Method, body_action, ends_something, shape};
 use evuios_policy::{CallFacts, Verdict, decide};
@@ -100,6 +100,21 @@ pub fn cap_of(m: &Method, p: &Value) -> Option<Cap> {
         CapRule::None => None,
         CapRule::One(c) => Some(c),
         CapRule::ByBodyAction => body_action(p["action"].as_str().unwrap_or_default()).map(|a| a.cap),
+        CapRule::ByVehicleCategory => {
+            if let Some(cat) = p["category"].as_str() {
+                return VehicleCategory::parse(cat).map(|c| c.cap());
+            }
+            if let Some(ids) = p["ids"].as_array() {
+                let specs: Vec<_> = ids.iter().filter_map(Value::as_str).filter_map(signal_spec).collect();
+                if let Some(sens) = specs.iter().find(|s| s.cap().level() == Level::Sensitive) {
+                    return Some(sens.cap());
+                }
+                if let Some(first) = specs.first() {
+                    return Some(first.cap());
+                }
+            }
+            Some(Cap::VehicleState)
+        }
         CapRule::ByAddress => Some(right_at(p["url"].as_str().unwrap_or_default()).cap()),
     }
 }
@@ -196,8 +211,8 @@ async fn call_inner(core: &Arc<Core>, who: &Caller, req: CallRequest) -> Reply {
         core.logs.once(&who.app_id, "warn", &format!("{}：{}", method.name, p.text));
     }
     let cap = cap_of(method, &req.params);
-    if cap.is_none() && method.cap == CapRule::ByBodyAction {
-        return Err(ApiError::invalid(wrong.first().map_or_else(|| "缺少 action".into(), |p| p.text.clone())));
+    if cap.is_none() && matches!(method.cap, CapRule::ByBodyAction | CapRule::ByVehicleCategory) {
+        return Err(ApiError::invalid(wrong.first().map_or_else(|| "参数无效".into(), |p| p.text.clone())));
     }
     // Known before the owner is asked for something this car cannot do.
     let body = matches!(method.cap, CapRule::ByBodyAction).then(|| format!("vehicle.body.{}", req.params["action"].as_str().unwrap_or_default()));
@@ -474,6 +489,72 @@ async fn run(core: &Arc<Core>, m: &Manifest, who: &Caller, method: &str, p: Valu
         }
 
         "vehicle.state.get" => Ok(core.vehicle.snapshot().to_api(Instant::now())),
+        "vehicle.catalog" => Ok(core.vehicle_catalog(false)),
+        "vehicle.signals.get" => {
+            #[derive(Deserialize)]
+            struct P {
+                #[serde(default)]
+                category: Option<String>,
+                #[serde(default)]
+                ids: Option<Vec<String>>,
+            }
+            let P { category, ids } = params(p)?;
+            let cat = match category {
+                Some(c) => Some(VehicleCategory::parse(&c).ok_or_else(|| ApiError::invalid(format!("不认识的车况分类 {c}")))?),
+                None => None,
+            };
+            let specs: Vec<&'static evpkg_spec::VehicleSignalSpec> = match (cat, ids) {
+                (Some(c), Some(list)) => {
+                    let mut out = Vec::with_capacity(list.len());
+                    for id in &list {
+                        let spec = signal_spec(id).ok_or_else(|| ApiError::invalid(format!("不认识的信号 {id}")))?;
+                        if spec.category == c {
+                            out.push(spec);
+                        }
+                    }
+                    out
+                }
+                (Some(c), None) => signals_in_category(c).collect(),
+                (None, Some(list)) => {
+                    let mut out = Vec::with_capacity(list.len());
+                    for id in &list {
+                        out.push(signal_spec(id).ok_or_else(|| ApiError::invalid(format!("不认识的信号 {id}")))?);
+                    }
+                    out
+                }
+                (None, None) => VEHICLE_SIGNALS.iter().collect(),
+            };
+            let method_spec = evuios_api::method("vehicle.signals.get").expect("registered");
+            let primary_cap = cap_of(method_spec, &json!({"category": cat.map(|c| c.wire())}));
+            let snap = core.vehicle.snapshot();
+            let now = Instant::now();
+            let mut audited_caps = std::collections::BTreeSet::new();
+            let mut readings = serde_json::Map::new();
+            for spec in specs {
+                let cap = spec.cap();
+                let allowed = m.declares(cap) && may_with(core, m, method_spec, cap, who);
+                let field_denied = spec.sensitivity == SignalSensitivity::Sensitive && core.is_signal_denied(app, spec.id);
+                if !allowed || field_denied {
+                    readings.insert(
+                        spec.id.to_owned(),
+                        json!({
+                            "value": null,
+                            "unit": spec.unit,
+                            "age_ms": null,
+                            "stale_after_ms": spec.stale_after_ms,
+                            "verified_on_car": spec.verified_on_car,
+                            "reason": "permission_denied",
+                        }),
+                    );
+                } else {
+                    if cap.level() == Level::Sensitive && Some(cap) != primary_cap && audited_caps.insert(cap) {
+                        core.audit(app, Some(cap), "allowed", "按分类读取扩展车况读数");
+                    }
+                    readings.insert(spec.id.to_owned(), snap.extended_reading(spec, now));
+                }
+            }
+            Ok(json!({"readings": readings}))
+        }
         "vehicle.body.command" => from_outcome(core.vehicle.body(p["action"].as_str().unwrap_or_default()).await),
         "vehicle.location.get" => {
             let s = core.vehicle.snapshot();

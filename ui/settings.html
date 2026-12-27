@@ -138,7 +138,13 @@ const views = {
         a.has_ui && h('a', { class: 'evui-btn evui-btn-primary', href: `/open/${id}` }, '打开')),
       a.withdrawn && h('p', { class: 'caution' }, `软件源“${a.withdrawn.by}”撤下了这个版本：${a.withdrawn.reason}`),
       a.settings.length > 0 && section('应用设置', list(a.settings.map(setting))),
-      a.permissions.length > 0 && section('权限', list(a.permissions.map(permission)), a.domains.length > 0 && h('p', { class: 'evui-small evui-muted evui-text' }, `能连接的网站：${a.domains.map((d) => (d === '*' ? '任何网站' : d)).join('、')}`)),
+      a.permissions.length > 0 && section('权限', list(a.permissions.map(permission)),
+        a.sensitive_signals && a.sensitive_signals.length > 0 && h('details', { class: 'evui-card' },
+          h('summary', { class: 'evui-muted' }, `敏感车况字段单独控制（${a.sensitive_signals.length} 项）`),
+          h('div', { class: 'evui-list', style: 'margin-top:10px' }, a.sensitive_signals.map((sig) =>
+            item(sig.title, `${sig.category} · 关掉后即使允许该分类，此字段也返回空值`,
+              toggle(!sig.denied, (allow) => Sys.call('app.set_signal_denied', { app_id: id, signal: sig.id, denied: !allow }), sig.title))))),
+        a.domains.length > 0 && h('p', { class: 'evui-small evui-muted evui-text' }, `能连接的网站：${a.domains.map((d) => (d === '*' ? '任何网站' : d)).join('、')}`)),
       a.devices.length > 0 && section('连接的设备', h('p', { class: 'evui-small evui-muted evui-text' }, '只能连接你选定的这几台，看不到家里的其他设备。换了 Wi-Fi 时自动停用，回到家自动恢复。'), list(a.devices.map(device))),
       a.partners.length > 0 && section('请哪些应用帮忙', h('p', { class: 'evui-small evui-muted evui-text' }, '决定一次，对方提供的功能就都算在内。'), list(a.partners.map((x) => pair(x, id, x.app_id)))),
       (signals.length > 0 || actions.length > 0 || service) && section('提供给其他应用', list(
@@ -300,7 +306,7 @@ const views = {
   },
 
   async car() {
-    const [o, s, p] = await Promise.all([Sys.call('overview'), Sys.call('system.snapshot'), Sys.call('platform.view')]);
+    const [o, s, p, catalog] = await Promise.all([Sys.call('overview'), Sys.call('system.snapshot'), Sys.call('platform.view'), Sys.call('vehicle.catalog')]);
     const REASON = { firmware_unsupported: '还没有适配这个车机系统', plugin_not_connected: '现在读不到车况', signal_missing: '读不到需要的信号', platform_too_old: '需要更新 EvuiOS', disabled_by_owner: '已被你关闭' };
     const NAMES = { 'vehicle.state': '车辆状态', 'vehicle.body': '车窗、车门、备箱', 'vehicle.location': '车辆位置', 'vehicle.vin': '车架号', 'camera.live': '实时摄像头', dashcam: '记录仪录像', 'media.keys': '方向盘按键', 'power.keep_awake': '保持唤醒', 'system.ota_block': '暂缓系统升级' };
     const t = p.car_table;
@@ -310,20 +316,77 @@ const views = {
     const fits = t.fits ? '已适配' : o.features['vehicle.state'].available ? '还没有适配，先照最接近的版本来，读不到的写在上面' : '还没有适配，适配后会自动更新';
     const held = o.updates_held;
     const disk = (d) => (d.mounted ? `剩余 ${d.free_gb.toFixed(1)} GB，共 ${d.total_gb.toFixed(1)} GB` : '没有接入');
+    const formatReading = (sig) => {
+      const r = sig.reading;
+      if (!r || r.value === null || r.value === undefined) return '未读到';
+      if (typeof r.value === 'boolean') return r.value ? '是' : '否';
+      return sig.unit ? `${r.value}${sig.unit === '%' ? '%' : ` ${sig.unit}`}` : String(r.value);
+    };
+    const extraDesc = (x) => {
+      if (x.key === 'clean_ota_cache' && s.ota_cache) {
+        if (!s.ota_cache.supported) return s.ota_cache.reason || x.description;
+        if (s.ota_cache.installing) return s.ota_cache.reason || '车机正在安装系统升级，当前不能清理';
+        return s.ota_cache.files > 0
+          ? `${x.description} 当前约 ${(s.ota_cache.bytes / 1048576).toFixed(1)} MB（${s.ota_cache.files} 个文件），需挂入 P 挡清理。`
+          : `${x.description} 当前没有待清理的缓存文件。`;
+      }
+      return x.available ? x.description : `${x.description} ${x.reason || '当前车机暂不支持'}`;
+    };
+    const lInfo = s.launcher?.last;
+    const launcherSub = lInfo
+      ? `正常 ${lInfo.intact}/${lInfo.expected}，可写目录 ${lInfo.writable_roots} 个${s.launcher.total_repaired ? `，已自动修复 ${s.launcher.total_repaired} 次` : ''}`
+      : '每 5 秒自动核对并在丢失时补回';
+    const doRestart = async (target, title, body, caution, danger = false) => {
+      if (!(await ask({ title, body: h('p', {}, body), caution, ok: '继续', style: danger ? 'danger' : 'primary' }))) return;
+      if (target === 'reboot' && !(await ask({ title: '最后确认：执行整机重启？', body: h('p', {}, '请再次确认车辆已挂入 P 挡停稳。'), caution: '整机重启完成后，需重新手动启动 EvuiOS。', ok: '立即重启', style: 'danger' }))) return;
+      const r = await Sys.call('system.restart', { target, confirmed: true });
+      toast(r.message || '已发送重启请求');
+    };
+    const totalSignals = catalog.signals.length;
+    const liveSignals = catalog.signals.filter((x) => x.available_on_car).length;
     return [
       section('车辆功能', list(Object.entries(o.features).filter(([f]) => !f.startsWith('vehicle.body.')).map(([f, v]) => item(NAMES[f] ?? f, v.available ? (f === 'vehicle.body' && t.missing_actions.length ? `还不支持：${t.missing_actions.join('、')}` : '') : why(f, v), h('span', { class: `evui-tag ${v.available ? 'evui-tag-success' : ''}` }, v.available ? '可用' : '不可用'))),
-        item('车辆对照表', `${table}。${p.firmware ? `车机系统 ${p.firmware}，${fits}` : '读不到车机系统版本'}`))),
+        item('车辆对照表', `${table}。${p.firmware ? `车机系统 ${p.firmware}，${fits}` : '读不到车机系统版本'}`)),
+        h('details', { class: 'evui-card' },
+          h('summary', { class: 'evui-muted' }, `12 类车况注册表（已就绪 ${liveSignals} / ${totalSignals} 项）`),
+          h('div', { class: 'evui-stack', style: 'margin-top:12px;gap:12px' }, catalog.categories.map((cat) => {
+            const sigs = catalog.signals.filter((x) => x.category === cat.id);
+            return h('div', { class: 'evui-stack', style: 'gap:6px' },
+              h('div', { class: 'evui-row' },
+                h('strong', { class: 'evui-grow' }, `${cat.title_zh}（${cat.available_count}/${cat.signal_count}）`),
+                h('span', { class: `evui-tag ${cat.sensitive ? 'evui-tag-warning' : ''}` }, cat.sensitive ? `敏感 · ${cat.cap}` : cat.cap)),
+              list(sigs.map((sig) => item(
+                [sig.title_zh, ' ', !sig.verified_on_car && h('span', { class: 'evui-tag' }, '待实车核验'), sig.sensitivity === 'sensitive' && h('span', { class: 'evui-tag evui-tag-warning' }, '敏感')],
+                `${sig.id} · 时效 ${Math.round(sig.stale_after_ms / 1000)} 秒`,
+                h('span', { class: 'evui-num evui-muted' }, formatReading(sig))))));
+          })))),
       section('耗电与升级', list(
         o.keep_awake ? item(`${o.keep_awake.app_name} 正在保持唤醒`, `到 ${until(o.keep_awake.until)}`, button('结束', () => Sys.call('power.end_keep_awake')))
           : o.features['power.keep_awake'].available && item('锁车后保持唤醒', o.battery_known ? '期间会持续耗电，到时间或电量降到 20% 自动结束' : '现在读不到电量，一次最多 1 小时。期间会持续耗电，到时间自动结束', h('div', { class: 'evui-row' }, (o.battery_known ? [60, 240, 1440] : [60]).map((m) => button(m < 1440 ? `${m / 60} 小时` : '1 天', () => Sys.call('power.keep_awake', { minutes: m }))))),
         held.by ? item('系统升级已暂缓', `由“${held.by}”设置`, button('恢复升级', () => Sys.call('ota.hold', { on: false })))
-          : (held.on || held.possible) && item('暂缓系统升级', '打开后车机先不接收升级，安全更新也会错过。建议只短期使用', toggle(held.on, (on) => Sys.call('ota.hold', { on }), '暂缓系统升级')),
-        s.extras_available && s.extras.map((x) => item(x.title, x.description, x.once ? button('清理', async () => toast((await Sys.call('system.extra', { key: x.key, on: true })).message)) : toggle(x.on, (on) => Sys.call('system.extra', { key: x.key, on }), x.title))))),
+          : (held.on || held.possible)
+            ? item('暂缓系统升级', '打开后车机先不接收升级，安全更新也会错过。建议只短期使用', toggle(held.on, (on) => Sys.call('ota.hold', { on }), '暂缓系统升级'))
+            : item('暂缓系统升级', held.reason || '当前车机不支持独立暂缓系统升级', h('span', { class: 'evui-tag' }, '不可用')),
+        s.extras.map((x) => item(x.title, extraDesc(x), !x.available
+          ? h('span', { class: 'evui-tag' }, '不可用')
+          : x.once
+            ? button('清理', async () => toast((await Sys.call('system.extra', { key: x.key, on: true })).message))
+            : toggle(x.on, (on) => Sys.call('system.extra', { key: x.key, on }), x.title))))),
       section('恢复', list(item('恢复原厂默认', '撤销 EvuiOS 和应用改过的全部车辆设置。卸载 EvuiOS 或送修前请先点这里', button('恢复', async () => {
         if (await ask({ title: '恢复原厂默认？', body: h('p', {}, '会结束保持唤醒、恢复系统升级，并关闭上面打开的选项。应用和数据不受影响。'), ok: '恢复' })) { await Sys.call('system.restore_car'); toast('已恢复'); }
       })))),
+      SYS.in_car && s.restart && section('重启控制', list(
+        item('重启 EvuiOS 服务', '仅重启 EvuiOS 后台服务，不影响原车界面与行驶', button('重启服务', () => doRestart('evuios', '重启 EvuiOS 服务？', '页面连接会短暂中断几秒并自动恢复。', null))),
+        item('软重载原车界面', s.restart.ui_reload ? '仅重启原车中控界面（QtCar），EvuiOS 后台继续保留，需挂入 P 挡' : s.restart.ui_reload_reason,
+          s.restart.ui_reload ? button('软重载', () => doRestart('ui', '软重载原车界面？', '中控屏会短暂黑屏后重新加载原车界面，请确认已停稳并挂入 P 挡。', '切勿在行驶中执行。', true), 'evui-btn-danger') : h('span', { class: 'evui-tag' }, '不可用')),
+        item('车机整机重启', s.restart.full_reboot ? '完整重启车机系统，需挂入 P 挡。重启完成后需手动重新启动 EvuiOS' : s.restart.full_reboot_reason,
+          s.restart.full_reboot ? button('整机重启', () => doRestart('reboot', '执行车机整机重启？', '将立即重启整台车机，所有页面和后台服务都会退出。', '整机重启后程序和数据会保留，但 EvuiOS 不会自动启动，需重新手动拉起。', true), 'evui-btn-danger') : h('span', { class: 'evui-tag' }, '不可用')))),
       section('网络与存储', list(
-        s.extras_available && item('原厂热点', s.system.wlan_ip ? `车机地址 ${s.system.wlan_ip}` : '', toggle(s.system.oem_hotspot_enabled, async (on) => { toast(`正在${on ? '打开' : '关闭'}，要等十几秒`); toast((await Sys.call('system.hotspot', { on })).message); }, '原厂热点')),
+        s.oem_hotspot_available && item('原厂热点', s.system.wlan_ip ? `车机地址 ${s.system.wlan_ip}` : '通过原车系统 D-Bus 直接控制', toggle(s.system.oem_hotspot_enabled, async (on) => { toast(`正在${on ? '打开' : '关闭'}，要等十几秒`); toast((await Sys.call('system.hotspot', { on })).message); }, '原厂热点')),
+        item('车机桌面图标', launcherSub, button('检查并修复', async () => {
+          const r = await Sys.call('launcher.reconcile');
+          toast(r.report.repaired.length ? `已修复 ${r.report.repaired.length} 个图标` : `已检查：${r.report.intact}/${r.report.expected} 正常`);
+        })),
         item('Tailscale', s.system.tailscale_ip ? `已连接 ${s.system.tailscale_ip}` : '没有运行'),
         item('记录仪 U 盘', s.dashcam_drive ? disk(s.system.usb_disk) : '没有找到 TeslaCam 文件夹'),
         s.plugins_strict != null && item('插件隔离', s.plugins_strict ? '完整' : '部分。这台车的系统不支持过滤系统调用，插件仍然碰不到文件、网络和车辆'),

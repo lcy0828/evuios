@@ -1,9 +1,12 @@
 //! Readings and switches of the car's Linux system.
+//!
+//! Everything here talks directly to the car's own Linux/D-Bus interfaces and never depends on
+//! third-party toolboxes (such as PlaidBox's `tesla.toolbox`).
 
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -30,6 +33,40 @@ pub struct RealSystemSnapshot {
     pub lte_online: bool,
     pub ssh_online: bool,
     pub oem_hotspot_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OtaCacheStatus {
+    pub supported: bool,
+    pub installing: bool,
+    pub files: usize,
+    pub bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarRestartKind {
+    UiReload,
+    FullReboot,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CarRestartCaps {
+    pub evuios: bool,
+    pub ui_reload: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_reload_reason: Option<String>,
+    pub full_reboot: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_reboot_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EnhancementStatus {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 fn statvfs_usage(path: &Path) -> DiskUsageInfo {
@@ -152,11 +189,21 @@ fn tcp_port_listening_hex(port: u16) -> bool {
     false
 }
 
-fn query_oem_hotspot_enabled() -> bool {
-    if !Path::new("/usr/bin/gdbus").is_file() {
+fn gdbus_path(system: &Path) -> Option<PathBuf> {
+    let p = system.join("usr/bin/gdbus");
+    p.is_file().then_some(p)
+}
+
+/// Whether the car exposes `gdbus` to talk to `com.tesla.ConnmanDbus` directly (independent of any toolbox).
+pub fn oem_hotspot_supported(system: &Path) -> bool {
+    gdbus_path(system).is_some()
+}
+
+pub fn query_oem_hotspot_enabled(system: &Path) -> bool {
+    let Some(gdbus) = gdbus_path(system) else {
         return false;
-    }
-    let Ok(out) = Command::new("gdbus")
+    };
+    let Ok(out) = Command::new(gdbus)
         .args([
             "call",
             "--system",
@@ -176,7 +223,7 @@ fn query_oem_hotspot_enabled() -> bool {
     out.status.success() && String::from_utf8_lossy(&out.stdout).contains("true")
 }
 
-pub fn collect_system_snapshot(store_root: &Path) -> RealSystemSnapshot {
+pub fn collect_system_snapshot(store_root: &Path, system: &Path) -> RealSystemSnapshot {
     let (mem_used_gb, mem_total_gb) = read_mem_gb();
     let usb_mounted_dir = Path::new("/mnt/usb/TeslaCam").is_dir();
     let usb_disk = if usb_mounted_dir {
@@ -201,41 +248,29 @@ pub fn collect_system_snapshot(store_root: &Path) -> RealSystemSnapshot {
         wlan_ip: read_iface_ipv4("wlan0"),
         lte_online: read_iface_ipv4("eth0.2").is_some(),
         ssh_online: tcp_port_listening_hex(22) || tcp_port_listening_hex(2222),
-        oem_hotspot_enabled: query_oem_hotspot_enabled(),
+        oem_hotspot_enabled: query_oem_hotspot_enabled(system),
     }
 }
 
 /// The car's own command that keeps it awake: for how many minutes, and who asks.
 const KEEP_ALIVE: &str = "usr/local/bin/keep-ice-alive-permissive";
-/// A script of another app. Not on every car.
-const TOOLBOX: &str = "opt/games/usr/appstore/webapps/tesla.toolbox/backend/helper.sh";
 
 pub fn keep_awake_supported(system: &Path) -> bool {
-    system.join(KEEP_ALIVE).is_file() || has_toolbox(system)
-}
-
-pub fn has_toolbox(system: &Path) -> bool {
-    system.join(TOOLBOX).is_file()
+    system.join(KEEP_ALIVE).is_file()
 }
 
 /// Keeps the car awake for so many minutes from now on. 0: no longer.
 pub fn keep_awake(system: &Path, minutes: u64) -> Result<(), String> {
-    let (own, toolbox) = (system.join(KEEP_ALIVE), system.join(TOOLBOX));
-    let mut command = if own.is_file() {
-        // It knows no way back. What it was asked for last runs out by itself.
-        if minutes == 0 {
-            return Ok(());
-        }
-        let mut c = Command::new(own);
-        c.arg(minutes.to_string()).arg("evuios");
-        c
-    } else if toolbox.is_file() {
-        let mut c = Command::new("bash");
-        c.arg(toolbox).arg("set-awake").arg(minutes.to_string());
-        c
-    } else {
-        return if minutes == 0 { Ok(()) } else { Err("这台车没有防休眠的功能".into()) };
-    };
+    let own = system.join(KEEP_ALIVE);
+    if !own.is_file() {
+        return if minutes == 0 { Ok(()) } else { Err("这台车没有自带的防休眠程序".into()) };
+    }
+    // It knows no way back. What it was asked for last runs out by itself.
+    if minutes == 0 {
+        return Ok(());
+    }
+    let mut command = Command::new(own);
+    command.arg(minutes.to_string()).arg("evuios");
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn().map_err(|e| format!("防休眠没有开启：{e}"))?;
     for _ in 0..100 {
         match child.try_wait() {
@@ -250,15 +285,16 @@ pub fn keep_awake(system: &Path, minutes: u64) -> Result<(), String> {
 }
 
 /// The modem takes about 13 seconds, longer when the car has just woken up.
-const HOTSPOT_TAKES: Duration = Duration::from_secs(25);
+const HOTSPOT_TAKES: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(25) };
+const HOTSPOT_POLL: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_millis(500) };
 
-/// Toggle Tesla OEM Wi-Fi Hotspot via `com.tesla.ConnmanDbus.ToggleSap`. Comes back when it is done.
-pub fn set_oem_hotspot(enable: bool) -> (bool, String) {
-    if !Path::new("/usr/bin/gdbus").is_file() {
-        return (false, "当前环境不存在 gdbus（非实车环境）".into());
-    }
+/// Toggle Tesla OEM Wi-Fi Hotspot directly via `com.tesla.ConnmanDbus.ToggleSap`.
+pub fn set_oem_hotspot(system: &Path, enable: bool) -> (bool, String) {
+    let Some(gdbus) = gdbus_path(system) else {
+        return (false, "当前环境不存在 gdbus（非实车环境或缺少系统接口）".into());
+    };
     let val = if enable { "true" } else { "false" };
-    match Command::new("gdbus")
+    match Command::new(gdbus)
         .args([
             "call",
             "--system",
@@ -274,39 +310,343 @@ pub fn set_oem_hotspot(enable: bool) -> (bool, String) {
     {
         Ok(out) if out.status.success() => {
             let until = Instant::now() + HOTSPOT_TAKES;
-            while query_oem_hotspot_enabled() != enable {
+            while query_oem_hotspot_enabled(system) != enable {
                 if Instant::now() >= until {
                     let what = if enable { "打开" } else { "关闭" };
-                    return (false, format!("车机收到了，但等了 {} 秒热点还没有{what}。车刚醒时会慢一些，请过一会儿再试", HOTSPOT_TAKES.as_secs()));
+                    return (
+                        false,
+                        format!("车机收到了，但等了 {} 秒热点还没有{what}。车刚醒时会慢一些，请过一会儿再试", HOTSPOT_TAKES.as_secs()),
+                    );
                 }
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(HOTSPOT_POLL);
             }
             (true, if enable { "原厂热点已开启" } else { "原厂热点已关闭" }.into())
         }
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            (false, format!("原车热点接口拒绝: {err}"))
+            (false, format!("原车热点接口拒绝：{err}"))
         }
-        Err(e) => (false, format!("调用 D-Bus 失败: {e}")),
+        Err(e) => (false, format!("调用 D-Bus 失败：{e}")),
     }
 }
 
-/// Options of the toolbox script. Not on every car, see [`has_toolbox`].
-pub fn apply_oem_enhancement_action(system: &Path, key: &str, enable: bool) -> (bool, String) {
-    let (args, done): (&[&str], _) = match (key, enable) {
-        ("ota_guard", true) => (&["set-ota-block", "on"], "已暂缓系统升级"),
-        ("ota_guard", false) => (&["set-ota-block", "off"], "已恢复接收系统升级"),
-        ("prevent_service_persist", true) => (&["set-persist-modes", "off"], "重启后不会再回到工程模式"),
-        ("prevent_service_persist", false) => (&["set-persist-modes", "on"], "已恢复原厂设置"),
-        ("clean_ota_cache", _) => (&["clean-ota"], "已清理没有安装的升级包"),
-        _ => return (false, "没有这个选项".into()),
-    };
-    if !has_toolbox(system) {
-        return (false, "这台车没有需要的工具".into());
+/// Explicit residual OTA cache subdirectories under `system_root`. Only regular files inside these
+/// directories are inspected or deleted; active partitions and symlinks are never touched.
+const OTA_CACHE_DIRS: &[&str] = &[
+    "var/spool/ota/incoming",
+    "var/spool/ota/downloads",
+    "var/spool/ota/cache",
+    "tmp/ota-cache",
+];
+
+/// Markers indicating that an OTA update is actively installing/flashing.
+const OTA_ACTIVE_MARKERS: &[&str] = &[
+    "var/spool/ota/installing",
+    "var/spool/ota/updating",
+    "var/spool/ota/.lock",
+    "run/ota.lock",
+    "run/updater.lock",
+];
+
+fn is_active_file(name: &str) -> bool {
+    name.ends_with(".installing") || name.ends_with(".applying") || name.ends_with(".lock")
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
+fn scan_dir(dir: &Path, files: &mut usize, bytes: &mut u64, active: &mut bool) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if entry.file_name().to_str().is_some_and(is_active_file) {
+            *active = true;
+        }
+        if meta.file_type().is_dir() {
+            scan_dir(&p, files, bytes, active);
+        } else if meta.file_type().is_file() {
+            *files += 1;
+            *bytes = bytes.saturating_add(meta.len());
+        }
     }
-    match Command::new("bash").arg(system.join(TOOLBOX)).args(args).output() {
-        Ok(o) if o.status.success() => (true, done.into()),
-        Ok(o) => (false, format!("车机没有执行：{}", String::from_utf8_lossy(&o.stderr).trim())),
-        Err(e) => (false, format!("无法运行车机工具：{e}")),
+}
+
+fn clean_dir_contents(dir: &Path, removed_files: &mut usize, removed_bytes: &mut u64) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("无法读取缓存目录：{e}"))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_dir() {
+            clean_dir_contents(&p, removed_files, removed_bytes)?;
+            let _ = fs::remove_dir(&p);
+        } else if meta.file_type().is_file() {
+            let len = meta.len();
+            fs::remove_file(&p).map_err(|e| format!("删除缓存文件失败：{e}"))?;
+            *removed_files += 1;
+            *removed_bytes = removed_bytes.saturating_add(len);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the car appears to be actively staging or installing an OTA update.
+pub fn ota_is_installing(system: &Path) -> bool {
+    if OTA_ACTIVE_MARKERS.iter().any(|m| system.join(m).exists()) {
+        return true;
+    }
+    let (mut files, mut bytes, mut active) = (0, 0, false);
+    for rel in OTA_CACHE_DIRS {
+        let p = system.join(rel);
+        if is_real_dir(&p) {
+            scan_dir(&p, &mut files, &mut bytes, &mut active);
+        }
+    }
+    active
+}
+
+/// Inspect residual OTA cache status directly without PlaidBox toolbox.
+pub fn ota_cache_status(system: &Path) -> OtaCacheStatus {
+    let dirs: Vec<PathBuf> = OTA_CACHE_DIRS.iter().map(|rel| system.join(rel)).filter(|p| is_real_dir(p)).collect();
+    let base_exists = is_real_dir(&system.join("var/spool/ota")) || !dirs.is_empty();
+    if !base_exists {
+        return OtaCacheStatus {
+            supported: false,
+            installing: false,
+            files: 0,
+            bytes: 0,
+            reason: Some("这台车没有发现可清理的系统升级缓存目录".into()),
+        };
+    }
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    let mut active = OTA_ACTIVE_MARKERS.iter().any(|m| system.join(m).exists());
+    for d in &dirs {
+        scan_dir(d, &mut files, &mut bytes, &mut active);
+    }
+    OtaCacheStatus {
+        supported: true,
+        installing: active,
+        files,
+        bytes,
+        reason: active.then(|| "车机正在准备或安装系统升级，当前不能清理缓存".into()),
+    }
+}
+
+/// Clean residual uninstalled OTA cache files natively. Caller must enforce P-gear interlock first.
+pub fn clean_ota_cache(system: &Path) -> (bool, String) {
+    let status = ota_cache_status(system);
+    if !status.supported {
+        return (false, status.reason.unwrap_or_else(|| "这台车不支持清理系统升级缓存".into()));
+    }
+    if status.installing {
+        return (false, status.reason.unwrap_or_else(|| "车机正在安装系统升级，当前禁止清理缓存".into()));
+    }
+    if status.files == 0 {
+        return (true, "当前没有未安装的升级缓存文件".into());
+    }
+    let (mut removed_files, mut removed_bytes) = (0usize, 0u64);
+    for rel in OTA_CACHE_DIRS {
+        let p = system.join(rel);
+        if is_real_dir(&p)
+            && let Err(e) = clean_dir_contents(&p, &mut removed_files, &mut removed_bytes)
+        {
+            return (false, e);
+        }
+    }
+    let mb = (removed_bytes as f64) / 1_048_576.0;
+    (true, format!("已清理 {removed_files} 个升级缓存文件（释放 {mb:.1} MB）"))
+}
+
+/// Independent check for whether native service-mode-persist control exists on this car.
+/// EvuiOS does not fall back to PlaidBox's `tesla.toolbox`; until a native verified interface is
+/// confirmed for this firmware, it reports the unavailability reason clearly.
+pub fn service_persist_status(_system: &Path) -> EnhancementStatus {
+    EnhancementStatus {
+        available: false,
+        reason: Some("当前车机未发现独立的工程模式跨重启开关，已解除对第三方工具箱的依赖，待实车适配".into()),
+    }
+}
+
+/// Native car restart commands available under `system_root`.
+pub fn car_restart_capabilities(system: &Path) -> CarRestartCaps {
+    let has_ui_sv = system.join("usr/bin/sv").is_file() && system.join("etc/sv/qtcar").is_dir();
+    let has_pkill = system.join("usr/bin/pkill").is_file() || system.join("bin/pkill").is_file();
+    let ui_reload = has_ui_sv || has_pkill;
+    let full_reboot = system.join("sbin/reboot").is_file() || system.join("usr/sbin/reboot").is_file();
+    CarRestartCaps {
+        evuios: true,
+        ui_reload,
+        ui_reload_reason: (!ui_reload).then(|| "未找到原车界面重载命令（非实车环境或缺少系统工具）".into()),
+        full_reboot,
+        full_reboot_reason: (!full_reboot).then(|| "未找到整机重启命令（非实车环境或缺少系统工具）".into()),
+    }
+}
+
+/// Run a native UI soft reload or full MCU reboot. Caller must enforce in-car screen, P-gear,
+/// and explicit confirmation before calling.
+pub fn execute_car_restart(system: &Path, kind: CarRestartKind) -> Result<String, String> {
+    match kind {
+        CarRestartKind::UiReload => {
+            let sv = system.join("usr/bin/sv");
+            if sv.is_file() && system.join("etc/sv/qtcar").is_dir() {
+                let out = Command::new(sv).args(["restart", "qtcar"]).output().map_err(|e| format!("无法重载原车界面：{e}"))?;
+                if out.status.success() {
+                    return Ok("已请求重载原车界面，屏幕会短暂黑屏后恢复".into());
+                }
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                return Err(format!("原车界面重载失败：{err}"));
+            }
+            let pkill = [system.join("usr/bin/pkill"), system.join("bin/pkill")].into_iter().find(|p| p.is_file());
+            let Some(pkill) = pkill else {
+                return Err("这台车没有找到可用的原车界面重载命令".into());
+            };
+            let out = Command::new(pkill).args(["-TERM", "QtCar"]).output().map_err(|e| format!("无法重载原车界面：{e}"))?;
+            if out.status.success() {
+                Ok("已请求重载原车界面，屏幕会短暂黑屏后恢复".into())
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                Err(format!("原车界面重载失败：{err}"))
+            }
+        }
+        CarRestartKind::FullReboot => {
+            if let Some(sync) = [system.join("bin/sync"), system.join("usr/bin/sync")].into_iter().find(|p| p.is_file()) {
+                let _ = Command::new(sync).status();
+            }
+            let reboot = [system.join("sbin/reboot"), system.join("usr/sbin/reboot")].into_iter().find(|p| p.is_file());
+            let Some(reboot) = reboot else {
+                return Err("这台车没有找到整机重启命令".into());
+            };
+            let out = Command::new(reboot).output().map_err(|e| format!("无法执行整机重启：{e}"))?;
+            if out.status.success() {
+                Ok("已发送整机重启指令，重启完成后需要重新启动 EvuiOS".into())
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                Err(format!("整机重启失败：{err}"))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let p = std::env::temp_dir().join(format!("evuios-carsys-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn put_script(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn oem_hotspot_works_without_any_toolbox() {
+        let root = temp_root("hotspot");
+        assert!(!oem_hotspot_supported(&root));
+        let state = root.join("sap_state");
+        put_script(
+            &root,
+            "usr/bin/gdbus",
+            &format!(
+                "case \"$*\" in\n\
+                 *ToggleSap*true*) echo true > '{}'; echo '()' ;;\n\
+                 *ToggleSap*false*) echo false > '{}'; echo '()' ;;\n\
+                 *SapEnabled*) if [ \"$(cat '{}' 2>/dev/null)\" = true ]; then echo '(<true>,)'; else echo '(<false>,)'; fi ;;\n\
+                 esac",
+                state.display(),
+                state.display(),
+                state.display()
+            ),
+        );
+        assert!(oem_hotspot_supported(&root));
+        assert!(!query_oem_hotspot_enabled(&root));
+        let (ok, msg) = set_oem_hotspot(&root, true);
+        assert!(ok && msg.contains("已开启"), "{msg}");
+        assert!(query_oem_hotspot_enabled(&root));
+        let (ok, msg) = set_oem_hotspot(&root, false);
+        assert!(ok && msg.contains("已关闭"), "{msg}");
+        assert!(!query_oem_hotspot_enabled(&root));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn keep_awake_never_falls_back_to_plaidbox_toolbox() {
+        let root = temp_root("awake");
+        put_script(&root, "opt/games/usr/appstore/webapps/tesla.toolbox/backend/helper.sh", "exit 0");
+        assert!(!keep_awake_supported(&root), "PlaidBox toolbox must not count as EvuiOS support");
+        assert!(keep_awake(&root, 30).is_err());
+        put_script(&root, "usr/local/bin/keep-ice-alive-permissive", "exit 0");
+        assert!(keep_awake_supported(&root));
+        assert!(keep_awake(&root, 30).is_ok());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ota_cache_clean_respects_installing_guard_and_symlinks() {
+        let root = temp_root("ota");
+        assert!(!ota_cache_status(&root).supported);
+        let dl = root.join("var/spool/ota/downloads");
+        fs::create_dir_all(&dl).unwrap();
+        let pkg = dl.join("2026.30.tar");
+        fs::write(&pkg, vec![7u8; 2 * 1024 * 1024]).unwrap();
+        let outside = root.join("keep.txt");
+        fs::write(&outside, "important").unwrap();
+        std::os::unix::fs::symlink(&outside, dl.join("link.tar")).unwrap();
+
+        // Active install marker blocks cleaning.
+        let lock = root.join("var/spool/ota/installing");
+        fs::write(&lock, "1").unwrap();
+        let st = ota_cache_status(&root);
+        assert!(st.supported && st.installing && st.files == 1);
+        let (ok, msg) = clean_ota_cache(&root);
+        assert!(!ok && msg.contains("升级"), "{msg}");
+        assert!(pkg.exists());
+
+        // Removing marker allows safe cleanup without touching symlink target.
+        fs::remove_file(&lock).unwrap();
+        let (ok, msg) = clean_ota_cache(&root);
+        assert!(ok && msg.contains("2.0 MB"), "{msg}");
+        assert!(!pkg.exists() && outside.exists());
+        let st = ota_cache_status(&root);
+        assert_eq!((st.files, st.bytes), (0, 0));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn native_restart_commands_use_system_root_tools() {
+        let root = temp_root("restart");
+        let caps = car_restart_capabilities(&root);
+        assert!(caps.evuios && !caps.ui_reload && !caps.full_reboot);
+        assert!(execute_car_restart(&root, CarRestartKind::UiReload).is_err());
+        assert!(execute_car_restart(&root, CarRestartKind::FullReboot).is_err());
+
+        let log = root.join("calls.log");
+        fs::create_dir_all(root.join("etc/sv/qtcar")).unwrap();
+        put_script(&root, "usr/bin/sv", &format!("echo \"sv $*\" >> '{}'", log.display()));
+        put_script(&root, "sbin/reboot", &format!("echo \"reboot\" >> '{}'", log.display()));
+        let caps = car_restart_capabilities(&root);
+        assert!(caps.ui_reload && caps.full_reboot);
+        assert!(execute_car_restart(&root, CarRestartKind::UiReload).is_ok());
+        assert!(execute_car_restart(&root, CarRestartKind::FullReboot).is_ok());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "sv restart qtcar\nreboot\n");
+        let _ = fs::remove_dir_all(root);
     }
 }

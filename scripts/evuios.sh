@@ -691,7 +691,11 @@ do_probe() {
     # The signals of qtcar-bridge/car_table.json, and what else goes by that name.
     for name in VAPI_shiftState VAPI_vehicleSpeed NAV_vehicleSpeedMph VAPI_usableBatteryLevel VAPI_batteryLevel GUI_dayMode CD_displayState \
         GUI_backupCameraShowing GUI_blindspotCameraShowing LOC_estimatedLat LOC_estimatedLon GUI_otaBlocked \
-        VAPI_isLocked VAPI_doorState VAPI_frontTrunkLatch VAPI_chargePortDoor DOOR_rearTrunkLatch DOOR_frontTrunkLatch VAPI_trunkLiftgateState \
+        VAPI_isLocked VAPI_locked VAPI_doorState VAPI_frontTrunkLatch VAPI_chargePortDoor DOOR_rearTrunkLatch DOOR_frontTrunkLatch VAPI_trunkLiftgateState \
+        VAPI_chargingState GUI_chargeState VAPI_chargerPower VAPI_chargeLimitSoc VAPI_chargePortType GUI_chargePortType \
+        GUI_isRightHandDrive VAPI_isRightHandDrive VAPI_insideTemp GUI_insideTemp VAPI_outsideTemp GUI_outsideTemp \
+        VAPI_estBatteryRange VAPI_batteryRange VAPI_idealBatteryRange VAPI_usableBatteryEnergy VAPI_lowVoltageBatteryVoltage VAPI_lowVoltageBatterySoc \
+        VAPI_odometer VAPI_isClimateOn VAPI_driverTempSetting VAPI_tpmsPressureFl VAPI_sentryMode VAPI_autopilotState \
         GUI_lockRequest GUI_rearTrunkRequest GUI_frontTrunkRequest GUI_chargePortDoorRequest GUI_windowRequest \
         GUI_timeZoneId GUI_utcOffset; do
         found="$(grep -E "^[^,]*,$name," "$try/all" | cut -d, -f1,3 | tr '\n' ' ')"

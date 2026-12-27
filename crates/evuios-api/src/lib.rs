@@ -34,6 +34,8 @@ pub enum CapRule {
     One(Cap),
     /// `params.action` names one of [`BODY_ACTIONS`], which carries the permission.
     ByBodyAction,
+    /// `params.category` or `params.ids` picks one or more of the 12 vehicle telemetry categories.
+    ByVehicleCategory,
     /// Where `params.url` leads decides: a website, something in the network the car is in, or the
     /// program of another app.
     ByAddress,
@@ -46,6 +48,17 @@ impl CapRule {
             CapRule::None => Vec::new(),
             CapRule::One(c) => vec![c],
             CapRule::ByBodyAction => BODY_ACTIONS.iter().map(|a| a.cap).collect(),
+            CapRule::ByVehicleCategory => vec![
+                Cap::VehicleState,
+                Cap::VehicleBattery,
+                Cap::VehicleClimate,
+                Cap::VehicleBodyState,
+                Cap::VehicleCabin,
+                Cap::VehicleMedia,
+                Cap::VehicleNavigation,
+                Cap::VehicleAssist,
+                Cap::VehicleDiagnostics,
+            ],
             CapRule::ByAddress => vec![Cap::Network, Cap::NetworkLocal, Cap::Actions],
         }
     }
@@ -90,7 +103,7 @@ macro_rules! methods {
     };
 }
 
-use CapRule::{ByAddress, ByBodyAction, None as Free, One};
+use CapRule::{ByAddress, ByBodyAction, ByVehicleCategory, None as Free, One};
 
 methods! {
     "system.info", Free, APP;
@@ -110,6 +123,12 @@ methods! {
     "vehicle.state.get", One(Cap::VehicleState), APP;
         "{}" => "VehicleState";
         "当前车辆状态。读不到的信号为 null，表示不知道，不能当成已停车。"
+    "vehicle.catalog", Free, APP;
+        "{}" => "{ categories: VehicleCategoryInfo[]; signals: VehicleSignalInfo[] }";
+        "12 类中文车况注册表：每项信号的中文名称、分类、单位、时效、所需权限和本车可用情况。不含实时数值，不需要权限。"
+    "vehicle.signals.get", ByVehicleCategory, APP;
+        "{ category?: VehicleCategory; ids?: string[] }" => "{ readings: Record<string, SignalReading> }";
+        "按分类或信号标识读取扩展车况读数。读不到的信号为 null，并附原因、单位和新鲜度。敏感分类和敏感字段需先经车主授权，被单独关闭的敏感字段返回 null 并标明 `permission_denied`。"
     "vehicle.body.command", ByBodyAction, APP, feature = "vehicle.body";
         "{ action: BodyAction }" => "{ outcome: 'confirmed' | 'written' }";
         "执行一个车身动作。每类动作第一次用时由系统问车主，同意后不再问，在后台也能用；车主也可以选每次都问。插件和原生程序第一次用、又没有人看着屏幕时返回 `permission_required`，EvuiOS 记下来，以后再问。充电口、备箱、门锁和哨兵模式只在 P 挡、车速为 0 时执行，车窗不限。`written` 只表示已发送，不代表已完成：哨兵模式要过一两秒，看 `vehicle.state` 里的 `sentry`。"

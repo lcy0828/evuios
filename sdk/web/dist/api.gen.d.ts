@@ -25,6 +25,36 @@ export interface VehicleState {
     /** 确认在 P 挡且车速为 0 时才为 true。 */
     parked: boolean;
 }
+export type VehicleCategory = 'driving' | 'battery' | 'charging' | 'climate' | 'body' | 'tires' | 'lights_wipers' | 'seats' | 'media_phone' | 'navigation' | 'autopilot' | 'system_network';
+export interface VehicleCategoryInfo {
+    id: VehicleCategory;
+    title_zh: string;
+    cap: Cap;
+    sensitive: boolean;
+    signal_count: number;
+    available_count: number;
+}
+export interface VehicleSignalInfo {
+    id: string;
+    category: VehicleCategory;
+    title_zh: string;
+    unit: string | null;
+    value_type: 'bool' | 'number' | 'string' | 'enum';
+    choices: string[];
+    stale_after_ms: number;
+    cap: Cap;
+    sensitivity: 'standard' | 'sensitive';
+    verified_on_car: boolean;
+    available_on_car: boolean;
+}
+export interface SignalReading {
+    value: Json;
+    unit: string | null;
+    age_ms: number | null;
+    stale_after_ms: number;
+    verified_on_car: boolean;
+    reason?: 'signal_missing' | 'stale' | 'vehicle_offline' | 'permission_denied';
+}
 /** 大约一分钟的录像。`start` 是开始时间，按车上的时区，例如 `2026-12-18T22:10:13`。`clips` 是每个镜头的视频，没有录到的镜头不出现。 */
 export interface DashcamSegment {
     start: string;
@@ -387,7 +417,7 @@ export interface AutomationRun {
     /** 没做成时写明哪一步、为什么，还在执行时是正在做的那一步。 */
     detail: string;
 }
-export type Cap = 'vehicle.state' | 'network' | 'network.local' | 'notify' | 'media_keys' | 'dashcam' | 'camera.live' | 'location' | 'places' | 'vin' | 'signals' | 'actions' | 'devices' | 'apps' | 'install' | 'body.windows' | 'body.charge_port' | 'body.trunk' | 'body.locks' | 'body.sentry' | 'keep_awake' | 'ota_block' | 'root';
+export type Cap = 'vehicle.state' | 'vehicle.battery' | 'vehicle.climate' | 'vehicle.body_state' | 'vehicle.cabin' | 'vehicle.media' | 'vehicle.navigation' | 'vehicle.assist' | 'vehicle.diagnostics' | 'network' | 'network.local' | 'notify' | 'media_keys' | 'dashcam' | 'camera.live' | 'location' | 'places' | 'vin' | 'signals' | 'actions' | 'devices' | 'apps' | 'install' | 'body.windows' | 'body.charge_port' | 'body.trunk' | 'body.locks' | 'body.sentry' | 'keep_awake' | 'ota_block' | 'root';
 export type BodyAction = 'vent_windows' | 'close_windows' | 'open_charge_port' | 'open_rear_trunk' | 'open_frunk' | 'lock_doors' | 'unlock_doors' | 'sentry_on' | 'sentry_off';
 export type ErrorCode = 'permission_required' | 'permission_denied' | 'not_declared' | 'not_supported' | 'not_parked' | 'vehicle_offline' | 'vehicle_rejected' | 'timeout' | 'quota_exceeded' | 'rate_limited' | 'invalid_params' | 'network_blocked' | 'network_failed' | 'device_not_linked' | 'device_away' | 'cancelled_by_owner' | 'no_display' | 'disconnected' | 'session_expired' | 'app_failed' | 'install_failed' | 'internal';
 export interface Methods {
@@ -432,6 +462,24 @@ export interface Methods {
     'vehicle.state.get': {
         params: {};
         result: VehicleState;
+    };
+    /** 12 类中文车况注册表：每项信号的中文名称、分类、单位、时效、所需权限和本车可用情况。不含实时数值，不需要权限。 */
+    'vehicle.catalog': {
+        params: {};
+        result: {
+            categories: VehicleCategoryInfo[];
+            signals: VehicleSignalInfo[];
+        };
+    };
+    /** 按分类或信号标识读取扩展车况读数。读不到的信号为 null，并附原因、单位和新鲜度。敏感分类和敏感字段需先经车主授权，被单独关闭的敏感字段返回 null 并标明 `permission_denied`。 */
+    'vehicle.signals.get': {
+        params: {
+            category?: VehicleCategory;
+            ids?: string[];
+        };
+        result: {
+            readings: Record<string, SignalReading>;
+        };
     };
     /** 执行一个车身动作。每类动作第一次用时由系统问车主，同意后不再问，在后台也能用；车主也可以选每次都问。插件和原生程序第一次用、又没有人看着屏幕时返回 `permission_required`，EvuiOS 记下来，以后再问。充电口、备箱、门锁和哨兵模式只在 P 挡、车速为 0 时执行，车窗不限。`written` 只表示已发送，不代表已完成：哨兵模式要过一两秒，看 `vehicle.state` 里的 `sentry`。 */
     'vehicle.body.command': {

@@ -28,6 +28,38 @@ export interface VehicleState {
   /** 确认在 P 挡且车速为 0 时才为 true。 */
   parked: boolean;
 }
+export type VehicleCategory =
+  | 'driving' | 'battery' | 'charging' | 'climate' | 'body' | 'tires'
+  | 'lights_wipers' | 'seats' | 'media_phone' | 'navigation' | 'autopilot' | 'system_network';
+export interface VehicleCategoryInfo {
+  id: VehicleCategory;
+  title_zh: string;
+  cap: Cap;
+  sensitive: boolean;
+  signal_count: number;
+  available_count: number;
+}
+export interface VehicleSignalInfo {
+  id: string;
+  category: VehicleCategory;
+  title_zh: string;
+  unit: string | null;
+  value_type: 'bool' | 'number' | 'string' | 'enum';
+  choices: string[];
+  stale_after_ms: number;
+  cap: Cap;
+  sensitivity: 'standard' | 'sensitive';
+  verified_on_car: boolean;
+  available_on_car: boolean;
+}
+export interface SignalReading {
+  value: Json;
+  unit: string | null;
+  age_ms: number | null;
+  stale_after_ms: number;
+  verified_on_car: boolean;
+  reason?: 'signal_missing' | 'stale' | 'vehicle_offline' | 'permission_denied';
+}
 /** 大约一分钟的录像。`start` 是开始时间，按车上的时区，例如 `2026-12-18T22:10:13`。`clips` 是每个镜头的视频，没有录到的镜头不出现。 */
 export interface DashcamSegment { start: string; clips: Partial<Record<Camera, string>> }
 export interface DashcamEvent {
@@ -253,6 +285,7 @@ fn cap_text(m: &Method) -> String {
         CapRule::None => "不需要".into(),
         CapRule::One(c) => format!("`{}`", c.wire()),
         CapRule::ByBodyAction => "按动作，见下表".into(),
+        CapRule::ByVehicleCategory => "按所查车况分类对应权限（如 `vehicle.battery`、`vehicle.climate`、`vehicle.body_state` 等）".into(),
         CapRule::ByAddress => "`network`，局域网里的地址要 `network.local`，别的应用要 `actions`".into(),
     }
 }

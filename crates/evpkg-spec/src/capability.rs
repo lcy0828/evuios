@@ -54,7 +54,23 @@ macro_rules! caps {
 
 caps! {
     VehicleState, "vehicle.state", Normal, [Always, Deny], Always,
-        "车辆状态", "读取挡位、车速、电量、日夜模式和哨兵状态";
+        "车辆状态", "读取挡位、车速、电量、日夜模式、屏幕状态、左右舵和哨兵状态";
+    VehicleBattery, "vehicle.battery", Normal, [Always, Deny], Always,
+        "电池与充电状态", "读取续航里程、可用电量、充电状态、充电功率、充电接口类型和低压电瓶电压";
+    VehicleClimate, "vehicle.climate", Normal, [Always, Deny], Always,
+        "空调与温度", "读取车内温度、车外温度、空调开关和设定温度";
+    VehicleBodyState, "vehicle.body_state", Sensitive, [WhileUsing, Always, Deny], Ask,
+        "门窗锁与胎压状态", "读取车门、前后备箱、车窗、门锁、灯光雨刷和四轮胎压状态";
+    VehicleCabin, "vehicle.cabin", Sensitive, [WhileUsing, Always, Deny], Ask,
+        "座舱与乘员状态", "读取各座位占用和安全带状态";
+    VehicleMedia, "vehicle.media", Sensitive, [WhileUsing, Always, Deny], Ask,
+        "音乐与通话状态", "读取媒体播放、音量和通话状态";
+    VehicleNavigation, "vehicle.navigation", Sensitive, [WhileUsing, Always, Deny], Ask,
+        "导航行程信息", "读取导航状态、剩余里程、到达时间和限速";
+    VehicleAssist, "vehicle.assist", Normal, [Always, Deny], Always,
+        "辅助驾驶状态", "读取辅助驾驶激活状态、巡航设定和盲区提示";
+    VehicleDiagnostics, "vehicle.diagnostics", Sensitive, [WhileUsing, Always, Deny], Ask,
+        "车机系统与网络状态", "读取车机网络信号、原车哨兵开关和系统更新状态";
     Network, "network", Normal, [Always, Deny], Always,
         "访问网络", "只能连接应用声明过的网站";
     NetworkLocal, "network.local", Sensitive, [WhileUsing, Always, Deny], Ask,
@@ -109,14 +125,47 @@ impl Cap {
     /// Completes “允许它…”. The names of some say what is done, of the others what is used.
     pub fn to_do_zh(self) -> String {
         use Cap::*;
-        let is_used = matches!(self, VehicleState | MediaKeys | Dashcam | CameraLive | Location | Places | Vin | Signals | Devices | Root);
-        format!("{}{}", if is_used { "使用" } else { "" }, self.title_zh())
+        let prefix = if matches!(
+            self,
+            VehicleBattery
+                | VehicleClimate
+                | VehicleBodyState
+                | VehicleCabin
+                | VehicleMedia
+                | VehicleNavigation
+                | VehicleAssist
+                | VehicleDiagnostics
+        ) {
+            "读取"
+        } else if matches!(self, VehicleState | MediaKeys | Dashcam | CameraLive | Location | Places | Vin | Signals | Devices | Root) {
+            "使用"
+        } else {
+            ""
+        };
+        format!("{prefix}{}", self.title_zh())
     }
 
     /// True when leaking it reveals who or where the owner is. Together with the internet it is said
     /// where such data may go.
     pub fn is_private_data(self) -> bool {
-        matches!(self, Cap::NetworkLocal | Cap::Dashcam | Cap::CameraLive | Cap::Location | Cap::Places | Cap::Vin | Cap::Signals | Cap::Devices | Cap::Apps | Cap::Install)
+        matches!(
+            self,
+            Cap::VehicleBodyState
+                | Cap::VehicleCabin
+                | Cap::VehicleMedia
+                | Cap::VehicleNavigation
+                | Cap::VehicleDiagnostics
+                | Cap::NetworkLocal
+                | Cap::Dashcam
+                | Cap::CameraLive
+                | Cap::Location
+                | Cap::Places
+                | Cap::Vin
+                | Cap::Signals
+                | Cap::Devices
+                | Cap::Apps
+                | Cap::Install
+        )
     }
 
     /// "While using" means in front of the owner. A plugin or a rule needs "always" for these.

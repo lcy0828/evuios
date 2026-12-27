@@ -51,6 +51,24 @@
 - 参数：`{}`
 - 返回：`VehicleState`
 
+### `vehicle.catalog`
+
+12 类中文车况注册表：每项信号的中文名称、分类、单位、时效、所需权限和本车可用情况。不含实时数值，不需要权限。
+
+- 权限：不需要
+- 可用于：网页、插件、原生程序、自动化
+- 参数：`{}`
+- 返回：`{ categories: VehicleCategoryInfo[]; signals: VehicleSignalInfo[] }`
+
+### `vehicle.signals.get`
+
+按分类或信号标识读取扩展车况读数。读不到的信号为 null，并附原因、单位和新鲜度。敏感分类和敏感字段需先经车主授权，被单独关闭的敏感字段返回 null 并标明 `permission_denied`。
+
+- 权限：按所查车况分类对应权限（如 `vehicle.battery`、`vehicle.climate`、`vehicle.body_state` 等）
+- 可用于：网页、插件、原生程序、自动化
+- 参数：`{ category?: VehicleCategory; ids?: string[] }`
+- 返回：`{ readings: Record<string, SignalReading> }`
+
 ### `vehicle.body.command`
 
 执行一个车身动作。每类动作第一次用时由系统问车主，同意后不再问，在后台也能用；车主也可以选每次都问。插件和原生程序第一次用、又没有人看着屏幕时返回 `permission_required`，EvuiOS 记下来，以后再问。充电口、备箱、门锁和哨兵模式只在 P 挡、车速为 0 时执行，车窗不限。`written` 只表示已发送，不代表已完成：哨兵模式要过一两秒，看 `vehicle.state` 里的 `sentry`。
@@ -864,7 +882,15 @@ U 盘里的哨兵事件和保存的片段，还有一直在录的最近录像（
 
 | 权限 | 提醒 | 说明 |
 |---|---|---|
-| `vehicle.state` | 普通：安装时说明 | 读取挡位、车速、电量、日夜模式和哨兵状态 |
+| `vehicle.state` | 普通：安装时说明 | 读取挡位、车速、电量、日夜模式、屏幕状态、左右舵和哨兵状态 |
+| `vehicle.battery` | 普通：安装时说明 | 读取续航里程、可用电量、充电状态、充电功率、充电接口类型和低压电瓶电压 |
+| `vehicle.climate` | 普通：安装时说明 | 读取车内温度、车外温度、空调开关和设定温度 |
+| `vehicle.body_state` | 敏感：使用前询问 | 读取车门、前后备箱、车窗、门锁、灯光雨刷和四轮胎压状态 |
+| `vehicle.cabin` | 敏感：使用前询问 | 读取各座位占用和安全带状态 |
+| `vehicle.media` | 敏感：使用前询问 | 读取媒体播放、音量和通话状态 |
+| `vehicle.navigation` | 敏感：使用前询问 | 读取导航状态、剩余里程、到达时间和限速 |
+| `vehicle.assist` | 普通：安装时说明 | 读取辅助驾驶激活状态、巡航设定和盲区提示 |
+| `vehicle.diagnostics` | 敏感：使用前询问 | 读取车机网络信号、原车哨兵开关和系统更新状态 |
 | `network` | 普通：安装时说明 | 只能连接应用声明过的网站 |
 | `network.local` | 敏感：使用前询问 | 连接和车机在同一个 Wi-Fi 或热点里的设备，例如家里的 NAS、路由器和摄像头 |
 | `notify` | 普通：安装时说明 | 在屏幕上显示提醒，有频率限制 |
@@ -939,6 +965,38 @@ export interface VehicleState {
   sentry: Reading<boolean>;
   /** 确认在 P 挡且车速为 0 时才为 true。 */
   parked: boolean;
+}
+export type VehicleCategory =
+  | 'driving' | 'battery' | 'charging' | 'climate' | 'body' | 'tires'
+  | 'lights_wipers' | 'seats' | 'media_phone' | 'navigation' | 'autopilot' | 'system_network';
+export interface VehicleCategoryInfo {
+  id: VehicleCategory;
+  title_zh: string;
+  cap: Cap;
+  sensitive: boolean;
+  signal_count: number;
+  available_count: number;
+}
+export interface VehicleSignalInfo {
+  id: string;
+  category: VehicleCategory;
+  title_zh: string;
+  unit: string | null;
+  value_type: 'bool' | 'number' | 'string' | 'enum';
+  choices: string[];
+  stale_after_ms: number;
+  cap: Cap;
+  sensitivity: 'standard' | 'sensitive';
+  verified_on_car: boolean;
+  available_on_car: boolean;
+}
+export interface SignalReading {
+  value: Json;
+  unit: string | null;
+  age_ms: number | null;
+  stale_after_ms: number;
+  verified_on_car: boolean;
+  reason?: 'signal_missing' | 'stale' | 'vehicle_offline' | 'permission_denied';
 }
 /** 大约一分钟的录像。`start` 是开始时间，按车上的时区，例如 `2026-12-18T22:10:13`。`clips` 是每个镜头的视频，没有录到的镜头不出现。 */
 export interface DashcamSegment { start: string; clips: Partial<Record<Camera, string>> }

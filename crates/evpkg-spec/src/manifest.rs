@@ -582,15 +582,28 @@ impl Manifest {
         let own = |n: &str| crate::provide::split_name(n).is_some_and(|(app, _)| app == self.app_id);
         let bad = |why: String| Err(format!("自动化“{}”{why}", a.id));
         let seen = a.signals();
-        let of_car = |s: &Source<'_>| matches!(s, Source::Signal(n) if !n.contains('/') && !is_place(n));
+        let is_core_vehicle = |n: &str| crate::automation::SIGNALS.iter().any(|(k, _)| *k == n);
+        let of_core_car = |s: &Source<'_>| matches!(s, Source::Signal(n) if is_core_vehicle(n));
         for (cap, used, what) in [
             (Cap::Signals, seen.iter().any(|s| s.contains('/') && !own(s)), "用到了其他应用的读数"),
             (Cap::Places, seen.iter().any(|s| is_place(s)), "用到了常去的地方"),
             // In a condition it stays in the car.
-            (Cap::VehicleState, a.takes_along().iter().any(|s| of_car(&s.source)), "把车辆状态写进了调用的参数"),
+            (Cap::VehicleState, a.takes_along().iter().any(|s| of_core_car(&s.source)), "把车辆状态写进了调用的参数"),
         ] {
             if used && !self.declares(cap) {
                 return bad(format!("{what}，需要申请 {} 权限", cap.wire()));
+            }
+        }
+        // Extended vehicle signals in conditions or outgoing parameters require their category cap.
+        for name in seen.iter().copied().chain(a.takes_along().iter().filter_map(|s| match s.source {
+            Source::Signal(n) => Some(n),
+            _ => None,
+        })) {
+            if !is_core_vehicle(name)
+                && let Some(spec) = name.strip_prefix("vehicle.").and_then(crate::vehicle::signal_spec)
+                && !self.declares(spec.cap())
+            {
+                return bad(format!("用到了{}，需要申请 {} 权限", spec.title_zh, spec.cap().wire()));
             }
         }
         if let Some(k) = a.settings().into_iter().find(|k| !self.settings.iter().any(|s| s.key() == *k)) {

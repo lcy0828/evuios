@@ -1,4 +1,4 @@
-import type { Automation, AutomationRun, BodyAction, Cap, DashcamChange, DashcamEvent, Events, HelpingApp, Json, NamedPlace, ProvidingApp, SharedItem, SharedRequest, VehicleState } from './api.gen';
+import type { Automation, AutomationRun, BodyAction, Cap, DashcamChange, DashcamEvent, Events, HelpingApp, Json, NamedPlace, ProvidingApp, SharedItem, SharedRequest, SignalReading, VehicleCategory, VehicleCategoryInfo, VehicleSignalInfo, VehicleState } from './api.gen';
 import { attach, grid, play, snapshot } from './camera';
 import { boot, call, connect, EvuiError, fromBase64, deviceFetch, netFetch, on, tellShell } from './client';
 import { deviceDownload, fileUrl, form, netDownload, readFile, saveClip, saveShared, writeFile } from './files';
@@ -55,6 +55,11 @@ function create() {
     vehicle: {
       state: () => call('vehicle.state.get'),
       onChange: (fn: (s: VehicleState) => void) => on('vehicle.state.changed', fn),
+      /** 12 类中文车况目录、单位、时效和所需权限。不需要权限。 */
+      catalog: (): Promise<{ categories: VehicleCategoryInfo[]; signals: VehicleSignalInfo[] }> => call('vehicle.catalog'),
+      /** 按分类或字段名读取扩展车况读数。 */
+      signals: (opts: { category?: VehicleCategory; ids?: string[] } = {}): Promise<Record<string, SignalReading>> =>
+        call('vehicle.signals.get', opts).then((r) => r.readings),
       features: () => call('system.features'),
       command: (action: BodyAction) => call('vehicle.body.command', { action }),
       location: () => call('vehicle.location.get'),

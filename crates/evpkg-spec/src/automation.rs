@@ -32,7 +32,10 @@ pub fn is_place(signal: &str) -> bool {
 }
 
 pub fn is_signal(name: &str) -> bool {
-    SIGNALS.iter().any(|(n, _)| *n == name) || is_place(name) || split_name(name).is_some()
+    SIGNALS.iter().any(|(n, _)| *n == name)
+        || name.strip_prefix("vehicle.").and_then(crate::vehicle::signal_spec).is_some()
+        || is_place(name)
+        || split_name(name).is_some()
 }
 
 /// Something a rule would like to use, for whoever knows the interface.

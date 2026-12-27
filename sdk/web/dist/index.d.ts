@@ -1,4 +1,4 @@
-import type { Automation, AutomationRun, BodyAction, Cap, DashcamChange, DashcamEvent, Events, HelpingApp, Json, NamedPlace, ProvidingApp, SharedItem, SharedRequest, VehicleState } from './api.gen';
+import type { Automation, AutomationRun, BodyAction, Cap, DashcamChange, DashcamEvent, Events, HelpingApp, Json, NamedPlace, ProvidingApp, SharedItem, SharedRequest, SignalReading, VehicleCategory, VehicleCategoryInfo, VehicleSignalInfo, VehicleState } from './api.gen';
 import { attach, grid, play, snapshot } from './camera';
 import { call, EvuiError, on } from './client';
 import { form, readFile, writeFile } from './files';
@@ -44,6 +44,16 @@ declare function create(): {
     vehicle: {
         state: () => Promise<VehicleState>;
         onChange: (fn: (s: VehicleState) => void) => () => void;
+        /** 12 类中文车况目录、单位、时效和所需权限。不需要权限。 */
+        catalog: () => Promise<{
+            categories: VehicleCategoryInfo[];
+            signals: VehicleSignalInfo[];
+        }>;
+        /** 按分类或字段名读取扩展车况读数。 */
+        signals: (opts?: {
+            category?: VehicleCategory;
+            ids?: string[];
+        }) => Promise<Record<string, SignalReading>>;
         features: () => Promise<Record<string, {
             available: boolean;
             reason?: import("./api.gen").FeatureReason;

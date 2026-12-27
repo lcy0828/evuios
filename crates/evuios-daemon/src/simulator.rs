@@ -31,8 +31,48 @@ struct Car {
 
 impl Car {
     fn new() -> Self {
+        let extended = json!({
+            "odometer_km": 18420.5,
+            "right_hand_drive": false,
+            "est_range_km": 365.0,
+            "rated_range_km": 390.0,
+            "full_range_km": 540.0,
+            "usable_energy_wh": 54000,
+            "lv_battery_v": 15.4,
+            "lv_battery_soc": 94,
+            "charging_state": "disconnected",
+            "charge_power_kw": 0.0,
+            "charge_limit_soc": 80,
+            "charge_port_open": false,
+            "charge_port_type": "gb_dc",
+            "inside_temp_c": 23.5,
+            "outside_temp_c": 14.0,
+            "hvac_on": true,
+            "driver_temp_set_c": 22.0,
+            "locked": false,
+            "door_state": 0,
+            "front_trunk_open": false,
+            "rear_trunk_open": false,
+            "tire_fl_bar": 2.9,
+            "tire_fr_bar": 2.9,
+            "tire_rl_bar": 2.9,
+            "tire_rr_bar": 2.8,
+            "headlights_on": false,
+            "wipers_active": false,
+            "driver_seat_occupied": true,
+            "passenger_seat_occupied": false,
+            "driver_belt_fastened": true,
+            "media_playing": false,
+            "call_active": false,
+            "nav_active": false,
+            "nav_eta_minutes": 0,
+            "nav_distance_km": 0.0,
+            "autopilot_state": "off",
+            "blind_spot_showing": false,
+            "sentry_mode": false,
+        });
         let telemetry = json!({"type": "telemetry", "gear": "park", "speed_kph": 0, "battery_soc_percent": 72, "day_mode": false, "display_on": true,
-            "display_off_seconds": 0, "sentry": false, "vin": "LRWSIMULATED00001", "lat_e6": 31_230_416, "lon_e6": 121_473_701});
+            "display_off_seconds": 0, "sentry": false, "vin": "LRWSIMULATED00001", "lat_e6": 31_230_416, "lon_e6": 121_473_701, "extended": extended});
         Self { connected: true, silent: false, refuse: false, limited: false, camera: true, telemetry, settings: BTreeMap::new(), log: Vec::new(), keys: Vec::new() }
     }
 
@@ -49,7 +89,15 @@ impl Car {
                 "limited" => self.limited = x == true,
                 "camera" => self.camera = x == true,
                 "key" => self.keys.extend(x.as_str().map(str::to_owned)),
+                "extended" => {
+                    if let (Some(dst), Some(src)) = (self.telemetry["extended"].as_object_mut(), x.as_object()) {
+                        for (ek, ev) in src {
+                            dst.insert(ek.clone(), ev.clone());
+                        }
+                    }
+                }
                 _ if self.telemetry.get(k).is_some() && k != "type" => self.telemetry[k] = x.clone(),
+                _ if self.telemetry["extended"].get(k).is_some() => self.telemetry["extended"][k] = x.clone(),
                 _ => {}
             }
         }
@@ -57,7 +105,8 @@ impl Car {
 
     fn hello(&self) -> Value {
         let can: Vec<&str> = evuios_api::BODY_ACTIONS.iter().map(|a| a.name).filter(|a| !self.limited || a.ends_with("windows")).collect();
-        json!({"type": "hello", "table": 1, "source": "builtin", "missing": [], "actions": can})
+        let signals: Vec<&str> = evpkg_spec::VEHICLE_SIGNALS.iter().map(|s| s.id).collect();
+        json!({"type": "hello", "table": 1, "source": "builtin", "missing": [], "actions": can, "signals": signals})
     }
 
     fn answer(&mut self, m: &Value) -> Value {

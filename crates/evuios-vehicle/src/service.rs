@@ -45,6 +45,9 @@ pub struct Hello {
     /// Uses of a signal, `wheel` for the buttons on it, and settings of the car by their own names.
     pub missing: Vec<String>,
     pub actions: Vec<String>,
+    /// Canonical extended signal IDs discovered on this vehicle (`evpkg_spec::VEHICLE_SIGNALS`).
+    #[serde(default)]
+    pub signals: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +70,8 @@ enum Inbound {
         lat_e6: i64,
         #[serde(default)]
         lon_e6: i64,
+        #[serde(default)]
+        extended: BTreeMap<String, serde_json::Value>,
     },
     SteeringKey {
         key: String,
@@ -221,6 +226,29 @@ impl VehicleService {
         self.inner.lock().unwrap().hello.clone()
     }
 
+    /// Whether one registered signal is currently available on this car.
+    pub fn signal_available(&self, spec: &evpkg_spec::VehicleSignalSpec) -> bool {
+        let hello = self.hello();
+        let s = self.state.borrow();
+        if !s.connected {
+            return false;
+        }
+        if let Some(h) = &hello
+            && !h.signals.is_empty()
+        {
+            return h.signals.iter().any(|id| id == spec.id);
+        }
+        match spec.id {
+            "gear" => s.gear.is_some(),
+            "speed" => s.speed_kph.is_some(),
+            "parked" => s.gear.is_some() && s.speed_kph.is_some(),
+            "soc" => s.soc_percent.is_some(),
+            "day_mode" => s.day_mode.is_some(),
+            "display_on" => s.display_on.is_some(),
+            id => s.extended.contains_key(id),
+        }
+    }
+
     /// The file with the car table changed; the plugin reads it itself.
     pub fn table_changed(&self) {
         let mut g = self.inner.lock().unwrap();
@@ -331,11 +359,23 @@ impl VehicleService {
                 self.inner.lock().unwrap().hello = Some(h);
                 self.state.send_modify(|_| {});
             }
-            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6 } => {
+            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, extended } => {
+                let now = Instant::now();
                 self.state.send_modify(|s| {
+                    let mut next_ext = if s.connected { std::mem::take(&mut s.extended) } else { BTreeMap::new() };
+                    let mut next_at = if s.connected { std::mem::take(&mut s.extended_at) } else { BTreeMap::new() };
+                    for (k, v) in extended {
+                        if v.is_null() {
+                            next_ext.remove(&k);
+                            next_at.remove(&k);
+                        } else {
+                            next_ext.insert(k.clone(), v);
+                            next_at.insert(k, now);
+                        }
+                    }
                     *s = Snapshot {
                         connected: true,
-                        received: Some(Instant::now()),
+                        received: Some(now),
                         stale: false,
                         gear: match gear.as_str() {
                             "park" => Some(Gear::Park),
@@ -352,6 +392,8 @@ impl VehicleService {
                         sentry,
                         vin: (!vin.is_empty()).then_some(vin),
                         location: (lat_e6 != 0 || lon_e6 != 0).then_some((lat_e6 as f64 / 1e6, lon_e6 as f64 / 1e6)),
+                        extended: next_ext,
+                        extended_at: next_at,
                     }
                 });
             }

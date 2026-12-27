@@ -131,6 +131,7 @@ pub async fn start(cfg: Config) -> std::io::Result<(Arc<Core>, TcpListener)> {
     tokio::spawn(media_keys(core.clone()));
     tokio::spawn(dashcam::run(core.clone()));
     tokio::spawn(core.cameras.clone().clean_up_after_a_crash());
+    tokio::spawn(launcher::run(core.clone()));
     tokio::spawn(updates::run_watcher(core.clone()));
     let c = core.clone();
     tokio::spawn(async move {

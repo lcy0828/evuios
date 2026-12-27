@@ -95,6 +95,8 @@ pub struct Settings {
     pub background_off: BTreeSet<String>,
     /// App -> what was said about it when a source had withdrawn it. The owner hears of it once.
     pub withdrawn: BTreeMap<String, String>,
+    /// App -> individually restricted sensitive vehicle signal IDs (overrides category grant).
+    pub denied_vehicle_signals: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Default for Settings {
@@ -116,6 +118,7 @@ impl Default for Settings {
             shortcuts: BTreeMap::new(),
             background_off: BTreeSet::new(),
             withdrawn: BTreeMap::new(),
+            denied_vehicle_signals: BTreeMap::new(),
         }
     }
 }
@@ -138,6 +141,7 @@ impl Settings {
         self.shortcuts.remove(app_id);
         self.background_off.remove(app_id);
         self.withdrawn.remove(app_id);
+        self.denied_vehicle_signals.remove(app_id);
         self.home.take_if(|h| h == app_id);
     }
 }

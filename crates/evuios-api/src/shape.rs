@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use evpkg_spec::Cap;
+use evpkg_spec::{Cap, VehicleCategory};
 use evpkg_spec::automation::Automation;
 use evpkg_spec::slots::has_slots;
 use serde_json::Value;
@@ -164,6 +164,7 @@ impl<'a> Reader<'a> {
                 ("null" | "undefined", _) => Shape::Null,
                 ("Cap", _) => words(&mut Cap::ALL.iter().map(|c| c.wire())),
                 ("BodyAction", _) => words(&mut BODY_ACTIONS.iter().map(|a| a.name)),
+                ("VehicleCategory", _) => words(&mut VehicleCategory::ALL.iter().map(|c| c.wire())),
                 ("Camera", _) => words(&mut CAMERAS.iter().copied()),
                 ("Record", Some(v)) => Shape::Map(Box::new(v)),
                 ("Array", Some(v)) => Shape::List(Box::new(v)),

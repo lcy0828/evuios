@@ -1,11 +1,18 @@
 //! Icons on the car's own app drawer: one per app with a page, and one per website an app added.
+//! Also periodically reconciles writable launcher roots so dropped or corrupted entries heal automatically.
 
+use std::ffi::CString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use evpkg_spec::{DrivingRule, Manifest, is_valid_app_id};
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
 
+use crate::core::Core;
 use crate::http::{escape_html, script_json};
 use crate::state::Shortcut;
 
@@ -13,6 +20,53 @@ const TESLA_WEBAPP_ROOTS: [&str; 2] = [
     "/run/appstore/merged-webapps",
     "/usr/tesla/UI/assets/web-apps",
 ];
+
+/// How often EvuiOS verifies that its app-drawer icons are still intact in writable launcher roots.
+pub const RECONCILE_EVERY: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ReconcileReport {
+    pub checked_at: u64,
+    pub writable_roots: usize,
+    pub expected: usize,
+    pub intact: usize,
+    pub repaired: Vec<String>,
+    pub skipped_foreign: Vec<String>,
+}
+
+#[derive(Default)]
+struct HealthInner {
+    last: Option<ReconcileReport>,
+    total_repaired: u64,
+    last_repaired_at: Option<u64>,
+    last_repaired: Vec<String>,
+}
+
+/// Live health of EvuiOS's entries in the car's app drawer.
+#[derive(Default)]
+pub struct Health(Mutex<HealthInner>);
+
+impl Health {
+    pub fn record(&self, r: &ReconcileReport) {
+        let mut g = self.0.lock().unwrap();
+        if !r.repaired.is_empty() {
+            g.total_repaired += r.repaired.len() as u64;
+            g.last_repaired_at = Some(r.checked_at);
+            g.last_repaired = r.repaired.clone();
+        }
+        g.last = Some(r.clone());
+    }
+
+    pub fn view(&self) -> Value {
+        let g = self.0.lock().unwrap();
+        json!({
+            "last": g.last,
+            "total_repaired": g.total_repaired,
+            "last_repaired_at": g.last_repaired_at,
+            "last_repaired": g.last_repaired,
+        })
+    }
+}
 
 fn accent(app_id: &str) -> (u8, u8, u8) {
     let h = app_id.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
@@ -311,6 +365,197 @@ pub fn remove_old(app_id: &str) {
     }
 }
 
+fn is_writable_dir(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let Ok(cpath) = CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: valid NUL-terminated path passed to POSIX `access(2)`.
+    unsafe { libc::access(cpath.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
+fn non_empty_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn icon_files_intact(dir: &Path, require_ours: bool) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    if require_ours && !dir.join(OURS).is_file() {
+        return false;
+    }
+    non_empty_file(&dir.join("webapp.json"))
+        && non_empty_file(&dir.join("config"))
+        && non_empty_file(&dir.join("icon.png"))
+        && non_empty_file(&dir.join("http/index.html"))
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        if ty.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Verify and repair all expected EvuiOS icons across `roots`. Zero writes when everything is intact.
+pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
+    let writable: Vec<&Path> = roots.iter().copied().filter(|r| is_writable_dir(r)).collect();
+    let mut report = ReconcileReport {
+        checked_at: core.now(),
+        writable_roots: writable.len(),
+        ..Default::default()
+    };
+
+    // 1. Main EvuiOS launcher entry (`evuios.hub`), when bundled under `store_root/apps/evuios.hub`.
+    let hub_src = core.cfg.store_root.join("apps/evuios.hub");
+    if hub_src.is_dir() {
+        report.expected += 1;
+        if !writable.is_empty() {
+            let mut repaired_here = false;
+            let mut all_ok = true;
+            for root in &writable {
+                let dst = root.join("evuios.hub");
+                if !icon_files_intact(&dst, false) {
+                    if copy_tree(&hub_src, &dst).is_ok() && icon_files_intact(&dst, false) {
+                        repaired_here = true;
+                    } else {
+                        all_ok = false;
+                    }
+                }
+            }
+            if repaired_here {
+                report.repaired.push("evuios.hub".into());
+            }
+            if all_ok {
+                report.intact += 1;
+            }
+        }
+    }
+
+    // 2. Installed UI apps (excluding apps embedded in settings).
+    let port = core.port();
+    let installed = core.apps.snapshot();
+    for app in installed.apps.values() {
+        let m = app.manifest();
+        if m.ui.is_none() || core.preinstalled.is_in_settings(&m.app_id) || !is_valid_app_id(&m.app_id) {
+            continue;
+        }
+        let Some(app_dir) = core.apps.dir(&m.app_id) else { continue };
+        let icon_id = app_icon(&m.app_id);
+        report.expected += 1;
+        if writable.is_empty() {
+            continue;
+        }
+        let mut need_repair = Vec::new();
+        let mut foreign = false;
+        for root in &writable {
+            let dir = root.join(&icon_id);
+            if dir.exists() && !dir.join(OURS).exists() {
+                foreign = true;
+                continue;
+            }
+            if !icon_files_intact(&dir, true) {
+                need_repair.push(*root);
+            }
+        }
+        if foreign {
+            report.skipped_foreign.push(icon_id.clone());
+        }
+        if !need_repair.is_empty() {
+            put_app_in(m, &app_dir, port, &need_repair);
+            if need_repair.iter().all(|r| icon_files_intact(&r.join(&icon_id), true)) {
+                report.repaired.push(icon_id.clone());
+            }
+        }
+        if !foreign && writable.iter().all(|r| icon_files_intact(&r.join(&icon_id), true)) {
+            report.intact += 1;
+        }
+    }
+
+    // 3. Web shortcuts registered by apps.
+    let shortcuts = core.settings.read(|s| s.shortcuts.clone());
+    for (app_id, list) in &shortcuts {
+        for s in list {
+            let icon_id = shortcut_icon(app_id, &s.id);
+            report.expected += 1;
+            if writable.is_empty() {
+                continue;
+            }
+            let mut need_repair = Vec::new();
+            let mut foreign = false;
+            for root in &writable {
+                let dir = root.join(&icon_id);
+                if dir.exists() && !dir.join(OURS).exists() {
+                    foreign = true;
+                    continue;
+                }
+                if !icon_files_intact(&dir, true) {
+                    need_repair.push(*root);
+                }
+            }
+            if foreign {
+                report.skipped_foreign.push(icon_id.clone());
+            }
+            if !need_repair.is_empty() {
+                put_shortcut_in(app_id, s, port, &need_repair);
+                if need_repair.iter().all(|r| icon_files_intact(&r.join(&icon_id), true)) {
+                    report.repaired.push(icon_id.clone());
+                }
+            }
+            if !foreign && writable.iter().all(|r| icon_files_intact(&r.join(&icon_id), true)) {
+                report.intact += 1;
+            }
+        }
+    }
+
+    core.launcher.record(&report);
+    report
+}
+
+pub fn reconcile(core: &Core) -> ReconcileReport {
+    reconcile_in(core, &car_roots())
+}
+
+/// Periodic watchdog task that detects and restores dropped OEM app-drawer icons every 5 seconds.
+pub async fn run(core: Arc<Core>) {
+    if core.cfg.dev {
+        return;
+    }
+    let mut tick = tokio::time::interval(RECONCILE_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Give initial startup/activation a brief window before the first pass.
+    tick.tick().await;
+    loop {
+        tick.tick().await;
+        if core.is_stopped() {
+            continue;
+        }
+        let c = core.clone();
+        let Ok(report) = tokio::task::spawn_blocking(move || reconcile(&c)).await else {
+            continue;
+        };
+        if !report.repaired.is_empty() {
+            let list = report.repaired.join("、");
+            tracing::info!(repaired = ?report.repaired, "repaired missing OEM launcher icons");
+            core.audit("evuios", None, "system", &format!("自动补回丢失的车机桌面图标：{list}"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +637,74 @@ mod tests {
         all.dedup();
         assert_eq!(all.len(), n);
         assert_eq!((app_icon("evui.trips"), app_icon("community.a2")), ("evui.trips".into(), "community.a--dc".into()));
+    }
+
+    #[test]
+    fn reconcile_heals_missing_or_corrupted_icons_and_skips_foreign_entries() {
+        let base = std::env::temp_dir().join(format!("evuios-reconcile-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let store = base.join("store");
+        let run = base.join("run");
+        let root_a = base.join("root-a");
+        let root_b = base.join("root-b");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+
+        // Create bundled evuios.hub template under store/apps/evuios.hub
+        let hub_src = store.join("apps/evuios.hub");
+        fs::create_dir_all(hub_src.join("http")).unwrap();
+        fs::write(hub_src.join("webapp.json"), r#"{"evuios.hub":{"title":"EvuiOS"}}"#).unwrap();
+        fs::write(hub_src.join("config"), "#!/bin/bash\n").unwrap();
+        fs::write(hub_src.join("icon.png"), render_squircle_icon_png((62, 106, 225))).unwrap();
+        fs::write(hub_src.join("http/index.html"), "<html></html>").unwrap();
+
+        let cfg = crate::core::Config {
+            bind: "127.0.0.1:49600".parse().unwrap(),
+            remote: None,
+            store_root: store.clone(),
+            run_root: run,
+            system_root: base.join("sys"),
+            dev: true,
+            plugin_host: base.join("host"),
+        };
+        let core = crate::core::Core::new(cfg);
+
+        // Register a shortcut owned by community.sites and a foreign collision for another shortcut.
+        let s_ok = Shortcut { id: "news".into(), title: "新闻".into(), url: "https://example.com".into(), color: "#112233".into(), driving: DrivingRule::Allowed };
+        let s_foreign = Shortcut { id: "other".into(), title: "冲突".into(), url: "https://example.com".into(), color: "#223344".into(), driving: DrivingRule::Allowed };
+        core.settings.change(|s| {
+            s.shortcuts.insert("community.sites".into(), vec![s_ok.clone(), s_foreign.clone()]);
+        }).unwrap();
+        let foreign_id = shortcut_icon("community.sites", "other");
+        fs::create_dir_all(root_a.join(&foreign_id)).unwrap();
+        fs::write(root_a.join(&foreign_id).join("keep.txt"), "foreign").unwrap();
+
+        let roots = [root_a.as_path(), root_b.as_path()];
+        let r1 = reconcile_in(&core, &roots);
+        assert_eq!(r1.writable_roots, 2);
+        assert_eq!(r1.expected, 3);
+        assert_eq!(r1.intact, 2);
+        assert!(r1.repaired.contains(&"evuios.hub".to_string()));
+        assert!(r1.repaired.contains(&shortcut_icon("community.sites", "news")));
+        assert_eq!(r1.skipped_foreign, vec![foreign_id.clone()]);
+        assert!(!root_a.join(&foreign_id).join(OURS).exists());
+
+        // Second pass does nothing when intact.
+        let r2 = reconcile_in(&core, &roots);
+        assert!(r2.repaired.is_empty());
+        assert_eq!(r2.intact, 2);
+
+        // Simulate UI restart or cleanup wiping evuios.hub and truncating a shortcut config.
+        fs::remove_dir_all(root_a.join("evuios.hub")).unwrap();
+        fs::write(root_b.join(shortcut_icon("community.sites", "news")).join("config"), "").unwrap();
+
+        let r3 = reconcile_in(&core, &roots);
+        assert!(r3.repaired.contains(&"evuios.hub".to_string()));
+        assert!(r3.repaired.contains(&shortcut_icon("community.sites", "news")));
+        assert!(icon_files_intact(&root_a.join("evuios.hub"), false));
+        assert!(icon_files_intact(&root_b.join(shortcut_icon("community.sites", "news")), true));
+        assert_eq!(core.launcher.view()["total_repaired"], 5);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

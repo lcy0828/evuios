@@ -246,6 +246,7 @@ async fn the_car_is_only_ever_asked_for_a_little_while() {
 }
 
 /// An app may ask for it as well, and the owner takes it back in the same place.
+/// EvuiOS never falls back to PlaidBox's `tesla.toolbox`.
 #[tokio::test(flavor = "multi_thread")]
 async fn updates_of_the_car_wait_as_long_as_the_owner_wants() {
     let toolbox = "opt/games/usr/appstore/webapps/tesla.toolbox/backend/helper.sh";
@@ -254,9 +255,9 @@ async fn updates_of_the_car_wait_as_long_as_the_owner_wants() {
     w.agree(DEMO, "ota_block", "always").await;
     let o = w.open(DEMO).await;
     let app = async |on: bool| w.call(SITE, &o.token, "system.ota_block.set", json!({"blocked": on})).await;
-    let owner = async |on: bool| assert_eq!(w.system("ota.hold", json!({"on": on})).await["ok"], true);
+    let owner = async |on: bool| w.system("ota.hold", json!({"on": on})).await;
     let held = async || w.system("overview", json!({})).await["result"]["updates_held"].clone();
-    let is = |on: bool, by: Option<&str>| json!({"on": on, "possible": true, "by": by});
+    let is = |on: bool, by: Option<&str>| json!({"on": on, "possible": true, "reason": null, "by": by});
     let in_car = async |value: &str| {
         for _ in 0..500 {
             if w.car_view().await["settings"]["GUI_otaBlocked"] == value {
@@ -268,36 +269,35 @@ async fn updates_of_the_car_wait_as_long_as_the_owner_wants() {
     };
     assert_eq!(held().await, is(false, None));
 
-    owner(true).await;
+    assert_eq!(owner(true).await["ok"], true);
     in_car("true").await;
     assert_eq!(held().await, is(true, None));
     assert_eq!(app(true).await["error"]["message"], "车主已经在设置里打开了");
     assert_eq!(app(false).await["ok"], true);
     assert_eq!(held().await, is(true, None), "it is not the app's");
-    owner(false).await;
+    assert_eq!(owner(false).await["ok"], true);
     in_car("false").await;
     assert_eq!(held().await, is(false, None));
 
     assert_eq!(app(true).await["ok"], true);
     in_car("true").await;
     assert_eq!(held().await, is(true, Some("演示")));
-    owner(false).await;
+    assert_eq!(owner(false).await["ok"], true);
     in_car("false").await;
     assert_eq!(held().await, is(false, None));
 
-    // Without the plugin the toolbox of another app does it, if there is one.
+    // Even if PlaidBox's toolbox happens to exist on disk, EvuiOS never calls it when offline.
     let asked = w.root.join("car").join(toolbox).with_file_name("asked");
-    assert!(!asked.exists());
     w.car(json!({"connected": false})).await;
     w.until("the plugin to be gone", |w| w.core.unavailable("system.ota_block").is_some()).await;
-    owner(true).await;
-    assert_eq!(held().await, is(true, None));
+    let h = held().await;
+    assert_eq!(h["possible"], false);
+    assert!(h["reason"].as_str().is_some_and(|s| !s.is_empty()), "{h}");
+    let denied = owner(true).await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert!(!asked.exists(), "must never invoke tesla.toolbox");
     assert!(w.system("system.snapshot", json!({})).await["result"]["extras"].as_array().unwrap().iter().all(|x| x["key"] != "ota_guard"));
-    owner(false).await;
-    assert_eq!((held().await, std::fs::read_to_string(&asked).unwrap()), (is(false, None), "set-ota-block on\nset-ota-block off\n".into()));
-    owner(true).await;
     assert_eq!(w.system("system.restore_car", json!({})).await["ok"], true);
-    assert_eq!(held().await, is(false, None));
 }
 
 /// A car that is kept awake loses charge, and nobody is there to see it.
@@ -2143,4 +2143,153 @@ async fn the_grid_needs_camera_permission_and_stops_when_it_is_revoked() {
     drop(picture);
     assert_eq!(w.get(&host, &path).await.status, 403);
     assert_eq!(grid("pillars").await["error"]["code"], "permission_denied");
+}
+
+/// P0: OEM hotspot, native OTA cache cleaning, restart guardrails, and launcher reconcile work
+/// independently without any PlaidBox toolbox.
+#[tokio::test(flavor = "multi_thread")]
+async fn p0_independence_hotspot_ota_cache_restart_and_launcher_reconcile() {
+    let gdbus_script = r#"
+state="$(dirname "$0")/sap_state"
+case "$*" in
+  *ToggleSap*true*) echo true > "$state"; echo '()' ;;
+  *ToggleSap*false*) echo false > "$state"; echo '()' ;;
+  *SapEnabled*) if [ "$(cat "$state" 2>/dev/null)" = true ]; then echo '(<true>,)'; else echo '(<false>,)'; fi ;;
+esac
+"#;
+    let pkill_script = "echo \"pkill $*\" >> \"$(dirname \"$0\")/restart.log\"\n";
+    let reboot_script = "echo \"reboot\" >> \"$(dirname \"$0\")/restart.log\"\n";
+    let w = World::with_tools(
+        "p0-indep",
+        &[
+            ("usr/bin/gdbus", gdbus_script),
+            ("usr/bin/pkill", pkill_script),
+            ("sbin/reboot", reboot_script),
+        ],
+    )
+    .await;
+
+    // Seed residual OTA cache under system_root without any tesla.toolbox.
+    let ota_dir = w.root.join("car/var/spool/ota/downloads");
+    std::fs::create_dir_all(&ota_dir).unwrap();
+    let pkg = ota_dir.join("stale.tar");
+    std::fs::write(&pkg, vec![1u8; 512 * 1024]).unwrap();
+
+    // 1. OEM hotspot is independently available and toggles cleanly via gdbus.
+    let snap = w.system("system.snapshot", json!({})).await["result"].clone();
+    assert_eq!(snap["oem_hotspot_available"], true);
+    assert_eq!(snap["system"]["oem_hotspot_enabled"], false);
+    assert_eq!(snap["ota_cache"]["supported"], true);
+    assert_eq!(snap["ota_cache"]["files"], 1);
+    assert_eq!(snap["restart"]["ui_reload"], true);
+    assert_eq!(snap["restart"]["full_reboot"], true);
+    let r = w.system("system.hotspot", json!({"on": true})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(w.system("system.snapshot", json!({})).await["result"]["system"]["oem_hotspot_enabled"], true);
+
+    // 2. OTA cache clean requires P gear and refuses while driving, succeeds in P.
+    w.car(json!({"gear": "drive", "speed_kph": 25})).await;
+    w.until("driving", |w| !w.core.vehicle.is_parked()).await;
+    let driving_clean = w.system("system.extra", json!({"key": "clean_ota_cache", "on": true})).await;
+    assert_eq!(driving_clean["ok"], false, "{driving_clean}");
+    assert!(pkg.exists());
+
+    // 3. Restart controls refuse without confirmed=true and refuse while driving.
+    let unconfirmed = w.system("system.restart", json!({"target": "ui", "confirmed": false})).await;
+    assert_eq!(unconfirmed["ok"], false, "{unconfirmed}");
+    let driving_ui = w.system("system.restart", json!({"target": "ui", "confirmed": true})).await;
+    assert_eq!(driving_ui["ok"], false, "{driving_ui}");
+
+    // Return to P gear: OTA cache clean and UI reload / reboot succeed.
+    w.car(json!({"gear": "park", "speed_kph": 0})).await;
+    w.until("parked", |w| w.core.vehicle.is_parked()).await;
+    let cleaned = w.system("system.extra", json!({"key": "clean_ota_cache", "on": true})).await;
+    assert_eq!(cleaned["ok"], true, "{cleaned}");
+    assert!(!pkg.exists());
+
+    let ui_ok = w.system("system.restart", json!({"target": "ui", "confirmed": true})).await;
+    assert_eq!(ui_ok["ok"], true, "{ui_ok}");
+    let reboot_ok = w.system("system.restart", json!({"target": "reboot", "confirmed": true})).await;
+    assert_eq!(reboot_ok["ok"], true, "{reboot_ok}");
+    assert!(std::fs::read_to_string(w.root.join("car/usr/bin/restart.log")).unwrap().contains("pkill -TERM QtCar"));
+    assert!(std::fs::read_to_string(w.root.join("car/sbin/restart.log")).unwrap().contains("reboot"));
+
+    // 4. Service-mode-persist honestly reports unavailable without PlaidBox.
+    let sp = w.system("system.extra", json!({"key": "prevent_service_persist", "on": true})).await;
+    assert_eq!(sp["ok"], false, "{sp}");
+
+    // 5. Launcher reconcile endpoint returns structured report.
+    let rec = w.system("launcher.reconcile", json!({})).await;
+    assert_eq!(rec["ok"], true, "{rec}");
+    assert!(rec["result"]["report"]["checked_at"].as_u64().is_some());
+}
+
+/// P1: 12-category Chinese vehicle telemetry registry, category-level permissions, and per-field
+/// sensitive signal overrides work end-to-end with simulated car data.
+#[tokio::test(flavor = "multi_thread")]
+async fn p1_twelve_category_vehicle_registry_and_sensitive_field_permissions() {
+    let w = World::dev("p1-vehicle").await;
+    w.install(&demo("1.0.0", &["vehicle.state", "vehicle.battery", "vehicle.climate", "vehicle.body_state", "vehicle.cabin"]), 1).await;
+    let o = w.open(DEMO).await;
+
+    // 1. vehicle.catalog requires no extra grant and lists all 12 Chinese categories.
+    let cat = w.call(SITE, &o.token, "vehicle.catalog", json!({})).await;
+    assert_eq!(cat["ok"], true, "{cat}");
+    assert_eq!(cat["result"]["categories"].as_array().unwrap().len(), 12);
+    assert!(cat["result"]["signals"].as_array().unwrap().iter().any(|s| s["id"] == "lv_battery_v" && s["unit"] == "V"));
+    assert!(cat["result"]["signals"].as_array().unwrap().iter().any(|s| s["id"] == "inside_temp_c" && s["title_zh"] == "车内温度"));
+
+    // 2. Normal categories (battery / charging / climate / driving) work immediately with simulated data.
+    let bat = w.call(SITE, &o.token, "vehicle.signals.get", json!({"category": "battery"})).await;
+    assert_eq!(bat["ok"], true, "{bat}");
+    assert_eq!(bat["result"]["readings"]["est_range_km"]["value"], 365.0);
+    assert_eq!(bat["result"]["readings"]["lv_battery_v"]["value"], 15.4);
+    let chg = w.call(SITE, &o.token, "vehicle.signals.get", json!({"category": "charging"})).await;
+    assert_eq!(chg["ok"], true, "{chg}");
+    assert_eq!(chg["result"]["readings"]["charge_port_type"]["value"], "gb_dc");
+    let clim = w.call(SITE, &o.token, "vehicle.signals.get", json!({"category": "climate"})).await;
+    assert_eq!(clim["ok"], true, "{clim}");
+    assert_eq!(clim["result"]["readings"]["inside_temp_c"]["value"], 23.5);
+    assert_eq!(clim["result"]["readings"]["outside_temp_c"]["value"], 14.0);
+
+    // Updating simulator values updates extended readings live.
+    w.car(json!({"inside_temp_c": 26.5, "charging_state": "charging", "right_hand_drive": true})).await;
+    w.until("sim extended update", |w| {
+        w.core.vehicle.snapshot().extended.get("inside_temp_c") == Some(&json!(26.5))
+    })
+    .await;
+    let drv = w.call(SITE, &o.token, "vehicle.signals.get", json!({"ids": ["inside_temp_c", "charging_state", "right_hand_drive"]})).await;
+    assert_eq!(drv["ok"], true, "{drv}");
+    assert_eq!(drv["result"]["readings"]["inside_temp_c"]["value"], 26.5);
+    assert_eq!(drv["result"]["readings"]["charging_state"]["value"], "charging");
+    assert_eq!(drv["result"]["readings"]["right_hand_drive"]["value"], true);
+
+    // 3. Sensitive categories (body / seats) are withheld until granted, and individual sensitive
+    // fields can be denied even while the category is granted.
+    let all_before = w.call(SITE, &o.token, "vehicle.signals.get", json!({})).await;
+    assert_eq!(all_before["ok"], true, "{all_before}");
+    assert_eq!(all_before["result"]["readings"]["locked"]["reason"], "permission_denied");
+    assert_eq!(all_before["result"]["readings"]["driver_seat_occupied"]["reason"], "permission_denied");
+
+    w.agree(DEMO, "vehicle.body_state", "always").await;
+    w.agree(DEMO, "vehicle.cabin", "always").await;
+    let body_ok = w.call(SITE, &o.token, "vehicle.signals.get", json!({"category": "body"})).await;
+    assert_eq!(body_ok["ok"], true, "{body_ok}");
+    assert_eq!(body_ok["result"]["readings"]["locked"]["value"], false);
+    assert_eq!(body_ok["result"]["readings"]["front_trunk_open"]["value"], false);
+
+    // Owner denies only `locked`, keeping `front_trunk_open` readable.
+    let deny_one = w.system("app.set_signal_denied", json!({"app_id": DEMO, "signal": "locked", "denied": true})).await;
+    assert_eq!(deny_one["ok"], true, "{deny_one}");
+    let body_filtered = w.call(SITE, &o.token, "vehicle.signals.get", json!({"category": "body"})).await;
+    assert_eq!(body_filtered["ok"], true, "{body_filtered}");
+    assert_eq!(body_filtered["result"]["readings"]["locked"]["value"], serde_json::Value::Null);
+    assert_eq!(body_filtered["result"]["readings"]["locked"]["reason"], "permission_denied");
+    assert_eq!(body_filtered["result"]["readings"]["front_trunk_open"]["value"], false);
+
+    // App detail exposes sensitive_signals with accurate denied flag.
+    let det = w.system("app.detail", json!({"app_id": DEMO})).await;
+    assert_eq!(det["ok"], true, "{det}");
+    let locked_entry = det["result"]["sensitive_signals"].as_array().unwrap().iter().find(|x| x["id"] == "locked").unwrap();
+    assert_eq!(locked_entry["denied"], true);
 }

@@ -14,8 +14,10 @@ pub mod repo;
 pub mod share;
 pub mod slots;
 pub mod theme;
+pub mod vehicle;
 
 pub use capability::{Cap, Grant, Level};
+pub use vehicle::{SignalSensitivity, SignalUnitScale, SignalValueType, VEHICLE_SIGNALS, VehicleCategory, VehicleSignalSpec, sensitive_signals, signal_spec, signals_in_category};
 pub use car::{Act, CarModel, CarTable};
 pub use crypto::{
     KeyTransfer, SignedEnvelope, generate_ed25519_keypair, sha256_hex, sha256_read, sign_digest_ed25519, sign_key_transfer, sign_payload_ed25519, verify_digest_ed25519,

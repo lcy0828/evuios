@@ -1,7 +1,9 @@
 //! What the car last reported, and how much of it can still be believed.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use evpkg_spec::{VehicleSignalSpec, signal_spec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -34,6 +36,10 @@ pub struct Snapshot {
     pub vin: Option<String>,
     /// Latitude and longitude, degrees.
     pub location: Option<(f64, f64)>,
+    /// Extended vehicle telemetry readings keyed by canonical signal ID from `evpkg_spec::VEHICLE_SIGNALS`.
+    pub extended: BTreeMap<String, Value>,
+    /// Per-signal arrival timestamp so each signal can enforce its own freshness TTL.
+    pub extended_at: BTreeMap<String, Instant>,
 }
 
 impl Snapshot {
@@ -83,25 +89,77 @@ impl Snapshot {
         })
     }
 
+    /// Value of one registered signal with unit, per-signal freshness TTL, and verification metadata.
+    pub fn extended_reading(&self, spec: &VehicleSignalSpec, now: Instant) -> Value {
+        let (val, at) = match spec.id {
+            "gear" => (json!(self.gear), self.received),
+            "speed" => (json!(self.speed_kph), self.received),
+            "soc" => (json!(self.soc_percent), self.received),
+            "day_mode" => (json!(self.day_mode), self.received),
+            "display_on" => (json!(self.display_on), self.received),
+            "parked" => (
+                if self.gear.is_some() && self.speed_kph.is_some() {
+                    json!(self.is_parked(now))
+                } else {
+                    Value::Null
+                },
+                self.received,
+            ),
+            id => (
+                self.extended.get(id).cloned().unwrap_or(Value::Null),
+                self.extended_at.get(id).copied().or(self.received),
+            ),
+        };
+        let age_ms = at.map(|t| now.saturating_duration_since(t).as_millis() as u64);
+        let fresh = self.connected && !self.stale && age_ms.is_some_and(|a| a <= spec.stale_after_ms);
+        if fresh && !val.is_null() {
+            return json!({
+                "value": val,
+                "unit": spec.unit,
+                "age_ms": age_ms,
+                "stale_after_ms": spec.stale_after_ms,
+                "verified_on_car": spec.verified_on_car,
+            });
+        }
+        let reason = if !self.connected {
+            "vehicle_offline"
+        } else if !fresh {
+            "stale"
+        } else {
+            "signal_missing"
+        };
+        json!({
+            "value": null,
+            "unit": spec.unit,
+            "age_ms": age_ms,
+            "stale_after_ms": spec.stale_after_ms,
+            "verified_on_car": spec.verified_on_car,
+            "reason": reason,
+        })
+    }
+
     /// Value of an automation signal; `Null` when it is not known.
     pub fn signal(&self, name: &str, now: Instant) -> Value {
-        if !self.is_fresh(now) {
+        if !self.connected || self.stale {
             return Value::Null;
         }
         match name {
-            "vehicle.gear" => json!(self.gear),
-            "vehicle.speed" => json!(self.speed_kph),
-            "vehicle.soc" => json!(self.soc_percent),
-            "vehicle.day_mode" => json!(self.day_mode),
-            "vehicle.display_on" => json!(self.display_on),
-            "vehicle.parked" if self.gear.is_some() && self.speed_kph.is_some() => json!(self.is_parked(now)),
-            _ => Value::Null,
+            "vehicle.gear" if self.is_fresh(now) => json!(self.gear),
+            "vehicle.speed" if self.is_fresh(now) => json!(self.speed_kph),
+            "vehicle.soc" if self.is_fresh(now) => json!(self.soc_percent),
+            "vehicle.day_mode" if self.is_fresh(now) => json!(self.day_mode),
+            "vehicle.display_on" if self.is_fresh(now) => json!(self.display_on),
+            "vehicle.parked" if self.is_fresh(now) && self.gear.is_some() && self.speed_kph.is_some() => json!(self.is_parked(now)),
+            other => other
+                .strip_prefix("vehicle.")
+                .and_then(signal_spec)
+                .map_or(Value::Null, |spec| self.extended_reading(spec, now)["value"].clone()),
         }
     }
 
     /// Same car state, ignoring when it arrived. Used to send only real changes.
     pub fn same_values(&self, o: &Self) -> bool {
-        let strip = |s: &Self| Snapshot { received: None, display_off_s: 0, ..s.clone() };
+        let strip = |s: &Self| Snapshot { received: None, display_off_s: 0, extended_at: BTreeMap::new(), ..s.clone() };
         strip(self) == strip(o)
     }
 }

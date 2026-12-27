@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use evpkg_spec::car::{READS, bit};
-use evpkg_spec::{Act, CarModel};
+use evpkg_spec::{Act, CarModel, SignalUnitScale, SignalValueType, VEHICLE_SIGNALS, VehicleSignalSpec};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -169,7 +169,20 @@ impl Car {
         let sentry = self.has.contains(SENTRY).then_some(["sentry_on", "sentry_off"]);
         let actions = self.model.acts.iter().filter(|(_, a)| self.can(a)).map(|(name, _)| name.as_str());
         let actions: Vec<&str> = actions.chain(sentry.into_iter().flatten()).collect();
-        json!({"type": "hello", "table": self.table, "source": "bus", "frame": self.model.frame, "missing": missing, "actions": actions})
+        let mut signals: Vec<&str> = VEHICLE_SIGNALS
+            .iter()
+            .filter(|spec| spec.read_key.is_some_and(|rk| self.name(rk).is_some()))
+            .map(|spec| spec.id)
+            .collect();
+        if self.name("gear").is_some() && self.name("speed").is_some() {
+            signals.push("parked");
+        }
+        if self.name("door_state").is_some() {
+            signals.push("rear_trunk_open");
+        }
+        signals.sort_unstable();
+        signals.dedup();
+        json!({"type": "hello", "table": self.table, "source": "bus", "frame": self.model.frame, "missing": missing, "actions": actions, "signals": signals})
     }
 
     /// `None` for what the car does not know itself.
@@ -201,6 +214,17 @@ impl Car {
         if all && self.has.contains(SENTRY) {
             wanted.push(("sentry", SENTRY.into()));
         }
+        if all {
+            for spec in VEHICLE_SIGNALS {
+                let Some(rk) = spec.read_key else { continue };
+                if READS.contains(&rk) || wanted.iter().any(|(k, _)| *k == rk) {
+                    continue;
+                }
+                if let Some(sig) = self.name(rk) {
+                    wanted.push((rk, sig.to_owned()));
+                }
+            }
+        }
         let now = self.read(&wanted.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>()).await?;
         self.said.extend(wanted.into_iter().map(|(what, _)| what).zip(now));
 
@@ -208,6 +232,23 @@ impl Car {
         let on = said("display").and_then(lit);
         self.dark_since = if on == Some(false) { self.dark_since.or_else(|| Some(Instant::now())) } else { None };
         let degrees = |what| (said(what).and_then(number).unwrap_or(0.0) * 1e6).round() as i64;
+        let mut extended = serde_json::Map::new();
+        for spec in VEHICLE_SIGNALS {
+            if matches!(spec.id, "gear" | "speed" | "soc" | "day_mode" | "display_on" | "parked") {
+                continue;
+            }
+            if let Some(rk) = spec.read_key
+                && let Some(raw) = said(rk)
+                && let Some(val) = parse_extended(spec, raw)
+            {
+                extended.insert(spec.id.to_owned(), val);
+            }
+        }
+        if let Some(raw_doors) = said("door_state")
+            && let Some(open) = says(raw_doors, "&32")
+        {
+            extended.insert("rear_trunk_open".to_owned(), json!(open));
+        }
         tell.push(json!({
             "type": "telemetry",
             "gear": said("gear").map_or("unknown", gear),
@@ -220,6 +261,7 @@ impl Car {
             "vin": self.vin,
             "lat_e6": degrees("latitude"),
             "lon_e6": degrees("longitude"),
+            "extended": extended,
         }));
         Ok(tell)
     }
@@ -330,6 +372,66 @@ fn yes(t: &str) -> Option<bool> {
 
 fn lit(t: &str) -> Option<bool> {
     number(t).map(|n| n != 0.0).or_else(|| yes(t))
+}
+
+fn parse_extended(spec: &VehicleSignalSpec, raw: &str) -> Option<Value> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    match spec.value_type {
+        SignalValueType::Bool => yes(t).or_else(|| lit(t)).map(Value::Bool),
+        SignalValueType::Number => {
+            let n = number(t)?;
+            let scaled = match spec.scale {
+                SignalUnitScale::Identity => (n * 100.0).round() / 100.0,
+                SignalUnitScale::MilesToKm => (n * 1.609_344 * 10.0).round() / 10.0,
+                SignalUnitScale::PsiToBar => (n * 0.068_947_6 * 100.0).round() / 100.0,
+                SignalUnitScale::PercentClamp => n.clamp(0.0, 100.0).round(),
+            };
+            Some(json!(scaled))
+        }
+        SignalValueType::String => Some(Value::String(t.to_owned())),
+        SignalValueType::Enum(choices) => {
+            let lower = t.to_ascii_lowercase();
+            let mapped = match spec.id {
+                "charging_state" => match lower.as_str() {
+                    s if s.contains("disconnect") || s == "unplugged" => "disconnected",
+                    s if s.contains("complete") || s.contains("done") => "complete",
+                    s if s.contains("start") => "starting",
+                    s if s.contains("charg") => "charging",
+                    s if s.contains("stop") || s.contains("paused") => "stopped",
+                    s if s.contains("fault") || s.contains("error") => "fault",
+                    s if s.contains("connect") => "connected",
+                    _ => return None,
+                },
+                "charge_port_type" => match lower.as_str() {
+                    s if s.contains("gb_dc") || s.contains("gbdc") || s.contains("gb-dc") => "gb_dc",
+                    s if s.contains("gb_ac") || s.contains("gbac") || s.contains("gb-ac") || s == "gb" => "gb_ac",
+                    s if s.contains("nacs") || s.contains("tesla") => "nacs",
+                    s if s.contains("ccs") => "ccs2",
+                    s if s.contains("type2") || s.contains("iec") => "type2",
+                    s if s.contains("chademo") => "chademo",
+                    _ => "unknown",
+                },
+                "autopilot_state" => match lower.as_str() {
+                    s if s.contains("fsd") => "fsd",
+                    s if s.contains("steer") || s.contains("active") => "autosteer",
+                    s if s.contains("tacc") || s.contains("cruise") => "tacc",
+                    s if s.contains("off") || s.contains("disabled") || s.contains("unavailable") || s == "0" => "off",
+                    _ => return None,
+                },
+                _ => {
+                    if let Some(&exact) = choices.iter().find(|&&c| c == lower) {
+                        exact
+                    } else {
+                        return None;
+                    }
+                }
+            };
+            Some(Value::String(mapped.to_owned()))
+        }
+    }
 }
 
 /// Whether it is what `done` in the car table asks for.
@@ -540,5 +642,39 @@ mod tests {
         assert_eq!(b.signals.lock().unwrap().calls, calls, "nobody asks twice");
         drop(plugin);
         b.until("parked again", |v| v.is_parked()).await;
+    }
+
+    #[tokio::test]
+    async fn extended_registry_signals_flow_from_bus_with_units_and_freshness() {
+        let b = Bench::new(&[
+            ("VAPI_chargingState", "Charging"),
+            ("VAPI_chargerPower", "11.2"),
+            ("VAPI_chargePortType", "GB_DC"),
+            ("GUI_isRightHandDrive", "false"),
+            ("VAPI_insideTemp", "23.5"),
+            ("VAPI_outsideTemp", "12.0"),
+            ("VAPI_estBatteryRange", "200.0"),
+            ("VAPI_lowVoltageBatteryVoltage", "15.4"),
+            ("VAPI_doorState", "32"),
+        ]);
+        b.until("extended signals", |v| v.snapshot().extended.contains_key("charging_state")).await;
+        let now = Instant::now();
+        let snap = b.service.snapshot();
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("charging_state").unwrap(), now)["value"], "charging");
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("charge_power_kw").unwrap(), now)["value"], 11.2);
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("charge_port_type").unwrap(), now)["value"], "gb_dc");
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("right_hand_drive").unwrap(), now)["value"], false);
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("inside_temp_c").unwrap(), now)["value"], 23.5);
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("outside_temp_c").unwrap(), now)["value"], 12.0);
+        // 200 miles -> 321.9 km
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("est_range_km").unwrap(), now)["value"], 321.9);
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("lv_battery_v").unwrap(), now)["value"], 15.4);
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("rear_trunk_open").unwrap(), now)["value"], true);
+        assert!(b.service.signal_available(evpkg_spec::signal_spec("lv_battery_v").unwrap()));
+        assert!(!b.service.signal_available(evpkg_spec::signal_spec("tire_fl_bar").unwrap()));
+        // Per-signal TTL: after 20s, 15s TTL inside_temp_c becomes stale while 60s TTL right_hand_drive stays fresh.
+        let later = now + Duration::from_secs(20);
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("inside_temp_c").unwrap(), later)["reason"], "stale");
+        assert_eq!(snap.extended_reading(evpkg_spec::signal_spec("right_hand_drive").unwrap(), later)["value"], false);
     }
 }

@@ -408,6 +408,18 @@ impl Look<'_> {
                 Some(Some(a)) => self.needs(at, a.cap, &format!("{what}('{}')", a.name)),
                 _ => self.guesswork = true,
             },
+            CapRule::ByVehicleCategory => match given.and_then(evpkg_spec::VehicleCategory::parse) {
+                Some(c) => self.needs(at, c.cap(), &format!("{what}('{}')", c.wire())),
+                None => {
+                    let mine: Vec<Cap> = m.cap.all().into_iter().filter(|c| self.m.declares(*c)).collect();
+                    if mine.is_empty() {
+                        self.needs(at, Cap::VehicleState, what);
+                    } else {
+                        self.used.extend(mine);
+                    }
+                    self.guesswork = true;
+                }
+            },
             CapRule::ByAddress => match given.map(|url| (url, site_of(&as_http(url)))) {
                 Some((_, Some(Site::Web(_)))) => self.needs(at, Cap::Network, what),
                 Some((url, Some(Site::Near(_)))) => self.needs(at, Cap::NetworkLocal, &format!("{what}('{url}')")),
@@ -479,7 +491,12 @@ impl Look<'_> {
             Known::Fields { given, .. } => given.iter().find(|(n, _)| n == k).map(|(_, v)| v),
             _ => None,
         };
-        let given = match field(if m.cap == CapRule::ByAddress { "url" } else { "action" }) {
+        let key = match m.cap {
+            CapRule::ByAddress => "url",
+            CapRule::ByVehicleCategory => "category",
+            _ => "action",
+        };
+        let given = match field(key) {
             Some(Known::Text(a)) => Some(a.as_str()),
             _ => None,
         };
@@ -535,6 +552,10 @@ impl Look<'_> {
         }
         let given = match args.first() {
             Some(Known::Text(a)) => Some(a.as_str()),
+            Some(Known::Fields { given, .. }) if path == "vehicle.signals" => given.iter().find(|(k, _)| k == "category").and_then(|(_, v)| match v {
+                Known::Text(a) => Some(a.as_str()),
+                _ => None,
+            }),
             _ => None,
         };
         for c in &e.calls {

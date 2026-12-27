@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use evpkg_spec::{Cap, Grant, Manifest};
+use evpkg_spec::{Cap, Grant, Level, Manifest, SignalSensitivity, VEHICLE_SIGNALS, VehicleCategory, signal_spec, signals_in_category};
 use evuios_api::{ApiError, Context, ErrorCode, FeatureReason};
 use evuios_apps::{Apps, Sources, UNSIGNED};
 use evuios_policy::RateLimiter;
@@ -118,6 +118,7 @@ pub struct Core {
     pub dashcam: dashcam::Dashcam,
     pub links: crate::to_phone::Links,
     pub logs: crate::logs::Logs,
+    pub launcher: crate::launcher::Health,
     pub updates: crate::updates::Updates,
     pub usage: crate::usage::Usage,
     pub runtime: Mutex<Runtime>,
@@ -192,6 +193,7 @@ impl Core {
             dashcam: dashcam::Dashcam::default(),
             links: crate::to_phone::Links::default(),
             logs: crate::logs::Logs::default(),
+            launcher: crate::launcher::Health::default(),
             updates: crate::updates::Updates::default(),
             usage: crate::usage::Usage::default(),
             runtime: Mutex::default(),
@@ -294,6 +296,89 @@ impl Core {
         self.wants.decided(app_id, right);
         self.told_of(app_id, right.cap(), &format!("使用“{}”：{}", self.app_name(other), now_zh(grant)));
         Ok(())
+    }
+
+    pub fn is_signal_denied(&self, app_id: &str, signal_id: &str) -> bool {
+        self.settings.read(|s| s.denied_vehicle_signals.get(app_id).is_some_and(|set| set.contains(signal_id)))
+    }
+
+    pub fn denied_signals_for(&self, app_id: &str) -> BTreeSet<String> {
+        self.settings.read(|s| s.denied_vehicle_signals.get(app_id).cloned().unwrap_or_default())
+    }
+
+    /// Individually block or allow one sensitive vehicle signal for an app, on top of category grants.
+    pub fn set_signal_denied(&self, app_id: &str, signal_id: &str, denied: bool) -> Result<(), ApiError> {
+        let spec = signal_spec(signal_id).ok_or_else(|| ApiError::invalid("不认识的车况字段"))?;
+        if spec.sensitivity != SignalSensitivity::Sensitive {
+            return Err(ApiError::invalid("只有敏感车况字段支持单独关闭"));
+        }
+        if !self.apps.manifest(app_id).is_some_and(|m| m.declares(spec.cap())) {
+            return Err(ApiError::new(ErrorCode::NotDeclared, "应用没有申请该车况分类的权限"));
+        }
+        self.settings
+            .change(|s| {
+                let set = s.denied_vehicle_signals.entry(app_id.to_owned()).or_default();
+                if denied {
+                    set.insert(signal_id.to_owned());
+                } else {
+                    set.remove(signal_id);
+                }
+                if set.is_empty() {
+                    s.denied_vehicle_signals.remove(app_id);
+                }
+            })
+            .map_err(|_| ApiError::from(ErrorCode::Internal))?;
+        let msg = if denied {
+            format!("单独关闭了敏感车况“{}”", spec.title_zh)
+        } else {
+            format!("恢复了敏感车况“{}”的读取", spec.title_zh)
+        };
+        self.told_of(app_id, spec.cap(), &msg);
+        Ok(())
+    }
+
+    /// 12-category Chinese vehicle telemetry catalog. `include_live` adds live readings for Settings UI.
+    pub fn vehicle_catalog(&self, include_live: bool) -> Value {
+        let now = std::time::Instant::now();
+        let snap = include_live.then(|| self.vehicle.snapshot());
+        let categories: Vec<Value> = VehicleCategory::ALL
+            .iter()
+            .map(|&cat| {
+                let specs: Vec<_> = signals_in_category(cat).collect();
+                let available = specs.iter().filter(|s| self.vehicle.signal_available(s)).count();
+                json!({
+                    "id": cat.wire(),
+                    "title_zh": cat.title_zh(),
+                    "cap": cat.cap().wire(),
+                    "sensitive": cat.cap().level() == Level::Sensitive,
+                    "signal_count": specs.len(),
+                    "available_count": available,
+                })
+            })
+            .collect();
+        let signals: Vec<Value> = VEHICLE_SIGNALS
+            .iter()
+            .map(|spec| {
+                let mut item = json!({
+                    "id": spec.id,
+                    "category": spec.category.wire(),
+                    "title_zh": spec.title_zh,
+                    "unit": spec.unit,
+                    "value_type": spec.value_type.wire(),
+                    "choices": spec.value_type.choices(),
+                    "stale_after_ms": spec.stale_after_ms,
+                    "cap": spec.cap().wire(),
+                    "sensitivity": spec.sensitivity,
+                    "verified_on_car": spec.verified_on_car,
+                    "available_on_car": self.vehicle.signal_available(spec),
+                });
+                if let Some(s) = &snap {
+                    item["reading"] = s.extended_reading(spec, now);
+                }
+                item
+            })
+            .collect();
+        json!({"categories": categories, "signals": signals})
     }
 
     /// The owner has changed what an app may do.
