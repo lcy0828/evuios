@@ -424,7 +424,7 @@ int main(int argc, char** argv) {
 
     std::puts("反复崩溃");
     const std::string mine = kBuiltinCarTable;
-    const std::string newer = change(change(mine, "evuios-car-table 1 1", "evuios-car-table 1 5"), "GUI_frontTrunkRequest", "GUI_renamedTrunk");
+    const std::string newer = change(change(mine, "evuios-car-table 1 2", "evuios-car-table 1 5"), "GUI_frontTrunkRequest", "GUI_renamedTrunk");
     put(kTable, newer, 0644);
     CHECK("新表先被采用", start_and_crash(so) == "update" && start_and_crash(so) == "update");
     CHECK("两次没撑住就退回自带的表", start_and_crash(so) == "fallback" && start_and_crash(so) == "fallback" && start_and_crash(so) == "fallback");
@@ -451,7 +451,7 @@ int main(int argc, char** argv) {
     CHECK("画面位置来自表", views[view].frame.y1 == 60 && views[view].frame.x2 == 1919);
     auto said = d.hear();
     std::string h = last(said, "hello");
-    CHECK("第一句话说明自己用哪份表", !said.empty() && said[0] == h && has(h, "\"table\":1,\"source\":\"builtin\",\"frame\":[0,60,1920,1040],\"missing\":[]"));
+    CHECK("第一句话说明自己用哪份表", !said.empty() && said[0] == h && has(h, "\"table\":2,\"source\":\"builtin\",\"frame\":[0,60,1920,1040],\"missing\":[]"));
     CHECK("这台车没有前备箱信号，不列出来", has(h, "\"open_rear_trunk\"") && !has(h, "open_frunk"));
     const std::string t = last(said, "telemetry");
     CHECK("车况读对了", has(t, "\"gear\":\"park\",\"speed_kph\":0,\"battery_soc_percent\":72,\"day_mode\":true,\"display_on\":true") && has(t, "\"lat_e6\":31230416") && has(t, "\"ui_popup\":false") && has(t, "\"gps\":{\"utc_ms\":1798397450000") && has(t, "\"course_deg\":180.5"));
@@ -549,14 +549,14 @@ int main(int argc, char** argv) {
     CHECK("挡位也按新名字读", has(last(d.hear(), "telemetry"), "\"gear\":\"drive\""));
     put(kTable, "evuios-car-table 1 9\nhalf", 0644);
     h = ask("{\"cmd\":\"table\"}", "hello");
-    CHECK("坏表等于没有，回到自带的", has(h, "\"table\":1,\"source\":\"builtin\""));
+    CHECK("坏表等于没有，回到自带的", has(h, "\"table\":2,\"source\":\"builtin\""));
 
     ::close(d.fd);
     d.fd = -1;
     Host::tick();
     Host::tick();
     Host::tick();
-    CHECK("守护进程重启后重新自报", has(last(d.hear(), "hello"), "\"table\":1"));
+    CHECK("守护进程重启后重新自报", has(last(d.hear(), "hello"), "\"table\":2"));
 
     std::printf("\n%d 项没有通过\n", failures);
     return failures != 0;

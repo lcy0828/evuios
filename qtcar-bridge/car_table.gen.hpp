@@ -3,7 +3,7 @@
 
 namespace evuios::qtcar {
 
-constexpr const char* kBuiltinCarTable = R"table(evuios-car-table 1 1
+constexpr const char* kBuiltinCarTable = R"table(evuios-car-table 1 2
 car c21fcac2164ca9884cc31bef9b8083fc172442c0 53113154a44b964212a9d756792645ac682ded0b 118ff227547a3546149b26cb24839423503523a1 2408 0 60 1920 1040
 firmware 2026.26.200.11
 wheel 152 256 360 776
