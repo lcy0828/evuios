@@ -432,7 +432,7 @@ const views = {
     const from = { update: '单独更新', fallback: '更新的那份让车机界面反复重启，已停用，现在用自带的' }[t.source] ?? '随 EvuiOS 附带';
     const table = !t.from ? `第 ${t.version} 版，${from}` : t.source === 'builtin' ? `“${t.from}”带的那份和这台车对不上，现在用自带的` : `用的是“${t.from}”带的那份`;
     const why = (f, v) => (f === 'media.keys' && !t.plugin ? '要靠车机界面里的组件，现在没有装' : REASON[v.reason] ?? v.reason);
-    const fits = t.fits ? '已适配' : o.features['vehicle.state'].available ? '还没有适配，先照最接近的版本来，读不到的写在上面' : '还没有适配，适配后会自动更新';
+    const fits = t.basic ? '基础模式，原生插件停用，车况只读。适配后重新启动 EvuiOS 生效' : t.fits ? '已适配' : '尚未确认适配，请查看上方功能状态';
     const held = o.updates_held;
     const disk = (d) => (d.mounted ? `剩余 ${d.free_gb.toFixed(1)} GB，共 ${d.total_gb.toFixed(1)} GB` : '没有接入');
     const formatReading = (sig) => {
@@ -465,7 +465,7 @@ const views = {
     const liveSignals = catalog.signals.filter((x) => x.available_on_car).length;
     return [
       section('车辆功能', list(Object.entries(o.features).filter(([f]) => !f.startsWith('vehicle.body.')).map(([f, v]) => item(NAMES[f] ?? f, v.available ? (f === 'vehicle.body' && t.missing_actions.length ? `还不支持：${t.missing_actions.join('、')}` : '') : why(f, v), h('span', { class: `evui-tag ${v.available ? 'evui-tag-success' : ''}` }, v.available ? '可用' : '不可用'))),
-        item('车辆对照表', `${table}。${p.firmware ? `车机系统 ${p.firmware}，${fits}` : '读不到车机系统版本'}`),
+        item('车辆对照表', `${table}。${p.firmware ? `车机系统 ${p.firmware}，${fits}` : `读不到车机系统版本，${fits}`}`),
         h('button', { class: 'evui-item', onclick: () => { location.hash = 'signals'; } },
           h('div', { class: 'evui-grow' },
             h('strong', {}, '原始车况变量（6000+）'),
@@ -542,7 +542,7 @@ const views = {
   async about() {
     const [o, p] = await Promise.all([Sys.call('overview'), Sys.call('platform.view')]);
     const update = p.update && item(`可以升级到 ${p.update.version}`,
-      [p.update.failed && '上次升级到这一版没有成功', p.update.notes, p.update.fits === false && `这一版还没有适配你的车机系统 ${p.firmware}，升级后商店和应用能用，车辆控制可能不可用`, `下载 ${mb(p.update.size_bytes)}`].filter(Boolean).join('。'),
+      [p.update.failed && '上次升级到这一版没有成功', p.update.notes, p.update.fits === false && `这一版还没有适配你的车机系统 ${p.firmware}，升级后会按实际检测结果启用功能，基础模式下车况只读`, `下载 ${mb(p.update.size_bytes)}`].filter(Boolean).join('。'),
       SYS.in_car && button('升级', async () => {
         if (!(await ask({ title: `升级到 EvuiOS ${p.update.version}？`, body: h('p', {}, '请停稳并挂 P 挡。会关闭所有应用并重新启动。没有启动成功时会自动恢复现在的版本。'), ok: '升级' }))) return;
         await Sys.call('platform.update');

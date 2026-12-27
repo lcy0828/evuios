@@ -51,9 +51,7 @@ for p in "$OUT"/.check/evuios/local-repos/*.evpkg; do mkdir "$p.d" && tar -xzf "
 python3 "$ROOT_DIR/scripts/check_release.py" "$OUT/.check"
 rm -rf "$OUT/.check"
 
-PUBLIC_KEY="$(cut -d' ' -f1,2 "$KEY.pub")"
-sed "s|^RELEASE_KEY=\"\"\$|RELEASE_KEY=\"$PUBLIC_KEY\"|" scripts/evuios.sh >"$OUT/evuios.sh"
-grep -qF "$PUBLIC_KEY" "$OUT/evuios.sh" || die "没能把发布公钥写入 evuios.sh"
+python3 scripts/build_installer.py dist/evuios/bin/evuios-carcheck --shell "$OUT/evuios.sh"
 chmod 755 "$OUT/evuios.sh"
 (
     cd "$OUT"
@@ -67,13 +65,10 @@ FIRMWARE="$(sed -n 's/^PLUGIN_FIRMWARE="\(.*\)"$/\1/p' scripts/evuios.sh)"
     --platform "$OUT/$PACKAGE" --platform-version "$VERSION" --firmware "$(echo "$FIRMWARE" | tr ' ' ,)" --car-table qtcar-bridge/car_table.json --notes "${EVUIOS_RELEASE_NOTES:-}"
 
 cat >"$OUT/notes.md" <<EOF
-> 早期测试版本。需要 AMD Ryzen 车机，并且你已经能用 root 通过 SSH 登录自己的车机。使用前请阅读 [README](https://github.com/$REPO#readme)。
-
-**安装**（在电脑上运行，支持 macOS、Linux 和 WSL）
+需要 AMD Ryzen 车机和已有的 root shell。请停稳挂 P 挡后在车机终端运行。
 
 \`\`\`bash
-curl -fLO https://dl.evui.cn/system/releases/$VERSION/evuios.sh
-bash evuios.sh install --host <车机地址> --port <SSH 端口>
+curl -fsSL https://dl.evui.cn/install.sh | bash
 \`\`\`
 
 安装脚本会校验签名、检查车机，启动失败时自动恢复原来的版本。详细步骤和卸载方法见[安装说明](https://github.com/$REPO/blob/$VERSION/docs/INSTALL.md)。

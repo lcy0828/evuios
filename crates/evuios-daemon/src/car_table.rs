@@ -217,7 +217,7 @@ pub fn view(core: &Core) -> Value {
         s => s,
     });
     json!({"version": hello.as_ref().map_or(table.version, |h| h.table), "from": from.map(|id| core.app_name(&id)), "source": source,
-        "fits": fits(core), "missing_actions": missing, "plugin": by_plugin(core)})
+        "basic": core.basic_mode, "fits": fits(core), "missing_actions": missing, "plugin": by_plugin(core)})
 }
 
 #[cfg(test)]

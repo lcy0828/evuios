@@ -1,154 +1,183 @@
 #!/usr/bin/env bash
-# EvuiOS installer. Runs on your computer (macOS, Linux or WSL) and talks to the car over SSH.
-# Root SSH access to the car is a prerequisite; this script neither provides nor sets it up.
+# Released as a self-contained installer for a root shell on the car.
 set -euo pipefail
-
+umask 077
 DOWNLOAD="https://dl.evui.cn/system"
 PACKAGE="evuios-linux-amd64.tar.gz"
-# Filled in by scripts/release.sh; empty in the source tree.
-RELEASE_KEY=""
+CHECK_SHA256=""
+STORE=/opt/games/usr/evuios
+MANAGER="$STORE/evuios.sh"
+export EVUIOS_STORE_ROOT="$STORE" EVUIOS_RUN_ROOT=/run/evuios
 
 usage() {
-    cat <<'EOF'
-用法：evuios.sh <命令> --host <车机地址> [选项]
-
-命令：
-  install      安装或升级，保留已有的应用和设置
-  start        车机重启后手动启动 EvuiOS，运行中执行会重启 EvuiOS
-  stop         停止，把车机交还原厂状态
-  pair         为当前 Tailscale SSH 电脑开一次远程设置，有效 30 分钟
-  status       查看运行状态、车机本次开机编号和固件是否匹配
-  probe        检查车机支持哪些功能，不改动车机，详细结果另存一份到当前目录
-  rollback     退回上一个版本，设置和数据也回到那次升级之前
-  browser      指定哪个程序是车机浏览器，打开 EvuiOS 时提示没有认出来才需要
-  uninstall    卸载程序和桌面图标，默认保留个人数据
-
-选项：
-  --host <地址>       车机的 SSH 地址
-  --port <端口>       SSH 端口，默认 22
-  --identity <文件>   SSH 私钥文件
-  --file <安装包>     使用已下载的安装包，不联网
-  --version <版本>    安装指定版本，例如 v0.1.0，默认最新版
-  --program <路径>    和 browser 一起用，写车机屏幕上提示的那个路径
-  --no-start          只安装，不启动
-  --purge             卸载时连同设置、应用数据和抓拍一起删除
-  --force             跳过“仍有未恢复的车辆设置”检查
-  --yes               不再询问确认
-EOF
+    cat <<'HELP'
+在车机 root shell 中运行 bash /opt/games/usr/evuios/evuios.sh <命令>
+  check       核对系统索引签名、固件和三个原生库，不安装
+  install     安装官方版，保留应用和设置
+  update      检查并升级到最新版
+  status      查看运行状态和固件
+  start       启动（已运行时会重启）
+  stop        停用，保留数据
+  rollback    退回上个版本及当时的数据
+  uninstall   卸载，默认保留个人数据，--purge 一并清除
+  pair        通过已有的 Tailscale SSH 发起远程设置
+  probe       检查车机并在当前目录保存诊断报告
+  browser     用 --program 指定车机提示的浏览器路径
+check、install 和 update 支持 --file <整机包>，同目录需有 repo.json 和 repo.json.sig.json。
+HELP
 }
 
 die() { echo "错误：$*" >&2; exit 1; }
 info() { echo "==> $*"; }
+confirm() {
+    printf '%s [y/N] ' "$1" >&2
+    local answer
+    if [ -t 0 ]; then
+        read -r answer || die "已取消"
+    elif ! read -r answer </dev/tty; then
+        die "需要在车机的交互式 root shell 中确认"
+    fi
+    case "$answer" in y|Y|yes) ;; *) die "已取消" ;; esac
+}
 
-COMMAND="${1:-}"
-[ $# -gt 0 ] && shift
-HOST="${TESLA_CAR_HOST:-}"
-PORT="${TESLA_CAR_PORT:-22}"
-IDENTITY="" FILE="" VERSION="" PROGRAM="" START=1 PURGE=0 FORCE=0 YES=0
-
+COMMAND="${1:-install}"
+[ $# -eq 0 ] || shift
+FILE="" PROGRAM="" START=1 PURGE=0 FORCE=0 PARKED=0
+case "$COMMAND" in
+    help|-h|--help) usage; exit 0 ;;
+    check|install|update|start|stop|pair|status|probe|browser|rollback|uninstall) ;;
+    *) usage >&2; exit 64 ;;
+esac
 while [ $# -gt 0 ]; do
-    case "$1" in
-    --host | --port | --identity | --file | --version | --program)
-        [ $# -ge 2 ] || die "$1 需要一个值"
-        case "$1" in
-        --host) HOST="$2" ;;
-        --port) PORT="$2" ;;
-        --identity) IDENTITY="$2" ;;
-        --file) FILE="$2" ;;
-        --version) VERSION="$2" ;;
-        --program) PROGRAM="$2" ;;
-        esac
-        shift 2
-        ;;
-    --no-start) START=0; shift ;;
-    --purge) PURGE=1; shift ;;
-    --force) FORCE=1; shift ;;
-    --yes) YES=1; shift ;;
-    -h | --help) usage; exit 0 ;;
-    *) die "不认识的选项：${1}（用 --help 查看用法）" ;;
+    case "$COMMAND:$1" in
+        check:--file|install:--file|update:--file) FILE="${2:?请指定整机包路径}"; shift 2 ;;
+        install:--parked|update:--parked|start:--parked) PARKED=1; shift ;;
+        install:--no-start|update:--no-start) START=0; shift ;;
+        uninstall:--purge) PURGE=1; shift ;;
+        uninstall:--force) FORCE=1; shift ;;
+        browser:--program) PROGRAM="${2:?请指定程序路径}"; shift 2 ;;
+        *) die "无效选项 $1。请在车机 root shell 直接运行，无需 --host 或 --port" ;;
     esac
 done
+[ "$(id -u)" = 0 ] && [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] ||
+    die "请在 AMD 车机的 Linux root shell 中运行"
 
-case "$COMMAND" in
-install | start | stop | pair | status | probe | rollback | browser | uninstall) ;;
-"" | -h | --help | help) usage; exit 0 ;;
-*) usage >&2; exit 64 ;;
-esac
-[ -n "$HOST" ] || [ -n "${TESLA_SSH_HELPER:-}" ] || die "请用 --host 指定车机地址"
-case "$HOST" in -*) die "车机地址无效：$HOST" ;; esac
-case "$PORT" in "" | *[!0-9]*) die "端口无效：$PORT" ;; esac
-
-WORK="$(mktemp -d)"
-SSH_OPTS=(-p "$PORT" -o ConnectTimeout=10 -o ServerAliveInterval=15
-    -o ControlMaster=auto -o "ControlPath=$WORK/ssh" -o ControlPersist=60)
-[ -z "$IDENTITY" ] || SSH_OPTS+=(-i "$IDENTITY")
-
+WORK="$(mktemp -d /run/evui-install.XXXXXXXX)"
+STAGE=""
 cleanup() {
-    [ ! -S "$WORK/ssh" ] || ssh "${SSH_OPTS[@]}" -O exit "root@$HOST" 2>/dev/null || true
-    rm -rf "$WORK"
+    rm -rf -- "$WORK"
+    [ -z "$STAGE" ] || rm -rf -- "$STAGE"
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
-run_ssh() {
-    if [ -n "${TESLA_SSH_HELPER:-}" ]; then
-        "$TESLA_SSH_HELPER" "$@"
-    else
-        ssh "${SSH_OPTS[@]}" "root@$HOST" "$@"
+fetch() {
+    curl -q -fsS --proto '=https' --connect-timeout 15 --max-time 300 --retry 2 -o "$2" "$1"
+}
+
+# An unreadable gear is never treated as P. The explicit flag is reserved
+# for noninteractive sessions whose owner has just confirmed parking.
+check_motion() {
+    local gear speed
+    if [ -x /usr/local/bin/get-local-dv ] && command -v timeout >/dev/null; then
+        gear="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_shiftState 2>/dev/null | cut -d"'" -f2 || true)"
+        speed="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_vehicleSpeed 2>/dev/null | cut -d"'" -f2 || true)"
+        case "$gear" in
+            D|R|N|Drive|Reverse|Neutral|*_[DRN]|*DRIVE|*REVERSE|*NEUTRAL) die "当前不在 P 挡" ;;
+        esac
+        if [[ "$speed" =~ ^[-+]?[0-9]+([.][0-9]+)?$ ]] && ! awk -v s="$speed" 'BEGIN {exit !(s+0==0)}'; then
+            die "车速不为零，已取消"
+        fi
+        if [[ "$gear" = P || "$gear" = Park ]] && [[ "$speed" =~ ^0+([.]0+)?$ ]]; then return 0; fi
     fi
+    info "无法自动确认停车状态，请以车内或特斯拉 App 显示为准"
 }
-
-confirm() {
-    [ "$YES" = 1 ] && return
-    [ -t 0 ] || die "没有可交互的终端，确认无误后请加上 --yes"
-    printf '%s [y/N] ' "$1"
-    read -r answer
-    case "$answer" in y | Y | yes) ;; *) die "已取消" ;; esac
+parked() {
+    check_motion
+    [ "$PARKED" = 1 ] || confirm "确认已停稳、挂 P 挡，并在操作结束前不行驶？"
 }
-
-sha256_of() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
-}
-
-# verify_release <dir> <package>: the signature covers SHA256SUMS, which covers the package.
-verify_release() {
-    echo "evuios-release $RELEASE_KEY" >"$WORK/signers"
-    ssh-keygen -Y verify -f "$WORK/signers" -I evuios-release -n evuios-release \
-        -s "$1/SHA256SUMS.sig" <"$1/SHA256SUMS" >/dev/null 2>&1 ||
-        die "发布签名校验失败，安装包可能被篡改，已停止（需要 OpenSSH 8.1 或更新版本）"
-    expected="$(awk -v f="$PACKAGE" '$2 == f { print $1 }' "$1/SHA256SUMS")"
-    [ -n "$expected" ] && [ "$expected" = "$(sha256_of "$2")" ] || die "安装包校验值不一致，请重新下载"
-    info "签名和校验值正确"
+save_manager() {
+    [ "$0" -ef "$MANAGER" ] && return 0
+    STAGE="$(mktemp -d "$STORE/.install.XXXXXXXX")"
+    cp "$0" "$STAGE/evuios.sh"
+    mv -f "$STAGE/evuios.sh" "$MANAGER"
 }
 
 prepare_package() {
+    local index version bytes digest have actual mode
+    for tool in sha256sum base64 gzip tar; do command -v "$tool" >/dev/null || die "缺少 $tool"; done
     if [ -n "$FILE" ]; then
-        [ -f "$FILE" ] || die "找不到安装包：$FILE"
-        dir="$(dirname "$FILE")"
-        if [ -n "$RELEASE_KEY" ] && [ -f "$dir/SHA256SUMS" ] && [ -f "$dir/SHA256SUMS.sig" ]; then
-            verify_release "$dir" "$FILE"
+        [ -f "$FILE" ] || die "没有找到整机包"
+        index="$(dirname "$FILE")"
+    else
+        command -v curl >/dev/null || die "没有 curl，请使用离线安装"
+        index="$WORK"
+        for name in repo.json repo.json.sig.json; do
+            fetch "$DOWNLOAD/$name" "$index/$name" || die "无法下载系统索引或签名，请检查 HTTPS 连接"
+        done
+    fi
+    # /opt/games is noexec. Only the small, embedded verifier is run from RAM.
+    [ -n "$CHECK_SHA256" ] || die "请使用下载站提供的车机安装脚本"
+    sed -n 's/^#://p' "$0" | base64 -d | gzip -dc >"$WORK/check"
+    [ "$(sha256sum "$WORK/check" | cut -d' ' -f1)" = "$CHECK_SHA256" ] || die "检测程序损坏"
+    chmod 700 "$WORK/check"
+    "$WORK/check" "$index" >"$WORK/release"
+    read -r version bytes digest mode <"$WORK/release"
+    info "系统索引验签通过，目标版本 $version"
+    [ "$COMMAND" != check ] || return 0
+    have="$(cat "$STORE/bin/version" 2>/dev/null || true)"
+    if [ "$have" = "$version" ] && [ -s "$STORE/bin/evuios-daemon" ] &&
+        [ -s "$STORE/scripts/run_evuios_on_car.sh" ] && [ -s "$STORE/bin/evuios-carcheck" ]; then
+        save_manager
+        if on_car healthy; then
+            info "EvuiOS $version 已在运行，无需重启"
+        elif [ "$START" = 1 ]; then
+            info "已安装 $version，直接从本地恢复"
+            parked
+            on_car start
         else
-            info "注意：本地安装包没有校验发布签名，请只使用你自己构建或信任的文件"
+            info "已安装 $version"
         fi
-        return
+        return 0
     fi
-    [ -n "$RELEASE_KEY" ] || die "这是源码里的脚本。请从 $DOWNLOAD/evuios.sh 下载安装脚本，或用 --file 指定安装包"
-    base="$DOWNLOAD"
-    if [ -n "$VERSION" ]; then
-        [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "版本号格式应为 v0.2.1"
-        base="$DOWNLOAD/releases/$VERSION"
+    if [ -n "$have" ] && [ "$have" != "$version" ]; then
+        awk -v old="$have" -v new="$version" 'BEGIN {
+            split(old,a,"[.]"); split(new,b,"[.]")
+            for(i=1;i<=3;i++) if(a[i]+0!=b[i]+0) exit !(a[i]+0<b[i]+0)
+            exit 1
+        }' || die "不允许安装旧版本，请使用 rollback"
     fi
-    info "下载安装包"
-    for name in "$PACKAGE" SHA256SUMS SHA256SUMS.sig; do
-        curl -fL --proto '=https' --proto-redir '=https' --retry 2 --progress-bar -o "$WORK/$name" "$base/$name" ||
-            die "下载失败：$base/$name"
-    done
-    FILE="$WORK/$PACKAGE"
-    verify_release "$WORK" "$FILE"
+    if [ "$mode" = basic ]; then
+        info "基础模式首次安装不会自动授权投屏和热点，原有权限保留"
+    else
+        info "投屏和热点默认以 root 权限运行，可在应用权限中关闭"
+    fi
+    parked
+    mkdir -p "$STORE"
+    [ "$(df -Pk "$STORE" | awk 'NR==2 {print $4}')" -ge 102400 ] || die "至少需要 100 MB 可用空间"
+    STAGE="$(mktemp -d "$STORE/.install.XXXXXXXX")"
+    if [ -n "$FILE" ]; then
+        cp "$FILE" "$STAGE/package"
+    else
+        info "正在下载 EvuiOS $version"
+        fetch "$DOWNLOAD/releases/v$version/$PACKAGE" "$STAGE/package" || die "整机包下载失败"
+    fi
+    [ "$(wc -c <"$STAGE/package")" -eq "$bytes" ] || die "安装包大小不匹配"
+    actual="$(sha256sum "$STAGE/package" | cut -d' ' -f1)"
+    [ "$actual" = "$digest" ] || die "整机包与签名索引不符"
+    info "官方签名和整机包校验通过"
+    check_motion
+    cp "$0" "$STAGE/evuios.sh"
+    on_car preflight "$bytes"
+    mv "$STAGE/package" "$STORE/.incoming/package"
+    on_car activate "$START" "$bytes" "$digest"
+    mv -f "$STAGE/evuios.sh" "$MANAGER"
+    info "安装完成。在车机上运行 bash $MANAGER status 查看状态"
 }
 
-# Everything below `REMOTE` runs on the car.
-remote() {
-    run_ssh "EVUIOS_STORE_ROOT='${EVUIOS_STORE_ROOT:-}' EVUIOS_RUN_ROOT='${EVUIOS_RUN_ROOT:-}' bash -s -- $*" <<'REMOTE'
+# Shared with in-car OTA. build_linux_amd64.sh extracts this exact body.
+on_car() {
+    bash -s -- "$@" <<'REMOTE'
 set -euo pipefail
 umask 022
 STORE="${EVUIOS_STORE_ROOT:-/opt/games/usr/evuios}"
@@ -266,10 +295,10 @@ firmware_note() {
     [ ! -f "$STORE/car-table" ] || known="$known $(sed -n 's/^firmware //p' "$STORE/car-table" | tr '\n' ' ')"
     case " $known " in *" $version "*) fits=1 ;; *) fits=0 ;; esac
     if [ -n "$version" ] && [ "$fits" = 1 ]; then
-        echo "固件：${version}，已适配"
+        echo "固件：${version}，在适配表中，原生插件加载时还会核对库标识"
     elif [ -n "$version" ]; then
         known="${known% }"
-        echo "固件：${version}，还没有适配，先照 ${known##* } 的来。读不到的信号会写在“设置”里"
+        echo "固件：${version}，未列入适配表。原生库标识不匹配时插件不会加载"
     else
         echo "固件：无法识别版本"
     fi
@@ -321,7 +350,8 @@ do_preflight() {
     for tool in tar gzip; do command -v "$tool" >/dev/null 2>&1 || die "车机缺少 $tool"; done
     mkdir -p "$STORE" 2>/dev/null && [ -w "$STORE" ] || die "安装目录不可写：$STORE"
     free_kb="$(df -Pk "$STORE" | awk 'NR == 2 { print $4 }')"
-    [ "$free_kb" -ge 102400 ] || die "空间不足：至少需要 100 MB，现在剩余 $((free_kb / 1024)) MB"
+    # Shell installs have already staged the package on this filesystem.
+    [ "$((free_kb + ${1:-0} / 1024))" -ge 102400 ] || die "空间不足：至少需要 100 MB，现在剩余 $((free_kb / 1024)) MB"
     check_safe_mode_usb
     firmware_note
     rm -rf "$STORE/.incoming"
@@ -380,6 +410,9 @@ do_roll_back() { # [crashed]: the keeper gave up on this version
 do_activate() { # <start: 0|1> <package size in bytes>
     incoming="$STORE/.incoming"
     [ "$(wc -c <"$incoming/package" | tr -d ' ')" = "$2" ] || die "上传不完整，请重试"
+    if [ -n "${3:-}" ]; then
+        [ "$(sha256sum "$incoming/package" | cut -d' ' -f1)" = "$3" ] || die "暂存的安装包发生变化"
+    fi
     tar -xzf "$incoming/package" -C "$incoming"
     for part in $PARTS; do [ -d "$incoming/evuios/$part" ] || die "安装包不完整，缺少 $part"; done
 
@@ -452,6 +485,11 @@ do_pair() {
     echo "仅限本次 SSH 所在的电脑，请在 30 分钟内打开 http://$server:49601/settings#pair 并验证隐私密码。提交一次后失效。"
 }
 
+do_healthy() {
+    [ -n "$(daemon_pid)" ] && responds &&
+        [ "$("$RUN/bin/evuios-daemon" --version)" = "$(cat "$STORE/bin/version")" ]
+}
+
 do_status() {
     local boot
     if [ ! -d "$STORE/bin" ]; then
@@ -467,6 +505,11 @@ do_status() {
         echo "车机本次开机编号：$boot（系统重启后会变）"
     fi
     firmware_note
+    if [ -f "$RUN/basic-mode" ]; then
+        echo "基础模式：原生插件停用，车辆总线只读"
+    elif [ -s "$RUN/apps/EvuiOSHub/libEvuiOsHubView.so" ]; then
+        echo "原生插件已准备，实际能力以车辆与系统页为准"
+    fi
     [ -d "$STORE/bin" ] || return 0
     [ -z "$(active_changes)" ] || echo "提示：有已生效的车辆设置，卸载前请先在设置里恢复原厂默认"
 }
@@ -799,6 +842,7 @@ do_uninstall() { # <purge: 0|1> <force: 0|1>
     uncover || die "还没有卸载。请重启车机后再试一次"
     take_icons_down
     rm -rf "${RUN:?}"
+    rm -f "$STORE/evuios.sh"
     if [ "$1" = 1 ]; then
         rm -rf "${STORE:?}"
         echo "已卸载，所有数据已删除"
@@ -816,24 +860,22 @@ REMOTE
 }
 
 case "$COMMAND" in
-install)
-    confirm "请确认车辆已停稳并挂入 P 挡，继续安装？"
+    install|update|start|stop|uninstall|rollback)
+        exec 9>/run/evuios-install.lock
+        flock -n 9 || die "另一个安装或管理操作正在进行"
+        ;;
+esac
+case "$COMMAND" in
+check|install|update)
     prepare_package
-    info "检查车机"
-    remote preflight
-    info "上传安装包"
-    run_ssh "cat > '${EVUIOS_STORE_ROOT:-/opt/games/usr/evuios}/.incoming/package'" <"$FILE"
-    info "安装"
-    remote activate "$START" "$(wc -c <"$FILE" | tr -d ' ')"
-    info "安装完成"
     ;;
-start | stop | pair | status) remote "$COMMAND" ;;
+start) parked; on_car start ;;
+stop | pair | status) on_car "$COMMAND" ;;
 probe)
     report="evuios-probe-$(date +%Y%m%d-%H%M).txt"
     whole=1
-    # The car cuts long lines, maybe in the middle of a letter. The sed of a Mac gives up at half a
-    # letter, unless it takes everything for bytes.
-    remote probe | tee "$WORK/probe" | LC_ALL=C sed '/^=== 资料 ===$/,$d' || whole=0
+    # Keep even truncated UTF-8 output in the local report.
+    on_car probe | tee "$WORK/probe" | LC_ALL=C sed '/^=== 资料 ===$/,$d' || whole=0
     if [ -s "$WORK/probe" ] && cp "$WORK/probe" "$report" 2>/dev/null; then
         info "详细结果在当前目录的 ${report}。里面没有位置、车架号和密码，但有车机系统文件的片段，请不要公开发布"
     fi
@@ -846,18 +888,22 @@ browser)
     esac
     case "$PROGRAM" in *[!A-Za-z0-9/._+-]*) die "程序路径无效：$PROGRAM" ;; esac
     confirm "以后 $PROGRAM 打开 EvuiOS 不用密码。只有你在车机屏幕上看到提示写着它，才应该继续。继续？"
-    remote browser "$PROGRAM"
+    on_car browser "$PROGRAM"
     ;;
 rollback)
+    check_motion
     confirm "设置和应用数据也会回到那次升级之前。继续？"
-    remote roll_back
+    on_car roll_back
     ;;
 uninstall)
+    check_motion
     if [ "$PURGE" = 1 ]; then
         confirm "将删除程序、设置、应用数据和所有抓拍，无法找回。继续？"
     else
         confirm "将卸载 EvuiOS，保留设置和数据。继续？"
     fi
-    remote uninstall "$PURGE" "$FORCE"
+    on_car uninstall "$PURGE" "$FORCE"
     ;;
 esac
+
+exit 0

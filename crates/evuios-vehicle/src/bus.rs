@@ -47,12 +47,12 @@ pub fn is_there(root: &Path) -> bool {
 }
 
 /// Until the process ends. `which`: the car, and the number of the table it is from.
-pub async fn run(service: Arc<VehicleService>, root: PathBuf, which: impl Fn() -> (u32, CarModel)) {
+pub async fn run(service: Arc<VehicleService>, root: PathBuf, read_only: bool, which: impl Fn() -> (u32, CarModel)) {
     let mut told = String::new();
     loop {
         let since = Instant::now();
         if !service.is_connected()
-            && let Err(e) = report(&service, &root, &which).await
+            && let Err(e) = report(&service, &root, read_only, &which).await
         {
             // The same every few seconds would only fill the log.
             let e = e.to_string();
@@ -67,10 +67,11 @@ pub async fn run(service: Arc<VehicleService>, root: PathBuf, which: impl Fn() -
 }
 
 /// Ends without an error when somebody else reports.
-async fn report(service: &Arc<VehicleService>, root: &Path, which: &impl Fn() -> (u32, CarModel)) -> Result<()> {
+async fn report(service: &Arc<VehicleService>, root: &Path, read_only: bool, which: &impl Fn() -> (u32, CarModel)) -> Result<()> {
     let bus = in_time(Bus::connect(&root.join(SOCKET))).await?;
     let (table, model) = which();
     let mut car = Car {
+        read_only,
         bus,
         root: root.to_path_buf(),
         table,
@@ -121,6 +122,7 @@ async fn in_time<T>(f: impl Future<Output = Result<T>>) -> Result<T> {
 }
 
 struct Car {
+    read_only: bool,
     bus: Bus,
     root: PathBuf,
     table: u32,
@@ -173,12 +175,12 @@ impl Car {
 
     fn hello(&self) -> Value {
         let missing = READS.iter().copied().filter(|w| self.name(w).is_none());
-        let settings = WRITABLE_SIGNALS.iter().map(|(k, _)| *k).filter(|k| !self.has.contains(*k));
+        let settings = WRITABLE_SIGNALS.iter().map(|(k, _)| *k).filter(|k| self.read_only || !self.has.contains(*k));
         // The buttons on the steering wheel can only be heard inside the car's interface.
         let missing: Vec<&str> = missing.chain(["wheel"]).chain(settings).collect();
         let sentry = self.has.contains(SENTRY).then_some(["sentry_on", "sentry_off"]);
         let actions = self.model.acts.iter().filter(|(_, a)| self.can(a)).map(|(name, _)| name.as_str());
-        let actions: Vec<&str> = actions.chain(sentry.into_iter().flatten()).collect();
+        let actions: Vec<&str> = actions.chain(sentry.into_iter().flatten()).filter(|_| !self.read_only).collect();
         let mut signals: Vec<&str> = VEHICLE_SIGNALS
             .iter()
             .filter(|spec| spec.read_key.is_some_and(|rk| self.name(rk).is_some()))
@@ -278,6 +280,14 @@ impl Car {
 
     async fn obey(&mut self, order: &Value) -> Result<Value> {
         let text = |k: &str| order[k].as_str().unwrap_or_default();
+        if self.read_only && !matches!(text("cmd"), "raw_read" | "raw_index") {
+            let kind = match text("cmd") {
+                "body_action" => "body_ack",
+                "raw_write" => "raw_write_ack",
+                _ => "dv_ack",
+            };
+            return Ok(json!({"type": kind, "id": order["id"], "key": text("key"), "ok": false, "reason": "firmware_unsupported"}));
+        }
         if order["cmd"] == "body_action" {
             let done = self.act(text("action")).await?;
             return Ok(json!({"type": "body_ack", "id": order["id"], "ok": done.is_ok(), "done": done == Ok(true), "reason": done.err().unwrap_or_default()}));
@@ -633,7 +643,7 @@ mod tests {
             b.car(&[("VAPI_shiftState", "P"), ("VAPI_vehicleSpeed", "0")]);
             b.car(now);
             let model = crate::table::builtin().cars[0].clone();
-            tokio::spawn(run(b.service.clone(), b.dir.clone(), move || (3, model.clone())));
+            tokio::spawn(run(b.service.clone(), b.dir.clone(), false, move || (3, model.clone())));
             b
         }
 

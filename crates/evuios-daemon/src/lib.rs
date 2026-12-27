@@ -116,9 +116,11 @@ pub async fn start(cfg: Config) -> std::io::Result<(Arc<Core>, TcpListener)> {
     }
     let _ = core.settings.change(|s| s.unfinished_starts += 1);
     car_table::refresh(&core);
-    core.vehicle.listen(&core.cfg.run_root.join("vehicle.sock"))?;
+    if !core.basic_mode {
+        core.vehicle.listen(&core.cfg.run_root.join("vehicle.sock"))?;
+    }
     let c = core.clone();
-    tokio::spawn(evuios_vehicle::bus::run(core.vehicle.clone(), core.cfg.system_root.clone(), move || car_table::this_car(&c)));
+    tokio::spawn(evuios_vehicle::bus::run(core.vehicle.clone(), core.cfg.system_root.clone(), core.basic_mode, move || car_table::this_car(&c)));
 
     tokio::spawn(browser_nets::run(core.clone()));
     tokio::spawn(power::run(core.clone()));

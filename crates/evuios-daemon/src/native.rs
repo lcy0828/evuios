@@ -125,6 +125,7 @@ impl NativeApps {
         let refused = !running && core.apps.manifest(app_id).is_some_and(|m| is_refused(core, &m));
         let waiting = !running && !refused && core.wants.has(app_id, &Cap::Root.into()) && wanted(core, app_id);
         let reason = match () {
+            () if !running && unavailable(core, app_id).is_some() => unavailable(core, app_id).map(String::from),
             () if !running && core.is_kept_off(app_id) => Some(KEPT_OFF.into()),
             () if waiting => Some(ASK_FIRST.into()),
             () if refused => Some(REFUSED.into()),
@@ -180,8 +181,20 @@ pub fn is_refused(core: &Core, m: &Manifest) -> bool {
     wants_root(m) && core.grant(&m.app_id, Cap::Root) == Grant::Deny
 }
 
+fn unavailable(core: &Core, id: &str) -> Option<&'static str> {
+    let root = &core.cfg.system_root;
+    if core.cfg.dev || !root.join("usr/tesla/UI").is_dir() {
+        return None;
+    }
+    match id {
+        "evui.connect" if !root.join("dev/dri/renderD128").exists() => Some("未检测到投屏所需的图形设备"),
+        "evui.hotspot" if !root.join("sys/class/net/wlan0").exists() => Some("未检测到车机无线网卡"),
+        _ => None,
+    }
+}
+
 pub fn wanted(core: &Core, app_id: &str) -> bool {
-    core.may_run_behind(app_id) && core.apps.manifest(app_id).is_some_and(|m| m.native.is_some())
+    unavailable(core, app_id).is_none() && core.may_run_behind(app_id) && core.apps.manifest(app_id).is_some_and(|m| m.native.is_some())
 }
 
 // ---------------------------------------------------------------- starting and stopping
@@ -236,6 +249,11 @@ pub async fn stop(core: &Core, app_id: &str) {
 /// `native.control`. The page can be asked on; a plugin or the program itself has none.
 pub async fn control(core: &Arc<Core>, m: &Manifest, action: &str, session: Option<&str>) -> Result<(), ApiError> {
     let id = m.app_id.clone();
+    if matches!(action, "start" | "restart")
+        && let Some(why) = unavailable(core, &id)
+    {
+        return Err(ApiError::new(ErrorCode::NotSupported, why));
+    }
     match action {
         "stop" => stop(core, &id).await,
         "start" | "restart" if core.is_kept_off(&id) => return Err(ApiError::new(ErrorCode::PermissionDenied, KEPT_OFF)),

@@ -257,7 +257,7 @@ async fn wrong_door(s: &mut TcpStream, req: &Request, core: &Arc<Core>, door: Do
         let p = p.display();
         tracing::info!(program = %p, "not taken for the car's browser");
         why.push_str(&format!(
-            "\n这次连接来自车机里的 {p}。如果你正在车机屏幕上看到这段话，说明 EvuiOS 没有认出车机浏览器，请在电脑上运行：\nbash evuios.sh browser --program {p} --host <车机地址>"
+            "\n这次连接来自车机里的 {p}。如果你正在车机屏幕上看到这段话，说明 EvuiOS 没有认出车机浏览器，请在车机 root shell 运行\nbash /opt/games/usr/evuios/evuios.sh browser --program {p}"
         ));
     }
     refuse(s, req, core, &why).await;

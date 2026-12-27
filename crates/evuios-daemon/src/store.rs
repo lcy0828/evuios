@@ -619,7 +619,9 @@ pub fn why_it_stays(core: &Core, app_id: &str) -> Option<String> {
 fn may_from_the_start(core: &Core, app_id: &str, is_new: bool) {
     let Some(a) = core.apps.get(app_id).filter(|a| a.official) else { return };
     let store = [Cap::Apps, Cap::Install].into_iter().filter(|_| is_new);
-    let root = core.preinstalled.built_in.contains(app_id).then_some(Cap::Root);
+    // An unprofiled car should not start a hotspot or projection on first install.
+    let ask_first = core.basic_mode && matches!(app_id, "evui.connect" | "evui.hotspot");
+    let root = (core.preinstalled.built_in.contains(app_id) && !ask_first).then_some(Cap::Root);
     let is_open = |c: &Cap| a.manifest().declares(*c) && core.grants.read(|g| g.get(app_id).is_none_or(|of| !of.contains_key(c)));
     for cap in store.chain(root).filter(is_open) {
         let _ = core.set_grant(app_id, cap, Grant::Always);

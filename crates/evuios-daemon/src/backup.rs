@@ -721,7 +721,7 @@ const RELEASE: &[&str] = &["bin", "scripts", "local-repos", "apps"];
 const RELEASE_APPS: &[&str] = &["evuios.hub", "EvuiOSHub"];
 
 pub fn can_erase() -> Result<(), String> {
-    if crate::keeper::is_there() { Ok(()) } else { Err("这份 EvuiOS 不是用安装脚本装的，请在电脑上卸载".into()) }
+    if crate::keeper::is_there() { Ok(()) } else { Err("这份 EvuiOS 不是用安装脚本装的，请在车机终端卸载".into()) }
 }
 
 /// The rest happens at the next start, before anything is read. A power cut only delays it.

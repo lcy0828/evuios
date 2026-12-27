@@ -46,6 +46,7 @@ fi
 
 cp -f "$ROOT_DIR/target/x86_64-unknown-linux-musl/release/evuios-daemon" "$DIST_DIR/bin/evuios-daemon"
 chmod 755 "$DIST_DIR/bin/evuios-daemon"
+python3 "$SCRIPT_DIR/build_installer.py" "$DIST_DIR/bin/evuios-carcheck"
 
 echo "[3/5] Compiling native QtCar Dock & Vehicle Bridge plugin (libEvuiOsHubView.so)..."
 if ! docker image inspect "$BUILDER_IMAGE" >/dev/null 2>&1; then
@@ -106,7 +107,7 @@ JSON
 echo "[5/5] Packaging zero-symlink release archive (nosymfollow-safe)..."
 cp -f "$ROOT_DIR/LICENSE" "$DIST_DIR/"
 cp -f "$SCRIPT_DIR/run_evuios_on_car.sh" "$DIST_DIR/scripts/"
-# EvuiOS updates itself with exactly the code that the installer sends to the car.
+# EvuiOS updates itself with the same code as the local shell installer.
 sed -n "/<<'REMOTE'\$/,/^REMOTE\$/p" "$SCRIPT_DIR/evuios.sh" | sed '1d;$d' >"$DIST_DIR/scripts/on_car.sh"
 grep -q '^do_activate()' "$DIST_DIR/scripts/on_car.sh" || { echo "FATAL: on_car.sh is incomplete" >&2; exit 1; }
 sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -1 >"$DIST_DIR/bin/version"

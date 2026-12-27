@@ -78,6 +78,7 @@ pub type RawDiffSnapshots = BTreeMap<String, BTreeMap<String, RawBaseline>>;
 
 pub struct Core {
     pub cfg: Config,
+    pub basic_mode: bool,
     pub keys: Keys,
     pub official_key: Option<String>,
     pub store_key: Option<String>,
@@ -163,6 +164,7 @@ impl Core {
             let _ = settings.change(|s| s.developer_mode = true);
         }
         let core = Self {
+            basic_mode: cfg.run_root.join("basic-mode").is_file(),
             preinstalled: crate::store::Preinstalled::read(root),
             vehicle: VehicleService::new(state("vehicle-ledger.json")),
             apps: Apps::open(root, official_key.clone(), now),

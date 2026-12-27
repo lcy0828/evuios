@@ -30,12 +30,24 @@ mkdir -p "$RUN_ROOT/bin" "$RUN_ROOT/inst" "$RUN_ROOT/quarantine" "$RUN_ROOT/apps
 cp -f "$STORE_ROOT/bin/evuios-daemon" "$RUN_ROOT/bin/evuios-daemon"
 chmod 755 "$RUN_ROOT/bin/evuios-daemon"
 
-if [ -f "$STORE_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so" ]; then
+# Recheck after every car firmware update, even with no network. The
+# daemon snapshots this marker at startup to disable vehicle writes.
+mode=basic
+if [ -s "$STORE_ROOT/bin/evuios-carcheck" ]; then
+    cp -f "$STORE_ROOT/bin/evuios-carcheck" "$RUN_ROOT/bin/evuios-carcheck"
+    chmod 700 "$RUN_ROOT/bin/evuios-carcheck"
+    mode="$("$RUN_ROOT/bin/evuios-carcheck" --boot 2>"$RUN_ROOT/compatibility.log")" || mode=basic
+fi
+if [ "$mode" = native ] && [ -f "$STORE_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so" ]; then
+    rm -f "$RUN_ROOT/basic-mode"
     cp -f "$STORE_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so" "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so"
     cp -f "$STORE_ROOT/apps/EvuiOSHub/app.conf" "$RUN_ROOT/apps/EvuiOSHub/app.conf"
     chmod 755 "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so"
     ln -sf libEvuiOsHubView.so "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so.1"
     ln -sf libEvuiOsHubView.so "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so.1.0.0"
+else
+    : >"$RUN_ROOT/basic-mode"
+    rm -f "$RUN_ROOT/apps/EvuiOSHub"/libEvuiOsHubView.so* "$RUN_ROOT/apps/EvuiOSHub/app.conf"
 fi
 
 if [ -d "$STORE_ROOT/apps/evuios.hub" ]; then

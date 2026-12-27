@@ -92,19 +92,17 @@ fn the_check_comes_to_its_end_on_any_computer_and_leaves_nothing_behind() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The other half of the script, for which the car is seldom at hand either.
+/// The manager runs locally. Exercise probe report handling without touching the host.
 #[test]
-fn the_computer_keeps_all_that_the_car_has_said_even_if_it_stops_halfway() {
-    use std::os::unix::fs::PermissionsExt;
-    // The car cuts long lines, here within a letter.
+fn local_probe_preserves_the_report_even_on_partial_failure() {
     for (name, code) in [("said", 0), ("broken", 1)] {
         let root = place(name);
-        let ssh = root.join("ssh");
-        let text = format!("#!/bin/bash\ncat >/dev/null\nprintf '【系统】\\nhalf \\xe5\\x8d\\n=== 资料 ===\\nmore\\n'\nexit {code}\n");
-        std::fs::write(&ssh, text).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/evuios.sh");
-        let o = Command::new("bash").arg(script).arg("probe").env("TESLA_SSH_HELPER", &ssh).env("LC_ALL", "C.UTF-8").current_dir(&root).output().unwrap();
+        let script = include_str!("../../../scripts/evuios.sh");
+        let (_, case) = script.rsplit_once("case \"$COMMAND\" in").unwrap();
+        let text = format!(
+            "set -euo pipefail\nCOMMAND=probe WORK=.\ninfo() {{ echo \"$@\"; }}\non_car() {{ printf '【系统】\\nhalf \\xe5\\x8d\\n=== 资料 ===\\nmore\\n'; return {code}; }}\ncase \"$COMMAND\" in{case}"
+        );
+        let o = Command::new("bash").arg("-c").arg(text).env("LC_ALL", "C.UTF-8").current_dir(&root).output().unwrap();
         let wrong = String::from_utf8_lossy(&o.stderr);
         assert!(o.stdout.starts_with("【系统】\nhalf ".as_bytes()), "{wrong}");
         assert_eq!((o.status.code(), wrong.contains("没有检查完")), (Some(code), code != 0), "{wrong}");
