@@ -35,7 +35,9 @@ if [ ! -f "$KEY" ]; then
     echo "已生成发布签名密钥：${KEY_DIR}，请立即备份" >&2
 fi
 
-# Cars that run this release look here for the next one.
+# This release distributes OTA and the vehicle table. The app index is signed separately.
+STORE_PUB="${EVUIOS_SIGNING_KEY_DIR:-$HOME/.config/evuios/keys}/store/publisher.pub"
+[ -f "$STORE_PUB" ] || die "缺少商店公钥，首次发布请按照 evuios-store 发布说明准备独立的商店密钥"
 export EVUIOS_OFFICIAL_SOURCE="https://github.com/$REPO/releases/latest/download/repo.json"
 EVUIOS_SKIP_TESTS=0 "$ROOT_DIR/scripts/build_linux_amd64.sh"
 
@@ -58,11 +60,9 @@ chmod 755 "$OUT/evuios.sh"
 )
 
 FIRMWARE="$(sed -n 's/^PLUGIN_FIRMWARE="\(.*\)"$/\1/p' scripts/evuios.sh)"
-cp dist/evuios/local-repos/*.evpkg dist/evuios/local-repos/*.evpkg.sig.json "$OUT/"
 "$ROOT_DIR/target/release/evpkg" repo "$OUT" --key "${EVUIOS_SIGNING_KEY_DIR:-$HOME/.config/evuios/keys}/official/publisher.secret" \
-    --id evui.online --name "EvuiOS 官方" --base-url "https://github.com/$REPO/releases/download/$VERSION" \
+    --id evui.online --name "EvuiOS 系统更新" --base-url "https://github.com/$REPO/releases/download/$VERSION" \
     --platform "$OUT/$PACKAGE" --platform-version "$VERSION" --firmware "$(echo "$FIRMWARE" | tr ' ' ,)" --car-table qtcar-bridge/car_table.json --notes "${EVUIOS_RELEASE_NOTES:-}"
-rm -f "$OUT"/*.evpkg.sig.json
 
 cat >"$OUT/notes.md" <<EOF
 > 早期测试版本。需要 AMD Ryzen 车机，并且你已经能用 root 通过 SSH 登录自己的车机。使用前请阅读 [README](https://github.com/$REPO#readme)。
@@ -88,4 +88,4 @@ read -r answer
 [ "$answer" = y ] || die "已取消"
 gh release create "$VERSION" -R "$REPO" --target "$(git rev-parse HEAD)" --title "EvuiOS $VERSION" \
     --notes-file "$OUT/notes.md" "$OUT/$PACKAGE" "$OUT/evuios.sh" "$OUT/SHA256SUMS" "$OUT/SHA256SUMS.sig" \
-    "$OUT/repo.json" "$OUT/repo.json.sig.json" "$OUT"/*.evpkg
+    "$OUT/repo.json" "$OUT/repo.json.sig.json"

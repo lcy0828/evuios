@@ -91,6 +91,7 @@ pub struct Settings {
     pub failed_update: String,
     /// The online source was added once; removing it is respected.
     pub online_source_done: bool,
+    pub store_source_done: bool,
     pub oem_extras: BTreeSet<String>,
     pub app_settings: BTreeMap<String, BTreeMap<String, Value>>,
     pub rules: BTreeMap<String, AppRules>,
@@ -116,6 +117,7 @@ impl Default for Settings {
             held_back: None,
             failed_update: String::new(),
             online_source_done: false,
+            store_source_done: false,
             oem_extras: BTreeSet::new(),
             app_settings: BTreeMap::new(),
             rules: BTreeMap::new(),

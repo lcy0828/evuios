@@ -15,7 +15,9 @@ let tab = 'find', category = '', open = ''; // open：正在看哪个应用的�
 const going = new Map();
 
 const keyOf = (o) => `${o.app_id} ${o.source}`;
-const sourceOf = (o) => sources.find((s) => s.id === o.source)?.name ?? '';
+const source = (o) => sources.find((s) => s.id === o.source);
+const sourceOf = (o) => source(o)?.name ?? '';
+const origin = (o) => o.official ? '官方' : source(o)?.reviewed ? '社区审核' : '第三方';
 const mb = (b) => (b < 1048576 ? `${Math.ceil(b / 1024)} KB` : b < 1048576000 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(1)} GB`);
 const newer = (a, b) => a.version.localeCompare(b.version, 'en', { numeric: true }) > 0;
 /** 有新版本的应用。几个软件源都有时算最新的那个。 */
@@ -88,7 +90,7 @@ function act(o, whole) {
   const start = () => evuios.apps.open(o.app_id);
   return [
     o.update ? button('更新', () => install(o), 'evui-btn-primary') : !o.installed && button('安装', () => install(o), 'evui-btn-primary'),
-    o.installed && (whole || !o.update) && button('打开', start),
+    o.installed && !o.in_settings && (whole || !o.update) && button('打开', start),
     whole && o.installed && button('应用设置', () => evuios.apps.settings(o.app_id)),
     whole && o.installed && o.removable && button('卸载', () => evuios.apps.uninstall(o.app_id)),
   ];
@@ -100,7 +102,7 @@ const from = (o) => offers.some((x) => x.app_id === o.app_id && x.source !== o.s
 const card = (o) => el('article', { className: 'evui-card offer' },
   el('button', { className: 'about', onclick: () => { open = keyOf(o); draw(); scrollTo(0, 0); } }, icon(o),
     el('span', {}, el('strong', {}, o.name, ' ', o.high && tag('高权限', 'evui-tag-danger')), el('small', { className: 'evui-small evui-muted short' }, o.summary),
-      el('small', { className: 'evui-small evui-muted' }, [o.update ? `${o.installed} → ${o.version}` : o.official ? '官方' : o.publisher, from(o)].filter(Boolean).join(' · ')))),
+      el('small', { className: 'evui-small evui-muted' }, [o.update ? `${o.installed} → ${o.version}` : o.official ? '官方' : `${origin(o)} · ${o.publisher}`, from(o)].filter(Boolean).join(' · ')))),
   el('div', { className: 'do' }, act(o)));
 const cards = (list, none) => (list.length ? el('div', { className: 'offers' }, list.map(card)) : el('p', { className: 'evui-empty', textContent: none }));
 
@@ -109,7 +111,7 @@ const views = {
     const said = $('query').value.trim().toLowerCase();
     const kinds = [...new Set(offers.map((o) => o.category).filter(Boolean))];
     if (!kinds.includes(category)) category = '';
-    const found = offers.filter((o) => (!category || o.category === category) && `${o.name} ${o.summary} ${o.author} ${o.app_id}`.toLowerCase().includes(said));
+    const found = offers.filter((o) => !o.in_settings && (!category || o.category === category) && `${o.name} ${o.summary} ${o.author} ${o.app_id}`.toLowerCase().includes(said));
     return [
       kinds.length > 1 && el('div', { className: 'evui-tabs' }, ['', ...kinds].map((k) => el('button', { className: 'evui-tab', ariaPressed: k === category, onclick: () => { category = k; draw(); } }, k || '全部'))),
       cards(found, offers.length ? '没有找到应用' : sources.length ? '软件源里还没有应用，或者还没有连上网。' : '还没有软件源，请到“软件源”里添加一个。')];
@@ -135,7 +137,7 @@ const views = {
     return [
       el('p', { className: 'evui-muted', textContent: '应用来自这些软件源，EvuiOS 会核对签名。只添加你信任的软件源。移除软件源请到 EvuiOS 的设置里。' }),
       sources.length > 0 && el('div', { className: 'evui-list' }, sources.map((s) => el('div', { className: 'evui-item' }, el('div', { className: 'evui-grow' },
-        el('strong', {}, s.name, ' ', s.official && tag('官方')), el('div', { className: 'evui-small evui-muted evui-text', textContent: [`${s.count} 个应用`, s.host, about(s)].filter(Boolean).join(' · ') }))))),
+        el('strong', {}, s.name, ' ', s.official ? tag('官方') : s.reviewed && tag('审核源')), el('div', { className: 'evui-small evui-muted evui-text', textContent: [`${s.count} 个应用`, s.host, about(s)].filter(Boolean).join(' · ') }))))),
       el('div', { className: 'evui-row evui-wrap' }, el('div', { className: 'evui-grow' }, url),
         evuios.app.inCar && button('用手机填', async () => add((await evuios.share.ask({ types: ['evuios/link'], title: '软件源地址' })).data.url)),
         button('添加', () => add(url.value), 'evui-btn-primary')),
@@ -152,7 +154,7 @@ function details(o) {
     el('div', {}, button('‹ 返回', () => { open = ''; draw(); })),
     el('div', { className: 'evui-row evui-wrap', style: 'gap:22px' }, icon(o, true),
       el('div', { className: 'evui-grow evui-stack', style: 'gap:6px' }, el('h2', { className: 'evui-title' }, o.name, ' ', o.high && tag('高权限', 'evui-tag-danger'), ' ', o.theme && tag('主题')),
-        el('p', { className: 'evui-muted', textContent: `${o.official ? '官方' : `第三方 · ${o.author}`} · ${o.update ? `${o.installed} → ${o.version}` : o.version}` })),
+        el('p', { className: 'evui-muted', textContent: `${o.official ? '官方' : `${origin(o)} · ${o.author}`} · ${o.update ? `${o.installed} → ${o.version}` : o.version}` })),
       el('div', { className: 'do' }, act(o, true))),
     o.other_publisher && el('p', { className: 'warn', textContent: '你已经装了另一个发布者的同名应用。要换成这个，请先卸载它。' }),
     o.missing.length > 0 && el('p', { className: 'warn', textContent: '这台车目前缺少它需要的部分功能，可能无法完整使用。' }),
@@ -175,6 +177,16 @@ function draw() {
 }
 async function load() {
   ({ offers, sources } = await evuios.store.list());
+  // Keep the local copy when versions match so an offline install still works.
+  // Never merge unrelated sources or another publisher's offer of the same ID.
+  const preferred = new Map();
+  const bundled = (o) => source(o)?.official && !source(o).host;
+  for (const o of offers) {
+    if (!o.official || !(bundled(o) || source(o)?.reviewed)) continue;
+    const prev = preferred.get(o.app_id);
+    if (!prev || newer(o, prev) || (prev.version === o.version && bundled(o))) preferred.set(o.app_id, o);
+  }
+  offers = offers.filter((o) => !o.official || !(bundled(o) || source(o)?.reviewed) || preferred.get(o.app_id) === o);
   // 正在填写软件源地址时，不把输入框换掉。
   if (!$('main').querySelector('input:focus')) draw();
 }

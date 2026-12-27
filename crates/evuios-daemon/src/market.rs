@@ -37,10 +37,10 @@ fn id_of(url: &str) -> String {
     hex::encode(&Sha256::digest(url)[..8])
 }
 
-fn source_view(s: &Source) -> Value {
+fn source_view(core: &Core, s: &Source) -> Value {
     let host = s.url.split_once("://").filter(|(kind, _)| *kind != "file").and_then(|(_, rest)| rest.split(['/', '?']).next()?.rsplit('@').next());
     let read = (s.synced_at > 0).then(|| rfc3339(s.synced_at));
-    json!({"id": id_of(&s.url), "name": s.name, "host": host, "official": s.official, "count": s.packages.len(), "synced_at": read, "error": s.error})
+    json!({"id": id_of(&s.url), "name": s.name, "host": host, "official": s.official, "reviewed": store::is_catalog(core, s), "count": s.packages.len(), "synced_at": read, "error": s.error})
 }
 
 pub fn list(core: &Core, icon: impl Fn(&str, &str) -> Option<String>) -> Value {
@@ -56,12 +56,16 @@ pub fn list(core: &Core, icon: impl Fn(&str, &str) -> Option<String>) -> Value {
             "high": m.declares(Cap::Root), "theme": m.theme.is_some(), "background": m.works_behind(), "driving": m.driving(),
             "missing": m.platform.features.iter().filter(|f| core.unavailable(f).is_some()).collect::<Vec<_>>(),
             "installed": here.map(|a| &a.manifest().version), "update": here.is_some_and(|a| o.updates(a)), "other_publisher": here.is_some_and(|a| !o.continues(a)),
+            "in_settings": core.preinstalled.is_in_settings(&m.app_id),
             "removable": store::why_it_stays(core, &m.app_id).is_none(),
         })
     };
     json!({
-        "offers": core.sources.offers().into_iter().filter(|o| !core.preinstalled.is_in_settings(&o.entry.manifest.app_id)).map(offer).collect::<Vec<_>>(),
-        "sources": core.sources.list().iter().map(source_view).collect::<Vec<_>>(),
+        "offers": core.sources.offers().into_iter().filter(|o| {
+            let id = &o.entry.manifest.app_id;
+            !core.preinstalled.is_in_settings(id) || apps.get(id).is_some_and(|a| o.official && o.updates(a))
+        }).map(offer).collect::<Vec<_>>(),
+        "sources": core.sources.list().iter().map(|s| source_view(core, s)).collect::<Vec<_>>(),
     })
 }
 
@@ -85,7 +89,7 @@ pub async fn add_source(core: &Core, m: &Manifest, who: &Caller, p: Value) -> Re
         return Err(ApiError::invalid("url 应为 https:// 开头的网址"));
     }
     if let Some(s) = core.sources.list().iter().find(|s| s.url == url) {
-        return Ok(json!({"added": true, "source": source_view(s)}));
+        return Ok(json!({"added": true, "source": source_view(core, s)}));
     }
     let wish = Wish {
         title: format!("“{}”想添加一个软件源", m.name),
@@ -99,7 +103,7 @@ pub async fn add_source(core: &Core, m: &Manifest, who: &Caller, p: Value) -> Re
     }
     let s = store::sync(core, url).await.map_err(|e| ApiError::new(ErrorCode::NetworkFailed, e))?;
     core.bus.send(To::System, "state.changed", json!({}));
-    Ok(json!({"added": true, "source": source_view(&s)}))
+    Ok(json!({"added": true, "source": source_view(core, &s)}))
 }
 
 // ---------------------------------------------------------------- installing

@@ -16,6 +16,12 @@ cd tests/browser && npm ci && npm test
 
 `evuios-daemon` → `evuios-apps`、`evuios-vehicle`、`evuios-plugin-host` → `evuios-policy`、`evuios-store` → `evuios-api`、`evpkg-spec`
 
+## 提交应用与发布
+
+- 商店客户端改动提交到本仓库的 `packages/evui.store`。社区应用上架、资料变动和下架记录提交到 [evuios-store](https://github.com/lcy0828/evuios-store)。本仓库的 `crates/evuios-store` 是本地存储库。
+- 发布自带应用时先更新应用自己的版号。用 `./scripts/pack_apps.sh 输出目录` 生成已签名的公开应用包，再按[商店发布说明](https://github.com/lcy0828/evuios-store#维护者发布)核对目录。请使用与系统构建相同的 `EVUIOS_SIGNING_KEY_DIR`。
+- 正式系统包读取该目录下的 `store/publisher.pub` 固定商店公钥。系统 OTA 和车辆对照表沿用系统官方签名。独立商店索引使用另一把密钥，私钥仅供本地发布使用。
+
 ## 改接口
 
 - 接口只在 `crates/evuios-api/src/lib.rs` 登记一次，写明谁能用、需要什么权限。没有登记的接口一律拒绝。

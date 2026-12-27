@@ -287,6 +287,8 @@ export interface StoreSource {
     host: string | null;
     /** 用 EvuiOS 的官方密钥签名。 */
     official: boolean;
+    /** 由系统内置的独立商店公钥验证过的应用目录。 */
+    reviewed?: boolean;
     /** 里面有多少个应用。 */
     count: number;
     /** 上次读到内容的时间，没有读到过时为 null。 */
@@ -304,6 +306,8 @@ export interface StoreOffer {
     author: string;
     description: string;
     changelog: string;
+    /** 设置中的组件只在有更新时列出。 */
+    in_settings?: boolean;
     /** 来自哪个软件源，是 `StoreSource` 的 `id`。 */
     source: string;
     /** 给人看的发布者。 */

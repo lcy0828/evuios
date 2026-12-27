@@ -80,6 +80,7 @@ pub struct Core {
     pub cfg: Config,
     pub keys: Keys,
     pub official_key: Option<String>,
+    pub store_key: Option<String>,
     pub preinstalled: crate::store::Preinstalled,
     pub vehicle: Arc<VehicleService>,
     pub apps: Apps,
@@ -148,6 +149,10 @@ impl Core {
         let _ = std::fs::create_dir_all(&cfg.run_root);
         let official_key = std::fs::read_to_string(root.join("local-repos/official.pub")).ok().map(|s| s.trim().to_ascii_lowercase());
         let official_key = official_key.filter(|s| s.len() == 64);
+        // A store curator can list signed apps, never issue an OTA or a vehicle table.
+        let store_key = std::fs::read_to_string(root.join("local-repos/store.pub"))
+            .ok().map(|s| s.trim().to_ascii_lowercase())
+            .filter(|k| k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit()) && Some(k) != official_key.as_ref());
         migrate_v1(root, official_key.as_deref());
         let state = |n: &str| root.join("state").join(n);
         let now = now_s();
@@ -208,6 +213,7 @@ impl Core {
             safe_mode: Mutex::new(settings.read(|s| s.held_back.clone().or_else(|| safe_mode_reason(s.unfinished_starts.max(crashes()))))),
             settings,
             official_key,
+            store_key,
             keys,
             cfg,
         };

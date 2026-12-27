@@ -175,7 +175,7 @@ fn overview(core: &Core, in_car: bool) -> Value {
 
 fn sources(core: &Core) -> Value {
     let list = core.sources.list().into_iter().map(|s| {
-        json!({"url": s.url, "name": s.name, "official": s.official, "key": &s.pubkey[..s.pubkey.len().min(16)], "count": s.packages.len(),
+        json!({"url": s.url, "name": s.name, "official": s.official, "reviewed": store::is_catalog(core, &s), "key": &s.pubkey[..s.pubkey.len().min(16)], "count": s.packages.len(),
                "generated_at": s.generated_at, "synced_at": s.synced_at, "error": s.error, "unreadable": s.unreadable})
     });
     json!({"sources": list.collect::<Vec<_>>()})

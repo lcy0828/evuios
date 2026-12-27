@@ -306,7 +306,7 @@ const views = {
     const { sources } = await Sys.call('store.sources');
     const url = h('input', { class: 'evui-input', type: 'url', placeholder: 'https://…/repo.json', 'aria-label': '软件源地址' });
     return section('软件源', h('p', { class: 'evui-muted' }, '应用由各软件源提供，EvuiOS 会核对签名。只添加你信任的软件源。'),
-      sources.length > 0 && list(sources.map((s) => item([s.name || s.url, ' ', s.official && h('span', { class: 'evui-tag' }, '官方')], `${s.count} 个应用 · ${s.error ? `更新失败：${s.error}` : `更新于 ${when(s.synced_at)}`}${s.unreadable ? ` · ${s.unreadable} 个需要更新 EvuiOS 才能显示` : ''} · 公钥 ${s.key}`,
+      sources.length > 0 && list(sources.map((s) => item([s.name || s.url, ' ', (s.official || s.reviewed) && h('span', { class: 'evui-tag' }, s.official ? '官方' : '审核源')], `${s.count} 个应用 · ${s.error ? `更新失败：${s.error}` : `更新于 ${when(s.synced_at)}`}${s.unreadable ? ` · ${s.unreadable} 个需要更新 EvuiOS 才能显示` : ''} · 公钥 ${s.key}`,
         !s.url.startsWith('local') && button('移除', async () => { if (await ask({ title: `移除 ${s.name || s.url}？`, body: h('p', {}, '已安装的应用不受影响，但不再收到更新。'), ok: '移除', style: 'danger' })) await Sys.call('store.remove_source', { url: s.url }); })))),
       h('div', { class: 'evui-row' }, h('div', { class: 'evui-grow' }, url), button('添加', async () => { const s = await Sys.call('store.add_source', { url: url.value }); toast(`已添加 ${s.name}，共 ${s.count} 个应用`); }, 'evui-btn-primary')));
   },
@@ -438,7 +438,8 @@ const views = {
       item(`版本 ${p.version}`, p.busy ?? (p.firmware ? `车机系统 ${p.firmware}` : ''), p.possible && !p.busy && !p.update && button('检查更新', async () => {
         const { sources } = await Sys.call('store.sync');
         const after = await Sys.call('platform.view');
-        toast(after.update ? `找到新版本 ${after.update.version}` : sources.some((s) => s.official && !s.url.startsWith('file:')) ? '已经是最新版本' : '还没有添加提供 EvuiOS 更新的官方软件源');
+        const ota = sources.filter((s) => s.official && !s.url.startsWith('file:'));
+        toast(after.update ? `找到新版本 ${after.update.version}` : !ota.length ? '还没有添加提供 EvuiOS 更新的官方软件源' : ota.some((s) => s.error) ? '系统更新源刷新失败，请检查网络或查看软件源' : '已经是最新版本');
       })),
       !p.busy && update,
       p.previous && !p.busy && SYS.in_car && item(`退回到 ${p.previous}`, '新版本有问题时使用。设置和应用数据也会回到升级之前', button('退回', async () => {

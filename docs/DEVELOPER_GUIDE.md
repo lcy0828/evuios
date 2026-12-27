@@ -860,7 +860,7 @@ evpkg repo dist --key keys/publisher.secret --name "我的软件源" --base-url 
 - 打包时先放在系统的临时文件夹，那里放不下就用环境变量 `TMPDIR` 换一个地方。
 - 没有签名的包只能在开发者模式安装。
 - 应用用什么许可、收不收费，都由你决定。EvuiOS 本身不允许拿去卖，这不影响你的应用；会带进应用里的 SDK 和模板是 MIT 许可。
-- 想上官方商店，先自己运行 `evpkg review dist/<包>`，它列出的就是审核时会看的。
+- 想上官方商店，请运行 `evpkg review dist/<包>`，保留发布者原签名，按[独立商店的上架说明](https://github.com/lcy0828/evuios-store/blob/main/CONTRIBUTING.md)提交清单。安装包和签名文件放在你自己的发布页。
 
 ### 撤下有问题的版本
 

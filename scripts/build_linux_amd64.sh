@@ -76,19 +76,16 @@ fi
 
 echo "[4/5] Checking, packing & signing apps..."
 REPO_DIR="$DIST_DIR/local-repos"
-(cd "$ROOT_DIR" && cargo build --quiet --release -p evpkg-cli)
+EVUIOS_SIGNING_KEY_DIR="$KEY_DIR" "$SCRIPT_DIR/pack_apps.sh" "$REPO_DIR"
 EVPKG="$ROOT_DIR/target/release/evpkg"
-if [ ! -f "$KEY_DIR/official/publisher.secret" ]; then
-    (umask 077 && mkdir -p "$KEY_DIR/official")
-    "$EVPKG" keygen "$KEY_DIR/official"
-    echo "NOTE: created a new signing key in $KEY_DIR/official. Back it up: without it, installed apps cannot be updated." >&2
+# Include only the public pin. A checkout without it remains usable offline.
+STORE_PUB="$KEY_DIR/store/publisher.pub"
+if [ -f "$STORE_PUB" ]; then
+    [ "$(wc -c <"$STORE_PUB")" -le 65 ] && grep -Eq '^[a-fA-F0-9]{64}$' "$STORE_PUB" &&
+        ! grep -Fxiq "$(cat "$REPO_DIR/official.pub")" "$STORE_PUB" ||
+        { echo '商店索引需要独立的 Ed25519 公钥' >&2; exit 1; }
+    cp "$STORE_PUB" "$REPO_DIR/store.pub"
 fi
-cp -f "$KEY_DIR/official/publisher.pub" "$REPO_DIR/official.pub"
-for dir in "$ROOT_DIR"/packages/evui.*; do
-    # The program of an app is compiled for the car, like EvuiOS itself.
-    [ ! -x "$dir/build.sh" ] || "$dir/build.sh"
-    "$EVPKG" pack "$dir" --out "$REPO_DIR" --key "$KEY_DIR/official/publisher.secret"
-done
 # Built in its own project. EvuiOS can be built without it, but release.sh insists on it.
 if [ -n "${EVUIOS_CONNECT_DIR:-}" ]; then
     "$EVPKG" pack "$EVUIOS_CONNECT_DIR" --out "$REPO_DIR" --key "$KEY_DIR/official/publisher.secret"

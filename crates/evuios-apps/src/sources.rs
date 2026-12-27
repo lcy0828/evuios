@@ -103,7 +103,8 @@ impl Sources {
     pub fn accept(&self, url: &str, index: &[u8], sig: &[u8], pinned: Option<&str>, now_s: u64) -> Result<Source, String> {
         let known = self.state.read().unwrap().get(url).cloned();
         let sig: SignedEnvelope = serde_json::from_slice(sig).map_err(|_| "软件源没有有效签名".to_owned())?;
-        let key = known.as_ref().map(|k| k.pubkey.as_str()).or(pinned);
+        // A previously added URL or a restored backup cannot override a build's pin.
+        let key = pinned.or_else(|| known.as_ref().map(|k| k.pubkey.as_str()));
         verify_payload_ed25519(index, &sig, key).map_err(|e| match key {
             Some(k) if !k.eq_ignore_ascii_case(&sig.publisher_pubkey_hex) => {
                 "软件源的签名密钥变了。如果是源的维护者主动更换，请删除后重新添加".to_owned()
@@ -310,6 +311,8 @@ mod tests {
         let s = Sources::open(path.clone(), Some(sign(1).publisher_pubkey_hex));
         s.accept("https://a.example/r", &b, &serde_json::to_vec(&sign(2)).unwrap(), None, 1).unwrap();
         assert_eq!(s.platform_update("1.0.0"), None);
+        // Even a source that was manually added before the split must match its new pin.
+        assert!(s.accept("https://a.example/r", &b, &serde_json::to_vec(&sign(2)).unwrap(), Some(&key(3)), 2).is_err());
         assert_eq!(s.car_table(), None);
         s.accept("https://b.example/r", &b, &serde_json::to_vec(&sign(1)).unwrap(), None, 1).unwrap();
         assert_eq!(s.platform_update("1.0.0").unwrap().0, "https://b.example/r");

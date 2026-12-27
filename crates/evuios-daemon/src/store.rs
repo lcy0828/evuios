@@ -53,6 +53,12 @@ fn text(e: InstallError) -> String {
 
 // ---------------------------------------------------------------- sources
 
+const STORE_URL: &str = "https://github.com/lcy0828/evuios-store/releases/latest/download/repo.json";
+
+pub fn is_catalog(core: &Core, source: &Source) -> bool {
+    source.url == STORE_URL && core.store_key.as_ref() == Some(&source.pubkey)
+}
+
 fn bundled_url(core: &Core) -> String {
     format!("file://{}", core.cfg.store_root.join("local-repos/repo.json").display())
 }
@@ -71,7 +77,11 @@ pub async fn sync(core: &Core, url: &str) -> Result<Source, String> {
     let r = async {
         let index = fetch::download(url, root, MAX_INDEX).await?;
         let sig = fetch::download(&next_to(url, ".sig.json"), root, 64 * 1024).await.map_err(|e| format!("读不到签名文件：{e}"))?;
-        let pinned = core.official_key.as_deref().filter(|_| url == bundled_url(core) || Some(url) == updates::ONLINE_SOURCE);
+        let pinned = if url == STORE_URL {
+            core.store_key.as_deref()
+        } else {
+            core.official_key.as_deref().filter(|_| url == bundled_url(core) || Some(url) == updates::ONLINE_SOURCE)
+        };
         core.sources.accept(url, &index, &sig, pinned, core.now())
     };
     let r = r.await;
@@ -83,10 +93,19 @@ pub async fn sync(core: &Core, url: &str) -> Result<Source, String> {
 }
 
 pub async fn sync_all(core: &Arc<Core>) {
-    if let Some(url) = updates::ONLINE_SOURCE.filter(|_| !core.settings.read(|s| s.online_source_done))
-        && sync(core, url).await.is_ok()
+    // Remember each default once, even when offline. A failed fetch is retried on the
+    // next sync, while removing one source never opts the owner back into either.
+    if let (Some(url), Some(key)) = (updates::ONLINE_SOURCE, core.official_key.as_deref())
+        && !core.settings.read(|s| s.online_source_done)
+        && core.sources.remember(url, "EvuiOS 系统更新", key).is_ok()
     {
         let _ = core.settings.change(|s| s.online_source_done = true);
+    }
+    if let Some(key) = core.store_key.as_deref()
+        && !core.settings.read(|s| s.store_source_done)
+        && core.sources.remember(STORE_URL, "EvuiOS 应用商店", key).is_ok()
+    {
+        let _ = core.settings.change(|s| s.store_source_done = true);
     }
     for url in core.sources.urls() {
         if let Err(e) = sync(core, &url).await {

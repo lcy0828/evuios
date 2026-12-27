@@ -244,3 +244,36 @@ async fn the_owner_hears_that_an_app_was_withdrawn_and_decides() {
     w.until("it to be forgotten", |w| w.core.settings.read(|s| s.withdrawn.is_empty())).await;
     assert!(w.system("overview", json!({})).await["result"]["apps"][0]["withdrawn"].is_null());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_can_deliver_a_settings_update_without_signing_as_the_system() {
+    let id = "evui.a-page";
+    let w = World::with("store-split", |root| {
+        let repos = root.join("local-repos");
+        std::fs::write(repos.join("official.pub"), evpkg_spec::sign_payload_ed25519(&[7; 32], b"").publisher_pubkey_hex).unwrap();
+        std::fs::write(repos.join("preinstalled.json"), json!({"in_settings": [id]}).to_string()).unwrap();
+    })
+    .await;
+    let make = |v| manifest(id, v, "allowed", &[]);
+    assert_eq!(w.install(&package(&make("1.0.0"), &[PAGE]), 7).await["ok"], true);
+    let (o, _events) = a_store(&w).await;
+    // The catalogue uses key 5, the official app uses key 7.
+    let offer = async |serial, v, signer| {
+        let m = make(v);
+        let url = shop(&w.root, serial, &[(&m, &package(&m, &[PAGE]), signer)]);
+        assert_eq!(w.system("store.add_source", json!({"url": url})).await["ok"], true);
+        w.call(STORE_SITE, &o.token, "store.list", json!({})).await["result"].clone()
+    };
+    assert_eq!(offer(1, "1.0.0", 7).await["offers"], json!([]));
+    assert_eq!(offer(2, "1.1.0", 5).await["offers"], json!([]));
+    let list = offer(3, "1.1.0", 7).await;
+    assert_eq!(list["sources"][0]["official"], false);
+    assert_eq!(list["sources"][0]["reviewed"], false);
+    let app = &list["offers"][0];
+    assert_eq!(app["official"], true);
+    assert_eq!(app["in_settings"], true);
+    assert_eq!(app["update"], true);
+    let r = w.call(STORE_SITE, &o.token, "store.install", json!({"app_id": id})).await;
+    assert_eq!(r["result"]["installed"], true, "{r}");
+    assert_eq!(w.core.apps.get(id).unwrap().manifest().version, "1.1.0");
+}
