@@ -59,7 +59,7 @@ fn start(value: impl Fn(&str) -> Option<String>, store_root: PathBuf, run_root: 
         run_root,
         system_root: "/".into(),
         dev: simulate.is_some(),
-        plugin_host: std::env::current_exe()?,
+        plugin_host: evuios_daemon::keeper::current_binary()?,
     };
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
         if let Some(panel) = simulate {

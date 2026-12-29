@@ -66,6 +66,9 @@ docker run --rm --platform linux/amd64 \
         strip --strip-unneeded dist/evuios/apps/EvuiOSHub/libEvuiOsHubView.so
     '
 cp -f "$ROOT_DIR/apps/EvuiOSHub/app.conf" "$DIST_DIR/apps/EvuiOSHub/app.conf"
+if [ -f "$ROOT_DIR/apps/EvuiOSHub/icon.png" ]; then
+    cp -f "$ROOT_DIR/apps/EvuiOSHub/icon.png" "$DIST_DIR/apps/EvuiOSHub/icon.png"
+fi
 mkdir -p "$DIST_DIR/apps/evuios.hub/http"
 cp -rf "$ROOT_DIR/apps/evuios.hub/"* "$DIST_DIR/apps/evuios.hub/"
 
@@ -101,7 +104,7 @@ cat >"$REPO_DIR/preinstalled.json" <<'JSON'
  "upgrade_channels": ["evui.remote"],
  "in_settings": ["evui.hotspot", "evui.remote"],
  "hidden": ["evui.automation", "evui.trips"],
- "once": ["evui.store", "evui.sentry-viewer"]}
+ "once": ["evui.store", "evui.sentry-viewer", "evui.automation", "evui.trips"]}
 JSON
 "$EVPKG" repo "$REPO_DIR" --key "$KEY_DIR/official/publisher.secret" --id evui.official --name "EvuiOS 自带应用"
 

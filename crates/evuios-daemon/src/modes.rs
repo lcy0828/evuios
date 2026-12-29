@@ -317,7 +317,9 @@ pub fn s3_suspend_delta_ms() -> i64 {
         if libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut tm) != 0 {
             return 0;
         }
+        #[allow(clippy::unnecessary_cast)]
         let b_ms = (tb.tv_sec as i64).saturating_mul(1000).saturating_add((tb.tv_nsec / 1_000_000) as i64);
+        #[allow(clippy::unnecessary_cast)]
         let m_ms = (tm.tv_sec as i64).saturating_mul(1000).saturating_add((tm.tv_nsec / 1_000_000) as i64);
         b_ms.saturating_sub(m_ms)
     }
@@ -398,20 +400,50 @@ fn active_persisted_entries(core: &Core, now: u64) -> BTreeMap<String, Persisted
     })
 }
 
-/// Remove any expired `Hours24` entries from `settings.car_modes`.
-pub fn prune_expired(core: &Core) -> usize {
+/// Remove any expired `Hours24` entries from `settings.car_modes`, returning the expired mode IDs.
+pub fn take_expired_ids(core: &Core) -> Vec<String> {
     let now = core.now();
-    let mut removed = 0usize;
+    let mut expired = Vec::new();
     let _ = core.settings.change(|s| {
-        let before = s.car_modes.len();
         s.car_modes.retain(|id, entry| {
-            find_spec(id).is_some_and(|spec| spec.persistable && is_active_value(spec, &entry.value))
+            let valid = find_spec(id).is_some_and(|spec| spec.persistable && is_active_value(spec, &entry.value))
                 && entry.policy != ModePersistPolicy::Session
-                && entry.expires_at.is_none_or(|exp| exp > now)
+                && entry.expires_at.is_none_or(|exp| exp > now);
+            if !valid {
+                expired.push(id.clone());
+            }
+            valid
         });
-        removed = before.saturating_sub(s.car_modes.len());
     });
-    removed
+    expired
+}
+
+pub fn prune_expired(core: &Core) -> usize {
+    take_expired_ids(core).len()
+}
+
+fn mode_signal_keys(id: &str) -> &'static [&'static str] {
+    match id {
+        "service_mode" => &["GUI_serviceMode", "GUI_serviceModePlus"],
+        "passenger_play" => &[
+            "FEATURE_disablePassengerPlay",
+            "FEATURE_ignorePassengerPlaySeatSensor",
+            "GUI_arcadePassengerPlayAllowed",
+            "GUI_theaterIsLimitedToAudioOnly",
+            "GUI_rearTheaterIsLimitedToAudioOnly",
+            "GUI_browserIsLimitedToAudioOnly",
+        ],
+        "factory_mode" => &["GUI_factoryMode", "GUI_factoryModeLimitOverride"],
+        _ => find_spec(id)
+            .map(|s| std::slice::from_ref(&s.primary_signal))
+            .unwrap_or(&[]),
+    }
+}
+
+fn release_mode_keys(core: &Core, id: &str) {
+    for &k in mode_signal_keys(id) {
+        core.vehicle.release_key(k);
+    }
 }
 
 fn dv_bool(readings: &BTreeMap<String, Option<String>>, key: &str) -> Option<bool> {
@@ -531,6 +563,7 @@ async fn apply_passenger_play(core: &Core, enable: bool, driving: bool) -> Resul
             let _ = write_mode_dv(core, "GUI_rearTheaterIsLimitedToAudioOnly", "true", false).await;
             let _ = write_mode_dv(core, "GUI_browserIsLimitedToAudioOnly", "true", false).await;
         }
+        release_mode_keys(core, "passenger_play");
     }
     Ok(())
 }
@@ -588,12 +621,16 @@ pub async fn set_mode(
                     let _ = write_mode_dv(core, "GUI_serviceModePlus", "false", false).await;
                     let _ = write_mode_dv(core, "GUI_serviceMode", "false", false).await;
                 }
+                release_mode_keys(core, "service_mode");
                 let sys = core.cfg.system_root.clone();
                 let _ = tokio::task::spawn_blocking(move || sv_service_ui(&sys, false)).await;
                 "已退出服务模式".into()
             }
             "std" => {
-                write_mode_dv(core, "GUI_serviceModePlus", "false", false).await.ok();
+                if snap.connected {
+                    let _ = write_mode_dv(core, "GUI_serviceModePlus", "false", false).await;
+                }
+                core.vehicle.release_key("GUI_serviceModePlus");
                 let sys = core.cfg.system_root.clone();
                 let _ = tokio::task::spawn_blocking(move || sv_service_ui(&sys, false)).await;
                 write_mode_dv(core, "GUI_serviceMode", "true", false).await?;
@@ -611,6 +648,8 @@ pub async fn set_mode(
         "passenger_play" => {
             if snap.connected || enabling {
                 apply_passenger_play(core, enabling, driving).await?;
+            } else if !enabling {
+                release_mode_keys(core, "passenger_play");
             }
             if enabling {
                 "已开启副驾行车娱乐（离 P 挡时自动跟随维持）".into()
@@ -624,26 +663,37 @@ pub async fn set_mode(
                 let now_val = write_mode_dv(core, "GUI_factoryModeLimitOverride", "true", true).await?;
                 let confirmed_override = now_val.as_deref().is_some_and(|v| matches!(v.trim(), "true" | "True" | "1"));
                 if !confirmed_override {
+                    let _ = write_mode_dv(core, "GUI_factoryModeLimitOverride", "false", false).await;
+                    core.vehicle.release_key("GUI_factoryModeLimitOverride");
                     return Err("安全中止：防限速标志（GUI_factoryModeLimitOverride）未确认生效，已取消进入工厂模式".into());
                 }
                 tokio::time::sleep(Duration::from_millis(if cfg!(test) { 20 } else { 500 })).await;
-                write_mode_dv(core, "GUI_factoryMode", "true", true).await?;
+                if let Err(e) = write_mode_dv(core, "GUI_factoryMode", "true", true).await {
+                    let _ = write_mode_dv(core, "GUI_factoryModeLimitOverride", "false", false).await;
+                    core.vehicle.release_key("GUI_factoryModeLimitOverride");
+                    return Err(e);
+                }
                 "防限速已确认并触发临时工厂模式（原车界面将重载约 5 秒，可随时在顶栏或手机退出）".into()
             } else {
+                // CRITICAL EXIT ORDER: disable `GUI_factoryMode` FIRST while `LimitOverride` is still `"true"`,
+                // and only clear `LimitOverride` AFTER `FactoryMode` is off!
                 if snap.connected {
-                    let _ = write_mode_dv(core, "GUI_factoryModeLimitOverride", "false", false).await;
                     let _ = write_mode_dv(core, "GUI_factoryMode", "false", false).await;
+                    let _ = write_mode_dv(core, "GUI_factoryModeLimitOverride", "false", false).await;
                 }
+                release_mode_keys(core, "factory_mode");
                 "已退出临时工厂模式并撤销防限速标志（原车桌面将恢复）".into()
             }
         }
         _ => {
-            if snap.connected || enabling {
-                write_mode_dv(core, spec.primary_signal, &desired, spec.park_only_enable && enabling).await?;
-            }
             if enabling {
+                write_mode_dv(core, spec.primary_signal, &desired, spec.park_only_enable).await?;
                 format!("已开启「{}」", spec.title)
             } else {
+                if snap.connected {
+                    let _ = write_mode_dv(core, spec.primary_signal, "false", false).await;
+                }
+                release_mode_keys(core, id);
                 format!("已关闭「{}」", spec.title)
             }
         }
@@ -699,15 +749,14 @@ pub async fn exit_all(core: &Arc<Core>) -> Result<Value, String> {
     let had_any = had_persisted || !active_rt.is_empty() || has_ledger;
 
     if had_any {
-        if core.vehicle.is_connected() {
-            // Ensure Factory Mode exits with LimitOverride cleared cleanly first.
-            if active_rt.contains_key("factory_mode") {
-                let _ = core.vehicle.raw_write_direct(MODE_OWNER, "GUI_factoryModeLimitOverride", "false", false).await;
-                let _ = core.vehicle.raw_write_direct(MODE_OWNER, "GUI_factoryMode", "false", false).await;
-            }
-            // Restore every DataValue modified by `evuios:mode` back to its recorded original value.
-            core.vehicle.release(MODE_OWNER);
+        if core.vehicle.is_connected() && active_rt.contains_key("factory_mode") {
+            // CRITICAL EXIT ORDER: turn OFF `GUI_factoryMode` BEFORE clearing `LimitOverride`!
+            let _ = core.vehicle.raw_write_direct(MODE_OWNER, "GUI_factoryMode", "false", false).await;
+            let _ = core.vehicle.raw_write_direct(MODE_OWNER, "GUI_factoryModeLimitOverride", "false", false).await;
         }
+        // Always mark ledger entries for restoration even if currently offline so reconnect restores
+        // originals instead of re-enabling exited modes!
+        core.vehicle.release(MODE_OWNER);
         let sys = core.cfg.system_root.clone();
         let _ = tokio::task::spawn_blocking(move || sv_service_ui(&sys, false)).await;
     }
@@ -924,7 +973,10 @@ async fn enforce_showroom_guards(core: &Arc<Core>) {
     if !left_park && !low_soc {
         return;
     }
-    let _ = write_mode_dv(core, "GUI_showroomMode", "false", false).await;
+    if core.vehicle.is_connected() {
+        let _ = write_mode_dv(core, "GUI_showroomMode", "false", false).await;
+    }
+    release_mode_keys(core, "showroom_mode");
     core.modes.inner.lock().unwrap().runtime_active.remove("showroom_mode");
     let reason = if low_soc {
         format!("电量已降至 {SHOWROOM_MIN_SOC}%，已自动关闭展厅常亮模式")
@@ -957,7 +1009,24 @@ pub async fn run(core: Arc<Core>) {
     loop {
         tokio::select! {
             _ = core.modes.wake.notified() => {
-                prune_expired(&core);
+                let expired_ids = take_expired_ids(&core);
+                if !expired_ids.is_empty() {
+                    {
+                        let mut g = core.modes.inner.lock().unwrap();
+                        for id in &expired_ids {
+                            g.runtime_active.remove(id);
+                        }
+                    }
+                    for id in &expired_ids {
+                        if id == "service_mode" {
+                            let sys = core.cfg.system_root.clone();
+                            let _ = tokio::task::spawn_blocking(move || sv_service_ui(&sys, false)).await;
+                        }
+                        release_mode_keys(&core, id);
+                    }
+                    core.statusbar.notify();
+                    core.bus.send(To::System, "state.changed", json!({}));
+                }
                 enforce_showroom_guards(&core).await;
             }
             changed = car_rx.changed() => {
@@ -994,9 +1063,28 @@ pub async fn run(core: Arc<Core>) {
                 if let Some(ms) = jumped {
                     tracing::info!(suspend_ms = ms, "detected S3 suspend/resume");
                     core.modes.record_s3_wake("s3_wake");
+                    let persisted_now = active_persisted_entries(&core, core.now());
+                    // Clear session-only ("仅当次有效") runtime modes across S3 sleep so they never re-fire next drive.
+                    let cleared_session: Vec<String> = {
+                        let mut g = core.modes.inner.lock().unwrap();
+                        let gone: Vec<String> = g
+                            .runtime_active
+                            .keys()
+                            .filter(|id| !persisted_now.contains_key(*id))
+                            .cloned()
+                            .collect();
+                        g.runtime_active.retain(|id, _| persisted_now.contains_key(id));
+                        gone
+                    };
+                    for id in &cleared_session {
+                        release_mode_keys(&core, id);
+                    }
                     core.bus.send(To::System, "car.woke_s3", json!({"suspend_ms": ms}));
                     core.statusbar.notify();
-                    if !active_persisted_entries(&core, core.now()).is_empty() {
+                    if !cleared_session.is_empty() {
+                        core.bus.send(To::System, "state.changed", json!({}));
+                    }
+                    if !persisted_now.is_empty() {
                         spawn_stepped_reconcile(core.clone(), "s3_wake");
                     }
                 }
@@ -1018,7 +1106,24 @@ pub async fn run(core: Arc<Core>) {
                         }
                     }
                 }
-                prune_expired(&core);
+                let expired_ids = take_expired_ids(&core);
+                if !expired_ids.is_empty() {
+                    {
+                        let mut g = core.modes.inner.lock().unwrap();
+                        for id in &expired_ids {
+                            g.runtime_active.remove(id);
+                        }
+                    }
+                    for id in &expired_ids {
+                        if id == "service_mode" {
+                            let sys = core.cfg.system_root.clone();
+                            let _ = tokio::task::spawn_blocking(move || sv_service_ui(&sys, false)).await;
+                        }
+                        release_mode_keys(&core, id);
+                    }
+                    core.statusbar.notify();
+                    core.bus.send(To::System, "state.changed", json!({}));
+                }
             }
             _ = driving_tick.tick() => {
                 // Only runs when passenger_play is active, driving (non-Park), and screen is ON.

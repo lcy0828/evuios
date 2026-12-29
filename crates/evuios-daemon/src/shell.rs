@@ -141,7 +141,7 @@ pub async fn message(s: &mut TcpStream, core: &Core, status: &str, title: &str, 
     let html = format!(
         "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
          <title>{0}</title><link rel=\"stylesheet\" href=\"/sdk/v1/evuios.css\"><link rel=\"stylesheet\" href=\"/system.css\"></head>\
-         <body class=\"message\"><h1>{0}</h1>{text}<p><a class=\"btn\" href=\"/\">返回 EvuiOS</a></p></body></html>",
+         <body class=\"message\"><h1>{0}</h1>{text}<p><a class=\"evui-btn evui-btn-primary\" href=\"/\">返回 EvuiOS</a></p></body></html>",
         escape_html(title)
     );
     http::send(s, status, http::HTML, &system_headers(core, false), html.as_bytes()).await;

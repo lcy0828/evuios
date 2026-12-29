@@ -426,7 +426,7 @@ public:
         restore_prompt_volume();
         restore_voice_native();
         if (timer_id_ != 0) killTimer(timer_id_);
-        LoadGuard{}.note(0, waiting_);
+        if (steady_) LoadGuard{}.note(0, waiting_);
         close_sock();
     }
 
@@ -665,6 +665,11 @@ private:
         if (!prompt_volume_selected_) return;
         prompt_volume_selected_ = false;
         if (SteeringWheelControlsManager* stw = SteeringWheelControlsManager::instance()) {
+            if (has_saved_volume_target_ && now_.car.volume_target != 0) {
+                auto* slot = reinterpret_cast<uint8_t*>(stw) + now_.car.volume_target;
+                std::memcpy(slot, &saved_volume_target_, sizeof(saved_volume_target_));
+                has_saved_volume_target_ = false;
+            }
             invoke_stw_update_volume_source(stw);
         }
     }
@@ -691,6 +696,8 @@ private:
             !std::isfinite(current.maximum) || current.maximum < 1.0) {
             return;
         }
+        saved_volume_target_ = current;
+        has_saved_volume_target_ = true;
         const StwVolumeTarget nav{dv_nav_vol_, dv_mute_nav_, 1.0, 1.0, current.maximum, 1};
         std::memcpy(slot, &nav, sizeof(nav));
         prompt_volume_selected_ = true;
@@ -814,12 +821,17 @@ private:
         char soc_txt[16] = "null";
         if (raw_speed >= 0.0) std::snprintf(speed_txt, sizeof(speed_txt), "%d", speed_kph);
         if (raw_soc >= 0.0) std::snprintf(soc_txt, sizeof(soc_txt), "%d", raw_soc > 100.0 ? 100 : int(raw_soc + 0.5));
-        const int display = read_display(reads_[kDisplay]);
+        int display = read_display(reads_[kDisplay]);
         const int64_t now_s = monotonic_sec();
-        if (display != 0) {
+        if (display == 1) {
             screen_off_since_s_ = 0;
-        } else if (screen_off_since_s_ == 0) {
-            screen_off_since_s_ = now_s;
+        } else if (display == 0) {
+            if (screen_off_since_s_ == 0) {
+                screen_off_since_s_ = now_s;
+            }
+        } else if (screen_off_since_s_ > 0) {
+            // Preserve screen-off state across deep sleep `<invalid>` transitions.
+            display = 0;
         }
         const int64_t off_secs = screen_off_since_s_ > 0 ? now_s - screen_off_since_s_ : 0;
 
@@ -898,28 +910,39 @@ private:
 
     void drain_daemon_commands() noexcept {
         if (sock_fd_ < 0) return;
-        char chunk[512]{};
-        ssize_t n = ::recv(sock_fd_, chunk, sizeof(chunk) - 1, MSG_DONTWAIT);
-        if (n == 0) {
-            // Daemon restarted or closed connection -> close cleanly so next tick reconnects
-            close_sock();
-            rx_len_ = 0;
-            return;
-        }
-        if (n < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        char chunk[2048]{};
+        while (sock_fd_ >= 0) {
+            ssize_t n = ::recv(sock_fd_, chunk, sizeof(chunk), MSG_DONTWAIT);
+            if (n == 0) {
+                // Daemon restarted or closed connection -> close cleanly so next tick reconnects
                 close_sock();
                 rx_len_ = 0;
+                rx_overflow_ = false;
+                return;
             }
-            return;
-        }
-        for (ssize_t i = 0; i < n; ++i) {
-            if (chunk[i] == '\n') {
-                rx_line_[rx_len_] = '\0';
-                handle_command_line(rx_line_);
-                rx_len_ = 0;
-            } else if (rx_len_ + 1 < sizeof(rx_line_)) {
-                rx_line_[rx_len_++] = chunk[i];
+            if (n < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    close_sock();
+                    rx_len_ = 0;
+                    rx_overflow_ = false;
+                }
+                return;
+            }
+            for (ssize_t i = 0; i < n; ++i) {
+                if (chunk[i] == '\n') {
+                    if (!rx_overflow_) {
+                        rx_line_[rx_len_] = '\0';
+                        handle_command_line(rx_line_);
+                    }
+                    rx_len_ = 0;
+                    rx_overflow_ = false;
+                } else if (!rx_overflow_) {
+                    if (rx_len_ + 1 < sizeof(rx_line_)) {
+                        rx_line_[rx_len_++] = chunk[i];
+                    } else {
+                        rx_overflow_ = true;
+                    }
+                }
             }
         }
     }
@@ -988,16 +1011,25 @@ private:
                 return;
             }
             // `prev` is what the daemon restores later, so it is only reported when read back faithfully.
+            auto is_usable_dv_str = [](const char* s) noexcept -> bool {
+                return s[0] != '\0' &&
+                       std::strcmp(s, "<invalid>") != 0 &&
+                       std::strcmp(s, "@invalid") != 0 &&
+                       std::strcmp(s, "<redacted>") != 0;
+            };
             char prev_raw[128]{};
             char prev[128]{};
             const bool prev_known = read_dv_cstr(dv, prev_raw, sizeof(prev_raw)) &&
+                                    is_usable_dv_str(prev_raw) &&
                                     copy_json_safe(prev_raw, prev, sizeof(prev));
             QVariant qv(QString::fromUtf8(val));
             dv->setValue(qv, true);
             // Read back what the car holds now, so "done" is only claimed when it is.
             char now_raw[128]{};
             char now[128]{};
-            const bool now_known = read_dv_cstr(dv, now_raw, sizeof(now_raw)) && copy_json_safe(now_raw, now, sizeof(now));
+            const bool now_known = read_dv_cstr(dv, now_raw, sizeof(now_raw)) &&
+                                   is_usable_dv_str(now_raw) &&
+                                   copy_json_safe(now_raw, now, sizeof(now));
             char ack[480]{};
             int len = std::snprintf(ack, sizeof(ack),
                 "{\"type\":\"dv_ack\",\"ok\":true,\"key\":\"%s\",\"prev\":\"%s\",\"prev_known\":%s,\"now\":\"%s\",\"now_known\":%s}\n",
@@ -1099,6 +1131,7 @@ private:
         }
         sock_fd_ = fd;
         rx_len_ = 0;
+        rx_overflow_ = false;
         send_hello();
         return sock_fd_ >= 0;
     }
@@ -1180,11 +1213,14 @@ private:
     bool call_hold_armed_[2]{};
     bool prompt_playing_ = false;
     bool prompt_volume_selected_ = false;
+    bool has_saved_volume_target_ = false;
+    StwVolumeTarget saved_volume_target_{};
     bool has_wheel_ = false;
 
     char vin_[32]{};
-    char rx_line_[512]{};
+    char rx_line_[8192]{};
     size_t rx_len_ = 0;
+    bool rx_overflow_ = false;
     int timer_id_ = 0;
     int sock_fd_ = -1;
     int64_t screen_off_since_s_ = 0;

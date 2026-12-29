@@ -6,8 +6,11 @@
 <title>商店</title>
 <link rel="stylesheet" href="/sdk/v1/evuios.css">
 <style>
-  .evui-page { display: grid; align-content: start; gap: 22px; max-width: 1440px; margin: 0 auto; }
+  .evui-page { display: grid; align-content: start; gap: 20px; max-width: 1440px; margin: 0 auto; }
+  .in-shell .evui-page { padding-top: 12px; gap: 16px; }
   .store-head { padding: 14px 20px; border-radius: var(--evui-radius-card); background: var(--evui-card); border: 1px solid var(--evui-border); }
+  .in-shell .store-head { padding: 8px 12px; }
+  .in-shell .store-head > .evui-title { display: none; }
   #query { flex: 1 1 200px; max-width: 320px; }
   .offers { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(390px, 100%), 1fr)); gap: 16px; }
   .offer { display: flex; align-items: center; gap: 16px; padding: 16px 20px; transition: border-color .15s ease, transform .1s ease; }
@@ -19,7 +22,7 @@
   .short { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .icon { flex: none; width: 62px; height: 62px; border-radius: 16px; background: var(--evui-card-active); object-fit: cover; box-shadow: 0 4px 12px rgba(0, 0, 0, .15); }
   .icon.big { width: 104px; height: 104px; border-radius: 26px; box-shadow: 0 8px 22px rgba(0, 0, 0, .2); }
-  .do { display: flex; align-items: center; gap: 12px; }
+  .do { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .going { width: 170px; }
   .offer .going { width: 120px; }
   .offer:has(.going) .about small { display: none; }
@@ -27,8 +30,8 @@
   .meter i { display: block; height: 100%; background: var(--evui-primary); }
   .long { white-space: pre-wrap; line-height: 1.6; }
   .warn { padding: 14px 16px; border-left: 4px solid var(--evui-warning); border-radius: 10px; background: color-mix(in srgb, var(--evui-warning) 10%, var(--evui-card)); font-weight: 600; }
-  #said { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 14px 22px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card); background: var(--evui-bg); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); }
-  @media (max-width: 640px) { .store-head { padding: 12px 14px; } #query { max-width: none; } .offer { flex-wrap: wrap; } .offer .do { width: 100%; } .offer .do > * { flex: 1; } }
+  #said { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 14px 22px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card); background: var(--evui-surface); color: var(--evui-text); box-shadow: 0 14px 40px rgba(0, 0, 0, .35); z-index: 40; }
+  @media (max-width: 640px) { .store-head { padding: 10px 12px; } #query { max-width: none; } .offer { flex-wrap: wrap; } .offer .do { width: 100%; } .offer .do > * { flex: 1; } }
 </style>
 </head>
 <body>

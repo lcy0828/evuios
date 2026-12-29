@@ -23,9 +23,9 @@
 <main>
   <h1>发送到车机</h1>
   <p>发送后需要在车机屏幕上确认才会生效。</p>
-  <form data-kind="url"><h2>打开网址</h2><input name="v" type="url" inputmode="url" placeholder="https://" required><button>发送</button><output></output></form>
-  <form data-kind="source"><h2>添加软件源</h2><input name="v" type="url" inputmode="url" placeholder="https://…/repo.json" required><button>发送</button><output></output></form>
-  <form data-kind="package"><h2>安装应用包</h2><input name="f" type="file" accept=".evpkg" required><p>签名文件（.sig.json），开发者模式下可以不选</p><input name="s" type="file" accept=".json"><button>上传</button><output></output></form>
+  <form data-kind="url"><h2>打开网址</h2><input name="v" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴分享文字或 https:// 网址" required><button>发送</button><output></output></form>
+  <form data-kind="source"><h2>添加软件源</h2><input name="v" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…/repo.json" required><button>发送</button><output></output></form>
+  <form data-kind="package"><h2>安装应用包</h2><input name="f" type="file" accept=".evpkg,application/octet-stream,*/*" required><p>签名文件（.sig.json），开发者模式下可以不选</p><input name="s" type="file" accept=".json,application/json,*/*"><button>上传</button><output></output></form>
 </main>
 <script>
 const KEY = '__PHONE_KEY__';
@@ -36,7 +36,7 @@ const send = (path, headers, body, say) => new Promise((ok, no) => {
   for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
   x.upload.onprogress = (e) => say(e.loaded < e.total ? `正在发送 ${Math.floor((100 * e.loaded) / e.total)}%` : '已发送，等车机回答…');
   x.onload = () => ok([x.status === 200, x.responseText]);
-  x.onerror = no;
+  x.onerror = x.onabort = x.ontimeout = no;
   x.send(body);
 });
 // 信号断了就自动再发。编号不变，车机知道是同一次，不会收两遍。
@@ -67,8 +67,12 @@ for (const f of document.forms) f.onsubmit = async (e) => {
       body = f.f.files[0];
       if (f.s.files[0]) headers['X-EvuiOS-Signature'] = base64(await f.s.files[0].arrayBuffer());
     } else {
+      let value = f.v.value.trim();
+      value = value.match(/https?:\/\/[^\s"'<>，。；！）】]+/i)?.[0] ?? value;
+      if (value && !/^https?:\/\//i.test(value)) value = `https://${value}`;
+      try { new URL(value); } catch { say('没有识别出有效的网址，请检查后重试'); button.disabled = false; return; }
       headers['Content-Type'] = 'application/json';
-      body = JSON.stringify({ kind, value: f.v.value.trim() });
+      body = JSON.stringify({ kind, value });
     }
     const [ok, text] = await post(`/api/v2/phone/${path}`, headers, body, say);
     let v = {};

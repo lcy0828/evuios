@@ -10,6 +10,13 @@ const SIX_CAMS = [
 const FOUR_CAMS = ['front', 'back', 'left_repeater', 'right_repeater'];
 const ALL_CAMS = SIX_CAMS.map(x => x[0]);
 const CAM_LABELS = Object.fromEntries(SIX_CAMS);
+const SNAP_LABELS = {
+  ...CAM_LABELS,
+  grid2: '双 B 柱同屏抓拍',
+  grid4: '四宫格同屏抓拍',
+  grid6: '全车六路同屏抓拍',
+  pbgrid: '回放多路同屏抓拍',
+};
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const REASON_ZH = {
   sentry_aware_object_detection: '哨兵移动目标检测',
@@ -22,6 +29,7 @@ const REASON_ZH = {
 let PREFS = { startTab: 'live', defaultGrid: '4', playbackRate: 1 };
 
 const isRemoteCaller = !evuios.app.inCar;
+document.documentElement.classList.toggle('in-shell', window.parent !== window);
 document.body.classList.toggle('remote', isRemoteCaller);
 let curTab = null; // 还没有选
 let liveGrid = '4';
@@ -89,9 +97,31 @@ function initStaticGrids() {
     <div class="cam-tile" id="pbox-${s}">
       <span class="tile-badge" id="ptag-${s}">${CAM_LABELS[s]}</span>
       <button class="tile-action" onclick="togglePbCam('${s}')">切换</button>
-      <video id="pvid-${s}" muted playsinline preload="metadata"></video>
+      <video id="pvid-${s}" crossorigin="anonymous" muted playsinline preload="metadata"></video>
     </div>
   `).join('');
+
+  const scrubBar = document.getElementById('scrub-bar');
+  if (scrubBar) {
+    const startScrub = () => { isScrubbing = true; };
+    const endScrub = () => { isScrubbing = false; };
+    scrubBar.addEventListener('pointerdown', startScrub);
+    scrubBar.addEventListener('input', startScrub);
+    scrubBar.addEventListener('change', endScrub);
+    scrubBar.addEventListener('pointerup', endScrub);
+    scrubBar.addEventListener('pointercancel', endScrub);
+    scrubBar.addEventListener('lostpointercapture', endScrub);
+    window.addEventListener('pointerup', endScrub);
+    window.addEventListener('pointercancel', endScrub);
+  }
+}
+
+async function refreshVehicleState() {
+  try {
+    updateSentry(await evuios.vehicle.state());
+  } catch {
+    updateSentry(null);
+  }
 }
 
 async function start() {
@@ -103,10 +133,9 @@ async function start() {
   pbMode = isRemoteCaller ? 'single' : 'quad';
   // 读偏好的这一会儿，车主可能已经点了别的。
   switchTopTab(alarm ? 'live' : (curTab ?? PREFS.startTab));
-  if (isRemoteCaller) {
-    evuios.vehicle.onChange(updateSentry);
-    evuios.vehicle.state().then(updateSentry).catch(() => {});
-  }
+  evuios.vehicle.onChange(updateSentry);
+  evuios.on('permission.changed', () => { refreshVehicleState(); });
+  refreshVehicleState();
 }
 
 // ==================== TOP NAVIGATION ====================
@@ -262,56 +291,209 @@ async function startLiveView(key, slots) {
   }
 }
 
-// 原车确认后才显示“已开启”。请求送达不代表已经在看守。
-let sentryPending = false, sentryState = null, sentryTimer;
+// 原车确认后才显示“已开启”或“已关闭”。车内和远程均可查看并切换哨兵状态。
+let sentryPending = false, sentryWant = null, sentryState = null, sentryTimer;
+const REMOTE_SENTRY_PERM_MSG = '尚未授权远程开关哨兵：请先在车机屏幕上点一次哨兵开关以授权“开关哨兵模式”';
 function updateSentry(state) {
   sentryState = state;
   const button = document.getElementById('sentry-start'), message = document.getElementById('sentry-status');
   const on = state?.sentry?.value;
-  document.getElementById('sentry').classList.toggle('hidden', on == null && !sentryPending);
-  if (on) {
+  document.getElementById('sentry').classList.remove('hidden');
+  if (sentryPending && on !== undefined && on === sentryWant) {
     clearTimeout(sentryTimer);
     sentryPending = false;
+    sentryWant = null;
   }
-  button.hidden = !!on || !state?.parked;
-  button.disabled = sentryPending;
-  message.textContent = on ? '哨兵已开启' : sentryPending ? '等待车辆确认…'
-    : state?.parked ? '锁车后看不到画面？开启哨兵后会持续耗电。'
-    : '无法确认车辆已停稳，暂不能打开哨兵。锁车后可用特斯拉 App 开启。';
+  if (sentryPending) {
+    button.hidden = false;
+    button.disabled = true;
+    button.textContent = sentryWant ? '正在开启…' : '正在关闭…';
+    button.className = 'evui-btn btn';
+    message.textContent = '等待车辆确认…';
+    return;
+  }
+  if (on === true) {
+    button.hidden = false;
+    button.disabled = false;
+    button.textContent = '关闭哨兵';
+    button.className = 'evui-btn btn';
+    message.textContent = '原车哨兵模式已开启（锁车期间将持续耗电守卫）';
+  } else if (on === false) {
+    button.hidden = false;
+    button.disabled = !state?.parked;
+    button.textContent = '开启哨兵';
+    button.className = 'evui-btn evui-btn-primary btn';
+    message.textContent = state?.parked
+      ? (isRemoteCaller ? '哨兵模式未开启。锁车后看不到画面？开启哨兵后会持续耗电。' : '哨兵模式未开启（车辆已驻车，可一键开启）')
+      : '车辆尚未停稳挂入 P 挡，暂不能开启哨兵。';
+  } else {
+    button.hidden = false;
+    button.disabled = isRemoteCaller;
+    button.textContent = isRemoteCaller ? '状态未知' : '读取哨兵状态';
+    button.className = 'evui-btn btn';
+    message.textContent = isRemoteCaller
+      ? '暂未读到原车哨兵状态（车辆可能正在休眠，或需先在车机上授权读取车辆状态）'
+      : '尚未读取到原车哨兵状态，点击右侧按钮读取并授权';
+  }
 }
-window.startSentry = async function() {
-  if (sentryPending || !sentryState?.parked || sentryState.sentry?.value !== false) return;
+window.toggleSentry = async function() {
+  if (sentryPending) return;
   try {
-    const grants = await evuios.permissions.status();
-    if (grants['body.sentry'] !== 'always') return toast('请先在车机的“设置 → 应用 → 哨兵记录仪”里允许开关哨兵模式，或用特斯拉 App 开启');
-    if (!await askOwner('打开原车哨兵模式？', '车辆将持续耗电。有人靠近时可能录像、亮灯和鸣笛。离开此页不会关闭哨兵。', '打开哨兵')) return;
-    if (sentryPending || !sentryState?.parked || sentryState.sentry?.value !== false) return;
+    if (!sentryState || sentryState.sentry?.value == null) {
+      if (isRemoteCaller) return toast(REMOTE_SENTRY_PERM_MSG);
+      if (!await allowed('vehicle.state')) return toast('请在车机“应用设置”里允许读取车辆状态');
+      await refreshVehicleState();
+      if (!sentryState || sentryState.sentry?.value == null) return toast('暂时读不到原车哨兵状态，请稍后再试');
+    }
+    const currentlyOn = Boolean(sentryState.sentry.value);
+    const wantOn = !currentlyOn;
+    if (wantOn && !sentryState.parked) return toast('请先停稳并挂入 P 挡后再开启哨兵模式');
+
+    let grant = (await evuios.permissions.status())['body.sentry'];
+    if (isRemoteCaller) {
+      if (grant !== 'always' && grant !== 'while_using') {
+        return toast(REMOTE_SENTRY_PERM_MSG);
+      }
+    } else {
+      if (grant === 'ask') {
+        grant = await evuios.permissions.request('body.sentry', true);
+      }
+      if (grant !== 'always' && grant !== 'while_using') {
+        return toast('没有“开关哨兵模式”权限，请在车机右上角“应用设置”里允许');
+      }
+    }
+
+    const ok = wantOn
+      ? await askOwner('打开原车哨兵模式？', '车辆将持续耗电。有人靠近时可能录像、亮灯和鸣笛。离开此页不会关闭哨兵。', '打开哨兵')
+      : await askOwner('关闭原车哨兵模式？', '关闭后车辆锁车期间将不再自动检测和录制哨兵警报。', '关闭哨兵');
+    if (!ok || sentryPending) return;
+
     sentryPending = true;
+    sentryWant = wantOn;
     updateSentry(sentryState);
-    await evuios.vehicle.command('sentry_on');
-    if (sentryPending) sentryTimer = setTimeout(async () => {
-      if (!sentryPending) return;
-      const state = await evuios.vehicle.state().catch(() => null);
-      if (!sentryPending) return;
-      sentryPending = false;
-      updateSentry(state);
-      if (!state?.sentry?.value) toast('还没有确认开启，请在特斯拉 App 里查看');
-    }, 6500);
+    await evuios.vehicle.command(wantOn ? 'sentry_on' : 'sentry_off');
+    if (sentryPending) {
+      clearTimeout(sentryTimer);
+      sentryTimer = setTimeout(async () => {
+        if (!sentryPending) return;
+        const state = await evuios.vehicle.state().catch(() => null);
+        if (!sentryPending) return;
+        sentryPending = false;
+        sentryWant = null;
+        updateSentry(state);
+        if (state?.sentry?.value !== wantOn) {
+          toast(wantOn ? '还没有确认开启，请在车机或特斯拉 App 里查看' : '还没有确认关闭，请在车机或特斯拉 App 里查看');
+        }
+      }, 6500);
+    }
   } catch (e) {
     sentryPending = false;
+    sentryWant = null;
     updateSentry(sentryState);
-    toast(e.message);
+    if (isRemoteCaller && (e?.code === 'permission_denied' || /权限|允许|permission/i.test(e?.message || ''))) {
+      toast(REMOTE_SENTRY_PERM_MSG);
+    } else {
+      toast(e.message);
+    }
   }
 };
+window.startSentry = window.toggleSentry;
+
+function compositeGridSnapshot(items, stampSec) {
+  const cols = items.length <= 1 ? 1 : items.length <= 4 ? 2 : 3;
+  const rows = Math.ceil(items.length / cols);
+  const out = document.createElement('canvas');
+  out.width = 1920;
+  out.height = rows === 1 && cols === 2 ? 640 : 1080;
+  const ctx = out.getContext('2d', { alpha: false });
+  ctx.fillStyle = '#050608';
+  ctx.fillRect(0, 0, out.width, out.height);
+  const cw = out.width / cols, ch = out.height / rows;
+  const font = '-apple-system,"PingFang SC","Noto Sans CJK SC","Noto Sans SC",sans-serif';
+  items.forEach(({ slot, el, w, h, ready }, idx) => {
+    const x = (idx % cols) * cw, y = Math.floor(idx / cols) * ch;
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    ctx.strokeRect(x + 0.5, y + 0.5, cw - 1, ch - 1);
+    if (ready && w > 0 && h > 0) {
+      const k = Math.min(cw / w, ch / h);
+      const dw = w * k, dh = h * k;
+      ctx.drawImage(el, x + (cw - dw) / 2, y + (ch - dh) / 2, dw, dh);
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.font = `500 22px ${font}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('暂无画面', x + cw / 2, y + ch / 2);
+      ctx.textAlign = 'left';
+    }
+    const label = CAM_LABELS[slot] || slot;
+    ctx.font = `600 22px ${font}`;
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = 'rgba(15,17,21,0.78)';
+    ctx.fillRect(x + 12, y + 12, tw + 22, 36);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(label, x + 23, y + 37);
+  });
+  if (items.length > 1) {
+    const ts = fmtClock(stampSec);
+    ctx.font = `600 20px ${font}`;
+    const tw = ctx.measureText(ts).width;
+    ctx.fillStyle = 'rgba(15,17,21,0.78)';
+    ctx.fillRect(out.width - tw - 36, out.height - 46, tw + 24, 34);
+    ctx.fillStyle = '#e5e7eb';
+    ctx.fillText(ts, out.width - tw - 24, out.height - 22);
+  }
+  return out;
+}
+
 window.captureLiveSnapshot = async function() {
-  const slot = visibleLiveSlots()[0] || 'front';
-  const cvs = document.getElementById('lcvs-' + slot);
-  if (!cvs.width || document.getElementById('lstat-' + slot).textContent) return toast('当前机位没有画面，不能抓拍');
+  const slots = visibleLiveSlots();
+  const items = slots.map(slot => {
+    const cvs = document.getElementById('lcvs-' + slot);
+    const hasErr = Boolean(document.getElementById('lstat-' + slot).textContent);
+    const ready = Boolean(cvs && cvs.width > 0 && cvs.height > 0 && !hasErr);
+    return { slot, el: cvs, w: cvs ? cvs.width : 0, h: cvs ? cvs.height : 0, ready };
+  });
+  const readyItems = items.filter(x => x.ready);
+  if (!readyItems.length) return toast('当前机位没有画面，不能抓拍');
   try {
-    const at = fileStamp(Date.now() / 1000);
-    await evuios.files.write(`captures/${at}_${slot}.png`, await new Promise(ok => cvs.toBlob(ok, 'image/png')));
-    toast(`已抓拍${CAM_LABELS[slot]}画面，存入相册`);
+    const nowSec = Date.now() / 1000;
+    const at = fileStamp(nowSec);
+    if (slots.length === 1) {
+      const { slot, el } = readyItems[0];
+      await evuios.files.write(`captures/${at}_${slot}.png`, await new Promise(ok => el.toBlob(ok, 'image/png')));
+      toast(`已抓拍${CAM_LABELS[slot]}画面，存入相册`);
+    } else {
+      const out = compositeGridSnapshot(items, nowSec);
+      const tag = `grid${slots.length}`;
+      await evuios.files.write(`captures/${at}_${tag}.png`, await new Promise(ok => out.toBlob(ok, 'image/png')));
+      toast(`已合成抓拍当前 ${readyItems.length} 路同屏画面，存入相册`);
+    }
   } catch (e) { toast(e.message); }
+};
+
+window.capturePlaybackSnapshot = async function() {
+  const ev = EVENTS[curEvIdx];
+  if (!ev || ev.encrypted) return toast('当前没有可抓拍的回放画面');
+  const slots = pbMode === 'single' ? [pbFocusCam] : segCams(curSegment());
+  const items = slots.map(slot => {
+    const vid = document.getElementById('pvid-' + slot);
+    const ready = Boolean(vid && vid.dataset.clip && vid.readyState >= 2 && vid.videoWidth > 0);
+    return { slot, el: vid, w: vid ? vid.videoWidth : 0, h: vid ? vid.videoHeight : 0, ready };
+  });
+  const readyItems = items.filter(x => x.ready);
+  if (!readyItems.length) return toast('回放画面尚未就绪，请稍候再抓拍');
+  try {
+    const nowSec = Date.now() / 1000;
+    const at = fileStamp(nowSec);
+    const out = compositeGridSnapshot(items, segStart(curSegment()) + (readyItems[0].el.currentTime || 0));
+    const tag = slots.length === 1 ? slots[0] : 'pbgrid';
+    const blob = await new Promise((ok, fail) => {
+      try { out.toBlob(b => b ? ok(b) : fail(new Error('生成抓拍图片失败')), 'image/png'); }
+      catch (err) { fail(err); }
+    });
+    await evuios.files.write(`captures/${at}_${tag}.png`, blob);
+    toast(slots.length === 1 ? `已抓拍${CAM_LABELS[slots[0]]}回放画面，存入相册` : `已合成抓拍 ${readyItems.length} 路回放画面，存入相册`);
+  } catch (e) { toast(e.message || '抓拍失败'); }
 };
 
 // ==================== 2. HISTORICAL SENTRY PLAYBACK ====================
@@ -324,11 +506,13 @@ function pauseAllPlaybackVideos() {
 
 // 从远程打开时，所有内容都来自同一个地址，浏览器对它最多同时连 6 条，六路录像就占满了，别的请求都得等。
 // 所以播放器不在屏幕上时先还回去。
-let heldAt = null;
+let heldAt = null, heldPaused = false, isScrubbing = false;
 function releasePlayback() {
-  const v = activePbVideos()[0];
+  const vids = activePbVideos();
+  const v = vids[0];
   if (!v) return;
   heldAt = v.currentTime || 0;
+  heldPaused = !vids.some(el => !el.paused && !el.ended);
   ALL_CAMS.forEach(s => {
     const el = document.getElementById('pvid-' + s);
     el.pause(); el.removeAttribute('src'); el.dataset.src = el.dataset.clip = ''; el.load();
@@ -336,8 +520,10 @@ function releasePlayback() {
 }
 function resumePlayback() {
   if (heldAt === null) return;
-  const t = heldAt; heldAt = null;
-  applyPbSources(t);
+  const t = heldAt, paused = heldPaused;
+  heldAt = null;
+  heldPaused = false;
+  applyPbSources(t, paused);
 }
 
 function activePbVideos() {
@@ -401,6 +587,7 @@ window.loadOlder = async function() {
 function emptyPlayer() {
   releasePlayback();
   heldAt = null;
+  heldPaused = false;
   document.getElementById('event-header').textContent = '选择左侧哨兵或行车记录仪事件';
   document.getElementById('segments-bar').innerHTML = '';
   loadDriveData(null);
@@ -429,8 +616,8 @@ function renderEventList() {
   pane.innerHTML = more + EVENTS.map((e, i) => {
     const thumbHtml = e.thumbnail
       ? `<img class="ev-thumb" onerror="this.removeAttribute('src')" data-clip="${esc(e.thumbnail)}" alt="" />`
-      : `<div class="ev-thumb" style="display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--evui-muted);">影像</div>`;
-    const why = e.kind === 'recent' ? '' : `<div style="font-size:12px;color:#fbbf24;margin-top:2px;">★ ${esc(reasonOf(e))}（${CAM_LABELS[triggerCam(e)]}）</div>`;
+      : `<div class="ev-thumb ev-thumb-empty">影像</div>`;
+    const why = e.kind === 'recent' ? '' : `<div class="ev-why">★ ${esc(reasonOf(e))}（${CAM_LABELS[triggerCam(e)]}）</div>`;
     return `
       <div class="ev-item ${i === curEvIdx ? 'active' : ''}" data-i="${i}" onclick="selectEvent(${i})">
         ${thumbHtml}
@@ -457,6 +644,8 @@ function updatePbLayout() {
   lockEl.classList.toggle('hidden', !locked);
   lockEl.textContent = '这段录像已被车辆加密或已损坏，这里无法播放和导出。加密的片段请用特斯拉自带的记录仪查看。想让以后的录像能在这里使用，可在“控制 → 安全”中关闭“加密行车记录仪录像”。';
   document.getElementById('btn-export').classList.toggle('hidden', locked);
+  const snapBtn = document.getElementById('btn-pb-snap');
+  if (snapBtn) snapBtn.classList.toggle('hidden', locked);
   document.getElementById('pb-grid').style.visibility = locked ? 'hidden' : '';
   document.getElementById('pb-cam-tabs').style.display = pbMode === 'single' ? 'flex' : 'none';
   ALL_CAMS.forEach(s => {
@@ -506,8 +695,9 @@ window.selectSegment = function(idx) {
   applyPbSources(idx === seg ? at : 0);
 };
 
-function applyPbSources(seekSec) {
+function applyPbSources(seekSec, keepPaused = false) {
   heldAt = null;
+  heldPaused = false;
   const ev = EVENTS[curEvIdx];
   if (!ev) return;
   const seg = curSegment();
@@ -521,17 +711,21 @@ function applyPbSources(seekSec) {
     tag.innerHTML = `${CAM_LABELS[s]}${ev.kind !== 'recent' && s === triggerCam(ev) ? ' <span style="color:#fbbf24;">★触发</span>' : ''}`;
     vid.dataset.clip = clip || '';
     if (clip && (pbMode === 'quad' || s === pbFocusCam)) {
-      playClip(vid, clip, seekSec);
+      playClip(vid, clip, seekSec, keepPaused);
     } else {
       vid.pause(); vid.removeAttribute('src'); vid.dataset.src = ''; vid.load();
     }
   });
 }
-async function playClip(vid, clip, at) {
+async function playClip(vid, clip, at, keepPaused = false) {
   const go = () => {
+    vid.onloadedmetadata = null;
     vid.playbackRate = Number(PREFS.playbackRate || 1);
-    if (at < (vid.duration || 60)) vid.currentTime = at;
-    vid.play().catch(() => {});
+    if (at < (vid.duration || 60) && Math.abs((vid.currentTime || 0) - at) > 0.02) {
+      vid.currentTime = at;
+    }
+    if (keepPaused) vid.pause();
+    else vid.play().catch(() => {});
   };
   vid.onloadedmetadata = go;
   if (vid.dataset.src === clip) return vid.readyState ? go() : undefined;
@@ -546,39 +740,91 @@ async function playClip(vid, clip, at) {
 }
 
 window.focusPbCam = function(s) {
-  const t = (activePbVideos()[0] && activePbVideos()[0].currentTime) || 0;
-  pbMode = 'single'; pbFocusCam = s; updatePbLayout(); applyPbSources(t);
+  const vids = activePbVideos();
+  const t = (vids[0] && vids[0].currentTime) || 0;
+  const wasPaused = vids.length > 0 && !vids.some(v => !v.paused && !v.ended);
+  pbMode = 'single'; pbFocusCam = s; updatePbLayout(); applyPbSources(t, wasPaused);
 };
 window.togglePbCam = function(s) {
-  const t = (activePbVideos()[0] && activePbVideos()[0].currentTime) || 0;
+  const vids = activePbVideos();
+  const t = (vids[0] && vids[0].currentTime) || 0;
+  const wasPaused = vids.length > 0 && !vids.some(v => !v.paused && !v.ended);
   if (pbMode === 'quad') { pbMode = 'single'; pbFocusCam = s; } else { pbMode = 'quad'; }
-  updatePbLayout(); applyPbSources(t);
+  updatePbLayout(); applyPbSources(t, wasPaused);
 };
 window.togglePbViewMode = function() {
-  const t = (activePbVideos()[0] && activePbVideos()[0].currentTime) || 0;
-  pbMode = pbMode === 'quad' ? 'single' : 'quad'; updatePbLayout(); applyPbSources(t);
+  const vids = activePbVideos();
+  const t = (vids[0] && vids[0].currentTime) || 0;
+  const wasPaused = vids.length > 0 && !vids.some(v => !v.paused && !v.ended);
+  pbMode = pbMode === 'quad' ? 'single' : 'quad'; updatePbLayout(); applyPbSources(t, wasPaused);
 };
 window.jumpToTriggerMoment = function() { const ev = EVENTS[curEvIdx]; if (ev) selectSegment(startOf(ev)[0]); };
 window.togglePlayActive = function() {
-  const vids = activePbVideos(); if (!vids.length) return;
-  const p = vids[0].paused; vids.forEach(v => p ? v.play().catch(() => {}) : v.pause());
+  const vids = activePbVideos();
+  if (!vids.length) return;
+  const primary = vids[0];
+  const anyPlaying = vids.some((v) => !v.paused && !v.ended);
+  if (anyPlaying) {
+    vids.forEach((v) => v.pause());
+    return;
+  }
+  const dur = (Number.isFinite(primary.duration) && primary.duration > 0) ? primary.duration : 60;
+  const atEnd = primary.ended || (primary.currentTime || 0) >= dur - 0.15 || vids.every((v) => v.ended || (Number.isFinite(v.duration) && v.duration > 0 && (v.currentTime || 0) >= v.duration - 0.15));
+  const target = atEnd ? 0 : (primary.currentTime || 0);
+  const rate = Number(PREFS.playbackRate || 1);
+  vids.forEach((v) => {
+    v.playbackRate = rate;
+    if (atEnd || Math.abs((v.currentTime || 0) - target) > 0.05) {
+      v.currentTime = target;
+    }
+    v.play().catch(() => {});
+  });
 };
-window.seekAll = function(d) { activePbVideos().forEach(v => { v.currentTime = Math.max(0, Math.min(v.duration || 60, (v.currentTime || 0) + d)); }); };
-window.onScrub = function(val) { const t = parseFloat(val) || 0; activePbVideos().forEach(v => { v.currentTime = t; }); };
+window.togglePlay = window.togglePlayActive;
+window.seekAll = function(delta) {
+  const vids = activePbVideos();
+  if (!vids.length) return;
+  const primary = vids[0];
+  const dur = (Number.isFinite(primary.duration) && primary.duration > 0) ? primary.duration : 60;
+  const target = Math.max(0, Math.min(dur, (primary.currentTime || 0) + delta));
+  vids.forEach((v) => { v.currentTime = target; });
+};
+window.onScrub = function(val) {
+  isScrubbing = true;
+  const t = parseFloat(val) || 0;
+  activePbVideos().forEach(v => { v.currentTime = t; });
+};
 
 function fmtSec(s) {
   const sec = Math.max(0, Math.floor(s || 0));
   return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
 }
+let lastPbSyncAt = 0;
 setInterval(() => {
   if (curTab !== 'playback') return;
-  const v = activePbVideos()[0]; if (!v) return;
+  const vids = activePbVideos();
+  const v = vids[0]; if (!v) return;
   const dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 60;
   const cur = v.currentTime || 0;
   const bar = document.getElementById('scrub-bar');
-  bar.max = dur.toFixed(1); bar.value = cur.toFixed(1);
-  document.getElementById('time-label').textContent = `${fmtSec(cur)} / ${fmtSec(dur)}`;
-  document.getElementById('drive-line').textContent = driveText(drivePointAt(driveData, cur), true);
+  bar.max = dur.toFixed(1);
+  if (!isScrubbing) bar.value = cur.toFixed(1);
+  const shownTime = isScrubbing ? (parseFloat(bar.value) || 0) : cur;
+  document.getElementById('time-label').textContent = `${fmtSec(shownTime)} / ${fmtSec(dur)}`;
+  document.getElementById('drive-line').textContent = driveText(drivePointAt(driveData, shownTime), true);
+  const nowMs = performance.now();
+  if (vids.length > 1 && !v.paused && !v.ended && !v.seeking && nowMs - lastPbSyncAt >= 1000) {
+    lastPbSyncAt = nowMs;
+    for (let i = 1; i < vids.length; i++) {
+      const sv = vids[i];
+      if (sv.readyState >= 3 && !sv.seeking && !sv.ended) {
+        if (sv.paused) sv.play().catch(() => {});
+        if (Math.abs((sv.currentTime || 0) - cur) > 0.35) {
+          sv.currentTime = cur;
+        }
+      }
+    }
+  }
 }, 350);
 
 // ==================== 3. SAVED CAPTURES ALBUM ====================
@@ -589,13 +835,13 @@ async function loadCapturesAlbum() {
   try { files = (await evuios.files.list('captures/')).files; } catch (e) { return say(e.message); }
   if (!files.length) return say('还没有抓拍。在“实时画面”点“抓拍当前画面”，照片会存在车机里，不占用记录仪 U 盘。');
   el.innerHTML = files.sort((a, b) => b.modified_ms - a.modified_ms).map(({ path, modified_ms }) => {
-    const cam = path.match(/_([a-z_]+)\.png$/);
+    const cam = path.match(/_([a-z0-9_]+)\.png$/);
     return `
       <div class="snap-card" data-path="${esc(path)}">
-        <img data-file="${esc(path)}" alt="" onclick="showCapture(this.src)" />
+        <img data-file="${esc(path)}" alt="" onclick="showCapture(this)" />
         <div style="padding:10px 14px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
           <div style="white-space:nowrap;">
-            <strong style="font-size:13.5px;">${(cam && CAM_LABELS[cam[1]]) || '抓拍'}</strong>
+            <strong style="font-size:13.5px;">${(cam && SNAP_LABELS[cam[1]]) || '抓拍'}</strong>
             <div style="font-size:11.5px;color:var(--evui-muted);">${fmtClock(modified_ms / 1000)}</div>
           </div>
           <div style="display:flex;gap:8px;">
@@ -610,8 +856,25 @@ async function loadCapturesAlbum() {
 }
 const captureOf = button => button.closest('[data-path]').dataset.path;
 
-window.showCapture = url => openSheet(`<img class="pic" src="${esc(url)}" alt="" />
-  <div style="display:flex;justify-content:flex-end;"><button class="evui-btn evui-btn-primary" onclick="closeSheet()">关闭</button></div>`);
+window.showCapture = async function(target) {
+  let url = '';
+  if (typeof target === 'string') {
+    url = target;
+  } else if (target) {
+    url = target.getAttribute('src') || target.dataset.src || '';
+    if (!url && target.dataset.file) {
+      try {
+        url = await evuios.files.url(target.dataset.file);
+        target.src = url;
+      } catch (e) {
+        return toast(e.message || '读取抓拍失败');
+      }
+    }
+  }
+  if (!url) return toast('图片尚未加载完成，请稍后再试');
+  openSheet(`<img class="pic" src="${esc(url)}" alt="" />
+    <div style="display:flex;justify-content:flex-end;"><button class="evui-btn evui-btn-primary" onclick="closeSheet()">关闭</button></div>`);
+};
 window.sendCapture = async function(button) {
   try { openSheet(shareHtml('扫码保存', await evuios.files.share([captureOf(button)], '抓拍'), PHONE_NOTE)); } catch (e) { toast(e.message); }
 };
@@ -632,6 +895,13 @@ window.openPrefs = function() { syncPrefButtons(); document.getElementById('pref
 window.closePrefs = function() { document.getElementById('prefs-modal').classList.add('hidden'); };
 window.setPref = function(k, v) {
   PREFS[k] = v;
+  if (k === 'playbackRate') {
+    const rate = Number(v || 1);
+    ALL_CAMS.forEach(s => {
+      const vid = document.getElementById('pvid-' + s);
+      if (vid) vid.playbackRate = rate;
+    });
+  }
   evuios.storage.set('prefs', PREFS).catch(e => toast(e.message));
   syncPrefButtons();
 };
@@ -700,9 +970,15 @@ function askOwner(title, text, yes) {
     document.getElementById('ask-yes').onclick = () => { answer = true; window.closeSheet(); };
   });
 }
+window.openRemoteShare = function(ev, path) {
+  if (window.parent !== window && typeof path === 'string' && /^\/share\/[0-9a-f]{24,64}$/i.test(path)) {
+    ev.preventDefault();
+    window.parent.postMessage({ type: 'evuios:share-open', path }, '*');
+  }
+};
 function shareHtml(title, share, note) {
   const direct = isRemoteCaller
-    ? `<a class="evui-btn evui-btn-primary" style="text-decoration:none;" href="${esc(share.path)}" target="_blank" rel="noopener">打开下载页</a>`
+    ? `<a class="evui-btn evui-btn-primary" style="text-decoration:none;" href="${esc(share.path)}" onclick="openRemoteShare(event, '${esc(share.path)}')" target="_blank" rel="noopener">打开下载页</a>`
     : `<div>${share.qr_svg}</div><div style="font-size:12.5px;color:var(--evui-muted);word-break:break-all;">${esc(share.url)}</div>`;
   return `<strong style="font-size:18px;">${esc(title)}</strong><div class="qr-box">${direct}
     <div style="font-size:13.5px;line-height:1.6;">${esc(note)}</div></div>
@@ -1010,7 +1286,16 @@ async function loadPush() {
   } catch (e) { toast(e.message); }
 }
 // 知道完整地址的人就能看到推送，或者冒充它，所以屏幕上只露出一头一尾。
-const masked = url => `${new URL(url).host}/…${url.slice(-4)}`;
+const masked = url => {
+  if (!url) return '';
+  try {
+    const u = new URL(url);
+    return `${u.host}/…${url.slice(-4)}`;
+  } catch {
+    const s = String(url);
+    return s.length > 12 ? `${s.slice(0, 8)}…${s.slice(-4)}` : s;
+  }
+};
 
 function renderPush() {
   const p = PUSH, { last, grants } = pushState, el = document.getElementById('notify-card');

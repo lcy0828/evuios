@@ -203,6 +203,15 @@ struct X11Conn {
     has_alpha: bool,
     max_req_bytes: usize,
     seq: u16,
+    rx_buf: Vec<u8>,
+    pending_events: std::collections::VecDeque<XEvent>,
+}
+
+enum XPacket {
+    Reply { seq: u16, data: Vec<u8> },
+    Error { seq: u16 },
+    Event(XEvent),
+    Other,
 }
 
 #[derive(Debug)]
@@ -294,6 +303,8 @@ impl X11Conn {
             has_alpha: argb_visual.is_some(),
             max_req_bytes: (max_req_len.max(1024) * 4).min(262_144),
             seq: 0,
+            rx_buf: Vec::with_capacity(16384),
+            pending_events: std::collections::VecDeque::new(),
         };
         if conn.has_alpha {
             let cmap = conn.alloc_id();
@@ -426,6 +437,46 @@ impl X11Conn {
         Ok(())
     }
 
+    fn parse_next_packet(&mut self) -> Option<XPacket> {
+        if self.rx_buf.len() < 32 {
+            return None;
+        }
+        let kind = self.rx_buf[0];
+        if kind == 1 || (kind & 0x7f) == 35 {
+            let extra = (u32::from_le_bytes([self.rx_buf[4], self.rx_buf[5], self.rx_buf[6], self.rx_buf[7]]) as usize).saturating_mul(4);
+            let total = 32usize.saturating_add(extra);
+            if self.rx_buf.len() < total {
+                return None;
+            }
+            let seq = u16::from_le_bytes([self.rx_buf[2], self.rx_buf[3]]);
+            let data = if kind == 1 { self.rx_buf[32..total].to_vec() } else { Vec::new() };
+            self.rx_buf.drain(..total);
+            return Some(if kind == 1 { XPacket::Reply { seq, data } } else { XPacket::Other });
+        }
+        let mut pkt = [0u8; 32];
+        pkt.copy_from_slice(&self.rx_buf[..32]);
+        self.rx_buf.drain(..32);
+        if pkt[0] == 0 {
+            let seq = u16::from_le_bytes([pkt[2], pkt[3]]);
+            return Some(XPacket::Error { seq });
+        }
+        let code = pkt[0] & 0x7f;
+        let ev = match code {
+            4 => Some(XEvent::ButtonPress {
+                win: u32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]),
+                x: i16::from_le_bytes([pkt[24], pkt[25]]),
+            }),
+            5 => Some(XEvent::ButtonRelease {
+                win: u32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]),
+                x: i16::from_le_bytes([pkt[24], pkt[25]]),
+                y: i16::from_le_bytes([pkt[26], pkt[27]]),
+            }),
+            12 => Some(XEvent::Expose(u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]))),
+            _ => None,
+        };
+        Some(ev.map_or(XPacket::Other, XPacket::Event))
+    }
+
     /// Capture a 1-row BGRA strip on the root window for OEM icon collision detection.
     fn probe_root_strip(&mut self, y: i16) -> Option<Vec<u8>> {
         let mut b = [0u8; 20];
@@ -440,21 +491,34 @@ impl X11Conn {
         b[16..20].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
         self.send(&b).ok()?;
         let target_seq = self.seq;
+        let _ = self.sock.set_nonblocking(false);
         let _ = self.sock.set_read_timeout(Some(Duration::from_millis(80)));
+        let deadline = Instant::now() + Duration::from_millis(80);
         let mut out = None;
-        for _ in 0..8 {
-            let mut pkt = [0u8; 32];
-            if self.sock.read_exact(&mut pkt).is_err() {
+        let mut done = false;
+        let mut scratch = [0u8; 8192];
+        loop {
+            while let Some(pkt) = self.parse_next_packet() {
+                match pkt {
+                    XPacket::Reply { seq, data } if seq == target_seq => {
+                        out = Some(data);
+                        done = true;
+                        break;
+                    }
+                    XPacket::Error { seq } if seq == target_seq => {
+                        done = true;
+                        break;
+                    }
+                    XPacket::Event(ev) => self.pending_events.push_back(ev),
+                    _ => {}
+                }
+            }
+            if done || Instant::now() >= deadline {
                 break;
             }
-            if pkt[0] == 1 {
-                let seq = u16::from_le_bytes([pkt[2], pkt[3]]);
-                let extra = (u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]) as usize).saturating_mul(4);
-                let mut data = vec![0u8; extra];
-                if self.sock.read_exact(&mut data).is_ok() && seq == target_seq {
-                    out = Some(data);
-                }
-                break;
+            match self.sock.read(&mut scratch) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => self.rx_buf.extend_from_slice(&scratch[..n]),
             }
         }
         let _ = self.sock.set_read_timeout(None);
@@ -462,31 +526,20 @@ impl X11Conn {
     }
 
     fn drain_events(&mut self) -> Vec<XEvent> {
-        let mut out = Vec::new();
+        let mut out: Vec<XEvent> = self.pending_events.drain(..).collect();
         let _ = self.sock.set_nonblocking(true);
-        let mut pkt = [0u8; 32];
-        while self.sock.read_exact(&mut pkt).is_ok() {
-            let code = pkt[0] & 0x7f;
-            match code {
-                4 => {
-                    // ButtonPress
-                    let win = u32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
-                    let x = i16::from_le_bytes([pkt[24], pkt[25]]);
-                    out.push(XEvent::ButtonPress { win, x });
-                }
-                5 => {
-                    // ButtonRelease
-                    let win = u32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
-                    let x = i16::from_le_bytes([pkt[24], pkt[25]]);
-                    let y = i16::from_le_bytes([pkt[26], pkt[27]]);
-                    out.push(XEvent::ButtonRelease { win, x, y });
-                }
-                12 => {
-                    // Expose
-                    let win = u32::from_le_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
-                    out.push(XEvent::Expose(win));
-                }
-                _ => {}
+        let mut scratch = [0u8; 4096];
+        loop {
+            match self.sock.read(&mut scratch) {
+                Ok(0) => break,
+                Ok(n) => self.rx_buf.extend_from_slice(&scratch[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+        }
+        while let Some(pkt) = self.parse_next_packet() {
+            if let XPacket::Event(ev) = pkt {
+                out.push(ev);
             }
         }
         let _ = self.sock.set_nonblocking(false);
@@ -614,6 +667,11 @@ impl Canvas {
                 self.stroke_ring(cx - 3.5, cy - 2.5, 4.0, 1.8, fg);
                 self.fill_round_rect(cx - 1.0, cy - 1.0, 8.5, 2.4, 1.2, fg);
                 self.fill_circle(cx + 6.5, cy + 0.2, 1.8, fg);
+            }
+            "nav" => {
+                self.stroke_ring(cx, cy, 7.2, 1.8, fg);
+                self.fill_round_rect(cx - 1.1, cy - 4.0, 2.2, 8.0, 1.1, fg);
+                self.fill_circle(cx, cy - 3.4, 2.2, fg);
             }
             _ => self.fill_circle(cx, cy, 3.0, fg),
         }
@@ -1104,7 +1162,7 @@ fn render_bar(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<(i16, i16
             c.fill_circle(cx as f32, cy, 3.6, if item.kind == "privacy" { Rgba(255, 220, 120, 255) } else { tone_color(&item.tone, snap.light) });
             cx += 10;
         }
-        if matches!(item.icon.as_str(), "evuios" | "eye" | "awake" | "link" | "wifi" | "wrench") {
+        if matches!(item.icon.as_str(), "evuios" | "eye" | "awake" | "link" | "wifi" | "wrench" | "nav") {
             c.draw_icon(&item.icon, (cx + 4) as f32, cy, item_fg);
             cx += 18;
         }
@@ -1306,11 +1364,19 @@ pub fn run(args: &[String]) -> i32 {
                 match daemon_rd.read_line(&mut line_buf) {
                     Ok(0) => return 0,
                     Ok(_) => {
-                        if let Ok(next) = serde_json::from_str::<Snapshot>(&line_buf)
-                            && (!next.bar_items.is_empty() || !next.visible)
-                        {
-                            snap = next;
-                            redraw = true;
+                        if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&line_buf) {
+                            // Skip command `ack` replies from `serve_renderer`; only process actual snapshots.
+                            if raw.get("type").and_then(|t| t.as_str()) == Some("ack")
+                                || raw.get("visible").is_none()
+                            {
+                                continue;
+                            }
+                            if let Ok(next) = serde_json::from_value::<Snapshot>(raw)
+                                && (!next.bar_items.is_empty() || !next.visible)
+                            {
+                                snap = next;
+                                redraw = true;
+                            }
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -1334,15 +1400,18 @@ pub fn run(args: &[String]) -> i32 {
                 bar_canvas = c;
                 bar_hits = h;
                 let pref_x = compute_bar_x(x11.screen_w, bar_canvas.w, &snap.anchor, snap.offset_x);
-                bar_x = if snap.auto_avoid && !bar_mapped {
-                    if let Some(strip) = x11.probe_root_strip(BAR_Y + (BAR_H as i16 / 2)) {
+                if !snap.auto_avoid {
+                    bar_x = pref_x;
+                } else if !bar_mapped {
+                    bar_x = if let Some(strip) = x11.probe_root_strip(BAR_Y + (BAR_H as i16 / 2)) {
                         avoid_oem_icons(&strip, x11.screen_w, pref_x, bar_canvas.w, snap.light)
                     } else {
                         pref_x
-                    }
-                } else {
-                    pref_x
-                };
+                    };
+                } else if (bar_x - pref_x).abs() > 260 {
+                    // Anchor or offset changed substantially while mapped -> follow new preference.
+                    bar_x = pref_x;
+                }
                 if x11.configure(bar_win, bar_x, BAR_Y, bar_canvas.w, bar_canvas.h).is_err() {
                     return 1;
                 }
@@ -1368,7 +1437,10 @@ pub fn run(args: &[String]) -> i32 {
         if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
             return 1;
         }
-        if fds[0].revents & libc::POLLIN != 0 {
+        if (fds[0].revents & libc::POLLIN != 0)
+            || !x11.pending_events.is_empty()
+            || !x11.rx_buf.is_empty()
+        {
             for ev in x11.drain_events() {
                 match ev {
                     XEvent::Expose(w) if w == bar_win && bar_mapped => {

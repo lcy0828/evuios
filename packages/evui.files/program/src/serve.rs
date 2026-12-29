@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -121,6 +121,7 @@ fn answer(app: &Arc<App>, req: &mut Request) -> Result<(), Fail> {
         ("POST", "new") => {
             let New { dir, name, folder } = req.json()?;
             let p = real(&dir)?.join(new_name(&name)?);
+            jobs::guard_target_in(app, &mounts::all(), &p)?;
             if folder { fs::create_dir(&p)? } else { drop(OpenOptions::new().write(true).create_new(true).open(&p)?) }
             mounts::flush_soon(&p);
             json!({"path": to_text(&p)})
@@ -128,20 +129,37 @@ fn answer(app: &Arc<App>, req: &mut Request) -> Result<(), Fail> {
         ("POST", "rename") => {
             let Rename { path, name } = req.json()?;
             let from = at(&path)?;
-            jobs::guard(app, &mounts::all(), &from)?;
+            let all = mounts::all();
+            jobs::guard_entry_in(app, &all, &from)?;
             let to = from.with_file_name(new_name(&name)?);
+            let same_entry = fs::symlink_metadata(&from)
+                .and_then(|a| fs::symlink_metadata(&to).map(|b| (a.dev(), a.ino()) == (b.dev(), b.ino())))
+                .unwrap_or(false);
+            if same_entry {
+                jobs::guard_entry_in(app, &all, &to)?;
+            } else {
+                jobs::guard_target_in(app, &all, &to)?;
+            }
             files::rename(&from, &to)?;
             mounts::flush_soon(&to);
             json!({"path": to_text(&to)})
         }
         ("POST", "mode") => {
             let Mode { paths, mode } = req.json()?;
-            paths.iter().try_for_each(|p| files::set_mode(&real(p)?, mode).map_err(Fail::from))?;
+            paths.iter().try_for_each(|p| {
+                let target = at(p)?;
+                jobs::guard_target(&target)?;
+                let resolved = real(p)?;
+                jobs::guard_target(&resolved)?;
+                files::set_mode(&resolved, mode).map_err(Fail::from)
+            })?;
             json!({})
         }
         ("POST", "save") => {
             let s: Save = req.json()?;
-            json!({"mark": text::save(&at(&s.path)?, &s.what)?})
+            let target = at(&s.path)?;
+            jobs::guard_target_in(app, &mounts::all(), &target)?;
+            json!({"mark": text::save(&target, &s.what)?})
         }
         ("POST", "clash") => {
             let Names { names, to } = req.json()?;
@@ -206,8 +224,14 @@ fn upload(app: &App, req: &mut Request) -> Result<Value, Fail> {
         return Err(Fail::new(507, "no_space", "空间不够了"));
     }
     let own = dir.join(&name);
+    let all = mounts::all();
     if clash == Clash::Skip && names::is_taken(&own) {
         return Ok(json!({"path": null}));
+    }
+    if clash == Clash::Replace && !own.is_dir() {
+        jobs::guard_target_in(app, &all, &own)?;
+    } else {
+        jobs::guard_target_in(app, &all, &names::free(&dir, &name, false))?;
     }
     req.stream.set_read_timeout(Some(SLOW))?;
     let (mut f, new) = part::create(&dir)?;
@@ -225,7 +249,14 @@ fn upload(app: &App, req: &mut Request) -> Result<Value, Fail> {
     }
     let _ = f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644));
     f.sync_all()?;
-    let to = if clash == Clash::Replace && !own.is_dir() { own } else { names::free(&dir, &name, false) };
+    let to = if clash == Clash::Replace && !own.is_dir() {
+        jobs::guard_target_in(app, &mounts::all(), &own)?;
+        own
+    } else {
+        let free = names::free(&dir, &name, false);
+        jobs::guard_target_in(app, &mounts::all(), &free)?;
+        free
+    };
     new.becomes(&to)?;
     let _ = File::open(&dir).and_then(|d| d.sync_all());
     Ok(json!({"path": to_text(&to)}))

@@ -16,12 +16,32 @@ pub fn is_writable(key: &str, value: &str) -> bool {
     WRITABLE_SIGNALS.iter().any(|(k, values)| *k == key && values.contains(&value))
 }
 
+pub fn is_writable_key(key: &str) -> bool {
+    WRITABLE_SIGNALS.iter().any(|(k, _)| *k == key)
+}
+
+/// Safe fallback original value for well-known writable settings when the car reported `<invalid>`
+/// or uninitialized state prior to our first confirmed write (so `release_key` still restores `"false"`).
+fn default_original_for(key: &str, applied: &str) -> Option<String> {
+    match key {
+        "GUI_otaBlocked" if applied == "true" => Some("false".into()),
+        _ => None,
+    }
+}
+
+fn clean_original(value: Option<String>) -> Option<String> {
+    value.filter(|v| !matches!(v.as_str(), "" | "<invalid>" | "@invalid" | "<redacted>"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerEntry {
     pub owner: String,
     /// Unknown until the car reports it.
     #[serde(default)]
     pub original: Option<String>,
+    /// True once the first accepted write has settled whether an original value was readable.
+    #[serde(default)]
+    pub settled: bool,
     pub applied: String,
     /// The owner is gone; the original value has to go back as soon as the car listens.
     #[serde(default)]
@@ -39,7 +59,15 @@ impl Ledger {
     pub fn open(path: PathBuf) -> Self {
         let loaded = load_json(&path);
         let damaged = matches!(loaded, Loaded::Damaged);
-        Self { path, entries: loaded.value().unwrap_or_default(), damaged }
+        let mut entries: BTreeMap<String, LedgerEntry> = loaded.value().unwrap_or_default();
+        for e in entries.values_mut() {
+            e.original = clean_original(e.original.take());
+            if e.original.is_some() {
+                e.settled = true;
+            }
+        }
+        entries.retain(|_, e| !(e.restoring && e.original.is_none()));
+        Self { path, entries, damaged }
     }
 
     fn save(&self) -> bool {
@@ -60,7 +88,8 @@ impl Ledger {
             return Err(e.owner.clone());
         }
         let original = before.as_ref().and_then(|e| e.original.clone());
-        self.entries.insert(key.into(), LedgerEntry { owner: owner.into(), original, applied: value.into(), restoring: false });
+        let settled = before.as_ref().is_some_and(|e| e.settled || e.original.is_some());
+        self.entries.insert(key.into(), LedgerEntry { owner: owner.into(), original, settled, applied: value.into(), restoring: false });
         if self.save() {
             return Ok(());
         }
@@ -78,9 +107,10 @@ impl Ledger {
             if e.restoring {
                 self.entries.remove(key);
             }
-        } else if e.original.is_none() {
+        } else if !e.settled && e.original.is_none() {
             // Only the first report counts; later ones describe our own write.
-            e.original = previous;
+            e.original = clean_original(previous).or_else(|| default_original_for(key, &e.applied));
+            e.settled = true;
         } else {
             return;
         }
@@ -89,10 +119,24 @@ impl Ledger {
 
     /// The car refused. If nothing ever reached it there is nothing to undo.
     pub fn refused(&mut self, key: &str, was_restore: bool) {
-        if !was_restore && self.entries.get(key).is_some_and(|e| e.original.is_none()) {
+        if !was_restore && self.entries.get(key).is_some_and(|e| !e.settled && e.original.is_none()) {
             self.entries.remove(key);
             self.save();
         }
+    }
+
+    /// Mark one specific signal key for undoing regardless of who holds it.
+    pub fn release_key(&mut self, key: &str) -> Option<(String, String)> {
+        let orig = {
+            let e = self.entries.get_mut(key)?;
+            e.restoring = true;
+            clean_original(e.original.clone())
+        };
+        if orig.is_none() {
+            self.entries.remove(key);
+        }
+        self.save();
+        orig.map(|v| (key.to_owned(), v))
     }
 
     /// Mark everything `owner` changed for undoing; returns only this owner's restores to send.
@@ -121,7 +165,11 @@ impl Ledger {
     }
 
     pub fn restores(&self) -> Vec<(String, String)> {
-        self.entries.iter().filter(|(_, e)| e.restoring).filter_map(|(k, e)| Some((k.clone(), e.original.clone()?))).collect()
+        self.entries
+            .iter()
+            .filter(|(_, e)| e.restoring)
+            .filter_map(|(k, e)| Some((k.clone(), clean_original(e.original.clone())?)))
+            .collect()
     }
 
     pub fn active(&self) -> Vec<(String, String)> {
@@ -165,6 +213,30 @@ mod tests {
             std::fs::write(p, "{").unwrap();
         }
         assert!(Ledger::open(path).damaged);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_original_is_ignored_and_release_key_leaves_other_owners_intact() {
+        let dir = std::env::temp_dir().join(format!("evuios-ledger-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("vehicle-ledger.json");
+        let mut l = Ledger::open(path);
+        l.begin("evuios:mode", "GUI_factoryMode", "true").unwrap();
+        // First readback was `<invalid>` -> settled with `original = None`.
+        l.accepted("GUI_factoryMode", Some("<invalid>".into()), false);
+        assert_eq!(l.entries()["GUI_factoryMode"].original, None);
+        assert!(l.entries()["GUI_factoryMode"].settled);
+        // Second write must NOT record our own first write `"true"` as `original`!
+        l.begin("evuios:mode", "GUI_factoryMode", "false").unwrap();
+        l.accepted("GUI_factoryMode", Some("true".into()), false);
+        assert_eq!(l.entries()["GUI_factoryMode"].original, None);
+
+        // `release_key` only releases `GUI_otaBlocked` without clobbering `evuios:mode`.
+        l.begin("evuios", "GUI_otaBlocked", "true").unwrap();
+        l.accepted("GUI_otaBlocked", Some("false".into()), false);
+        assert_eq!(l.release_key("GUI_otaBlocked"), Some(("GUI_otaBlocked".into(), "false".into())));
+        assert!(!l.entries()["GUI_factoryMode"].restoring);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

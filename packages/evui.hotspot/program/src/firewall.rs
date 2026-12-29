@@ -38,6 +38,8 @@ pub async fn iptables(args: &[&str]) -> Result<String, String> {
 }
 
 pub async fn install_input_firewall(carplay_port: u16) -> Result<(), String> {
+    // Clear any stale chain left behind by a prior crash or busy teardown so `-N` cannot fail.
+    remove_input_firewall().await;
     let port_end = carplay_port.saturating_add(CARPLAY_PORT_SPAN);
     let port_range = format!("{carplay_port}:{port_end}");
     let rules: [&[&str]; 9] = [

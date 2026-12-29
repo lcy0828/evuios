@@ -2,6 +2,11 @@
 import { DO, IF, WHEN, loadApps, loadCar, loadPlaces, toForm } from './kinds.js';
 import { $, button, edit, el } from './form.js';
 
+document.documentElement.classList.toggle('in-shell', window.parent !== window);
+if (location.hash === '#edit') {
+  try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+}
+
 const x = (kind, v = {}) => ({ kind, v });
 const remind = (text) => x('notify', { text });
 /** 标题、什么时候、如果、就，和多少秒内只执行一次。 */

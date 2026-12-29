@@ -22,6 +22,7 @@ type screenService struct {
 	file    string
 	active  *viewer
 	panel   panelReader
+	who     func(*http.Request) string
 }
 
 // CD_displayState 是中控界面的状态。面板通电、背光亮度和图像颜色都不能替代它。
@@ -179,7 +180,13 @@ func (v *screenService) live(w http.ResponseWriter, r *http.Request) {
 		refuse(w, 409, say("已有设备在看，请稍后再试"))
 		return
 	}
-	watching := &viewer{Who: "远程设备", Quality: q, Since: time.Now().UnixMilli(), cancel: cancel, frame: frame, done: make(chan struct{})}
+	who := "远程设备"
+	if v.who != nil {
+		if name := strings.TrimSpace(v.who(r)); name != "" {
+			who = name
+		}
+	}
+	watching := &viewer{Who: who, Quality: q, Since: time.Now().UnixMilli(), cancel: cancel, frame: frame, done: make(chan struct{})}
 	v.active = watching
 	v.mu.Unlock()
 	started := false
@@ -189,7 +196,7 @@ func (v *screenService) live(w http.ResponseWriter, r *http.Request) {
 		close(watching.done)
 		v.mu.Unlock()
 		if started {
-			v.journal.add(fmt.Sprintf("远程设备结束观看车机屏幕，共 %d 秒", (time.Now().UnixMilli()-watching.Since)/1000))
+			v.journal.add(fmt.Sprintf("%s结束观看车机屏幕，共 %d 秒", watching.Who, (time.Now().UnixMilli()-watching.Since)/1000))
 		}
 	}()
 	cmd := exec.CommandContext(ctx, v.file, args...)
@@ -219,7 +226,7 @@ func (v *screenService) live(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started = true
-	v.journal.add("远程设备开始观看车机屏幕")
+	v.journal.add(watching.Who + "开始观看车机屏幕")
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-EvuiOS-Viewing", "screen")

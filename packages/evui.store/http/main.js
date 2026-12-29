@@ -1,5 +1,8 @@
 // EvuiOS 的商店。用的接口和别人做的商店一样，下载、检查和安装都由 EvuiOS 做。
 const $ = (id) => document.getElementById(id);
+const inShell = window.parent !== window;
+document.documentElement.classList.toggle('in-shell', inShell);
+
 const el = (tag, props = {}, ...kids) => {
   const e = Object.assign(document.createElement(tag), props);
   e.append(...kids.flat(9).filter((k) => k != null && k !== false));
@@ -10,7 +13,7 @@ const LEVEL = { sensitive: '隐私', danger: '危险' };
 const DRIVING = { park_only: '停车时使用', video_park_only: '行驶中不能看视频' };
 
 let offers = [], sources = [];
-let tab = 'find', category = '', open = ''; // open：正在看哪个应用的详情
+let tab = 'find', category = '', open = '';
 /** 正在装的应用下载到哪里了。上次打开商店时请求的也在里面，这次请求的带 `mine`。 */
 const going = new Map();
 
@@ -19,12 +22,60 @@ const source = (o) => sources.find((s) => s.id === o.source);
 const sourceOf = (o) => source(o)?.name ?? '';
 const origin = (o) => o.official ? '官方' : source(o)?.reviewed ? '社区审核' : '第三方';
 const mb = (b) => (b < 1048576 ? `${Math.ceil(b / 1024)} KB` : b < 1048576000 ? `${(b / 1048576).toFixed(1)} MB` : `${(b / 1073741824).toFixed(1)} GB`);
-const newer = (a, b) => a.version.localeCompare(b.version, 'en', { numeric: true }) > 0;
+
+/** SemVer 2.0.0 比较（与 Rust semver 规则一致：正式版 1.0.0 > 预发布版 1.0.0-beta.1）。 */
+function parseSemver(raw) {
+  const clean = String(raw ?? '').trim().replace(/^[vV]/, '').split('+')[0];
+  const dash = clean.indexOf('-');
+  const coreStr = dash < 0 ? clean : clean.slice(0, dash);
+  const preStr = dash < 0 ? null : clean.slice(dash + 1);
+  const nums = coreStr.split('.').map((p) => (/^\d+$/.test(p) ? Number(p) : 0));
+  while (nums.length < 3) nums.push(0);
+  return { nums, pre: preStr ? preStr.split('.') : null };
+}
+function cmpSemver(va, vb) {
+  const a = parseSemver(va), b = parseSemver(vb);
+  const len = Math.max(a.nums.length, b.nums.length);
+  for (let i = 0; i < len; i++) {
+    const d = (a.nums[i] ?? 0) - (b.nums[i] ?? 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  if (!a.pre && !b.pre) return 0;
+  if (!a.pre && b.pre) return 1;
+  if (a.pre && !b.pre) return -1;
+  const plen = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < plen; i++) {
+    const pa = a.pre[i], pb = b.pre[i];
+    if (pa === undefined) return -1;
+    if (pb === undefined) return 1;
+    if (pa === pb) continue;
+    const na = /^\d+$/.test(pa), nb = /^\d+$/.test(pb);
+    if (na && nb) {
+      const diff = BigInt(pa) - BigInt(pb);
+      if (diff !== 0n) return diff > 0n ? 1 : -1;
+    } else if (na !== nb) {
+      return na ? -1 : 1;
+    } else {
+      return pa > pb ? 1 : -1;
+    }
+  }
+  return 0;
+}
+const newer = (a, b) => cmpSemver(a.version, b.version) > 0;
+
 /** 有新版本的应用。几个软件源都有时算最新的那个。 */
 function updates() {
   const best = new Map();
   for (const o of offers) if (o.update && !(best.has(o.app_id) && !newer(o, best.get(o.app_id)))) best.set(o.app_id, o);
   return [...best.values()];
+}
+
+function openSourcesSettings() {
+  if (window.parent !== window) {
+    window.parent.postMessage({ type: 'evuios:settings', section: 'sources' }, '*');
+  } else {
+    location.href = '/settings#sources';
+  }
 }
 
 function say(text) {
@@ -135,13 +186,18 @@ const views = {
     };
     const about = (s) => (s.error ? `没有读到新内容：${s.error}` : s.synced_at ? `更新于 ${new Date(s.synced_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}` : '还没有读到过');
     return [
-      el('p', { className: 'evui-muted', textContent: '应用来自这些软件源，EvuiOS 会核对签名。只添加你信任的软件源。移除软件源请到 EvuiOS 的设置里。' }),
-      sources.length > 0 && el('div', { className: 'evui-list' }, sources.map((s) => el('div', { className: 'evui-item' }, el('div', { className: 'evui-grow' },
-        el('strong', {}, s.name, ' ', s.official ? tag('官方') : s.reviewed && tag('审核源')), el('div', { className: 'evui-small evui-muted evui-text', textContent: [`${s.count} 个应用`, s.host, about(s)].filter(Boolean).join(' · ') }))))),
+      el('div', { className: 'evui-row evui-wrap' },
+        el('p', { className: 'evui-muted evui-grow', textContent: '应用来自这些软件源，EvuiOS 会核对签名。只添加你信任的软件源。' }),
+        button('管理软件源', () => openSourcesSettings())),
+      sources.length > 0 && el('div', { className: 'evui-list' }, sources.map((s) => el('div', { className: 'evui-item' },
+        el('div', { className: 'evui-grow' },
+          el('strong', {}, s.name, ' ', s.official ? tag('官方') : s.reviewed && tag('审核源')),
+          el('div', { className: 'evui-small evui-muted evui-text', textContent: [`${s.count} 个应用`, s.host, about(s)].filter(Boolean).join(' · ') }))))),
       el('div', { className: 'evui-row evui-wrap' }, el('div', { className: 'evui-grow' }, url),
         evuios.app.inCar && button('用手机填', async () => add((await evuios.share.ask({ types: ['evuios/link'], title: '软件源地址' })).data.url)),
         button('添加', () => add(url.value), 'evui-btn-primary')),
-      el('div', {}, button('刷新全部', async () => { await evuios.store.refresh(); await load(); }))];
+      el('div', { className: 'evui-row evui-wrap' },
+        button('刷新全部', async () => { await evuios.store.refresh(); await load(); }))];
   },
 };
 
@@ -151,7 +207,7 @@ function details(o) {
     ['行驶中', DRIVING[o.driving]], ['后台运行', o.background && '关掉页面后仍会在后台运行，可以在应用设置里关掉'],
   ].filter(([, v]) => v);
   return [
-    el('div', {}, button('‹ 返回', () => { open = ''; draw(); })),
+    el('div', {}, button('‹ 返回列表', () => { open = ''; draw(); })),
     el('div', { className: 'evui-row evui-wrap', style: 'gap:22px' }, icon(o, true),
       el('div', { className: 'evui-grow evui-stack', style: 'gap:6px' }, el('h2', { className: 'evui-title' }, o.name, ' ', o.high && tag('高权限', 'evui-tag-danger'), ' ', o.theme && tag('主题')),
         el('p', { className: 'evui-muted', textContent: `${o.official ? '官方' : `${origin(o)} · ${o.author}`} · ${o.update ? `${o.installed} → ${o.version}` : o.version}` })),
@@ -184,7 +240,7 @@ async function load() {
   for (const o of offers) {
     if (!o.official || !(bundled(o) || source(o)?.reviewed)) continue;
     const prev = preferred.get(o.app_id);
-    if (!prev || newer(o, prev) || (prev.version === o.version && bundled(o))) preferred.set(o.app_id, o);
+    if (!prev || newer(o, prev) || (cmpSemver(prev.version, o.version) === 0 && bundled(o))) preferred.set(o.app_id, o);
   }
   offers = offers.filter((o) => !o.official || !(bundled(o) || source(o)?.reviewed) || preferred.get(o.app_id) === o);
   // 正在填写软件源地址时，不把输入框换掉。

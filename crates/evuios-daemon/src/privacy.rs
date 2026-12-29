@@ -84,10 +84,18 @@ pub fn is_this_car(ip: IpAddr) -> bool {
     ip.is_loopback() || matches!(ip, IpAddr::V4(v) if v.octets()[..3] == [192, 168, 93])
 }
 
+/// Tailscale CGNAT (`100.64.0.0/10`) or Tailscale ULA (`fd7a:115c:a1e0::/48`).
+pub fn is_tailscale_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v) => v.octets()[0] == 100 && (64..=127).contains(&v.octets()[1]),
+        IpAddr::V6(v) => v.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
 /// Who gets to see the remote entrance at all: tunnels, which end in the car, and Tailscale. Not whoever
 /// is in the same Wi-Fi.
 pub fn may_knock(ip: IpAddr) -> bool {
-    is_this_car(ip) || matches!(ip, IpAddr::V4(v) if v.octets()[0] == 100 && (64..=127).contains(&v.octets()[1]))
+    is_this_car(ip) || is_tailscale_ip(ip)
 }
 
 /// Something in between has passed it on.
@@ -105,8 +113,13 @@ pub fn is_forwarded(headers: &Headers) -> bool {
 pub fn may_choose(way: Way, headers: &Headers) -> bool {
     let Way::Remote(ip) = way else { return false };
     let host = headers.get("host").map(|h| h.trim().to_ascii_lowercase()).unwrap_or_default();
-    let name = host.rsplit_once(':').map_or(host.as_str(), |(n, _)| n);
-    let near = name.parse::<std::net::Ipv4Addr>().is_ok_and(|v| may_knock(v.into()) && !is_this_car(v.into())) || name.ends_with(".ts.net") || !name.is_empty() && !name.contains(['.', ':', '[']);
+    let name = match host.strip_prefix('[') {
+        Some(six) => six.split(']').next().unwrap_or_default(),
+        None => host.rsplit_once(':').map_or(host.as_str(), |(n, _)| n),
+    };
+    let near = name.parse::<IpAddr>().is_ok_and(|v| may_knock(v) && !is_this_car(v))
+        || name.ends_with(".ts.net")
+        || (!name.is_empty() && !name.contains(['.', ':', '[']));
     !is_this_car(ip) && may_knock(ip) && !is_forwarded(headers) && near && name != "localhost"
 }
 
@@ -145,11 +158,28 @@ pub fn admit(way: Way, headers: &Headers, from_anywhere: bool) -> Result<(), &'s
     }
     // Pages in a sandbox have none, and none of the owner's keys either.
     let Some(origin) = get("origin").filter(|o| *o != "null") else { return Ok(()) };
-    let sender = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")).unwrap_or_default();
+    let (default_port, sender) = if let Some(s) = origin.strip_prefix("https://") {
+        (":443", s)
+    } else if let Some(s) = origin.strip_prefix("http://") {
+        (":80", s)
+    } else {
+        ("", "")
+    };
+    fn norm<'a>(h: &'a str, default_port: &str) -> &'a str {
+        if !default_port.is_empty() {
+            h.strip_suffix(default_port).unwrap_or(h)
+        } else {
+            h
+        }
+    }
+    let sender_norm = norm(sender, default_port);
     let ours = match way {
         Way::Screen => is_own_name(sender),
-        // A tunnel may have put its own name into `Host`.
-        Way::Remote(_) => [Some(host), get("x-forwarded-host")].into_iter().flatten().any(|h| !h.is_empty() && h.eq_ignore_ascii_case(sender)),
+        // A tunnel may have put its own name (with or without explicit default `:80`/`:443`) into `Host`.
+        Way::Remote(_) => [Some(host), get("x-forwarded-host")]
+            .into_iter()
+            .flatten()
+            .any(|h| !h.is_empty() && !sender_norm.is_empty() && norm(h, default_port).eq_ignore_ascii_case(sender_norm)),
     };
     if ours { Ok(()) } else { foreign }
 }
@@ -332,6 +362,7 @@ pub fn choose(core: &Core, way: Way, passcode: &str) -> Result<String, (u16, Str
         return Err((409, "已经设过隐私密码了，请重新打开这一页，输入那个密码".into()));
     }
     saved.map_err(|e| (500, format!("保存失败：{e}")))?;
+    write_summary(core);
     core.audit("evuios", None, "system", &format!("第一次设置隐私密码（{}）", name(way)));
     let text = format!("隐私密码已从远程设好（{}）。不是你设的话，请用电脑连上车机重设，见安装说明", name(way));
     crate::notices::show(core, "evuios", "passcode", &text, "warning");
@@ -398,7 +429,28 @@ pub fn configure(core: &Core, way: Way, current: &str, change: Change) -> Result
     if all_out {
         core.privacy.lock().unwrap().lock_all();
     }
+    write_summary(core);
     Ok(())
+}
+
+/// Publishes non-sensitive boolean flags to `<run_root>/privacy-summary.json` so companion apps
+/// (`evui.remote`) can guide the owner when passcode or remote access is not configured yet.
+pub fn write_summary(core: &Core) {
+    use std::os::unix::fs::PermissionsExt;
+    let c = core.privacy_cfg.get();
+    let payload = json!({
+        "has_passcode": c.has_passcode(),
+        "remote_access_enabled": c.remote_access_enabled,
+        "remote_camera": c.remote_camera,
+    });
+    let dst = core.cfg.run_root.join("privacy-summary.json");
+    let tmp = core.cfg.run_root.join(".privacy-summary.json.tmp");
+    if let Ok(bytes) = serde_json::to_vec(&payload)
+        && std::fs::write(&tmp, bytes).is_ok()
+    {
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::rename(&tmp, &dst);
+    }
 }
 
 #[cfg(test)]
@@ -473,6 +525,29 @@ mod tests {
         for mark in ["x-forwarded-for", "tailscale-funnel-request", "via"] {
             assert!(!may_choose(phone, &headers(&[car, (mark, "1")])), "{mark}");
         }
+        // Tailscale IPv6 ULA (`fd7a:115c:a1e0::/48`) and TLS default `:443` port normalization.
+        let phone_v6 = Way::Remote(ip("fd7a:115c:a1e0::1234"));
+        assert!(may_knock(ip("fd7a:115c:a1e0::1234")) && !may_knock(ip("2001:db8::1")));
+        assert!(may_choose(phone_v6, &headers(&[("host", "[fd7a:115c:a1e0::abcd]:49601")])));
+        assert!(may_choose(phone_v6, &headers(&[("host", "[fd7a:115c:a1e0::abcd]")])));
+        assert!(admit(
+            phone_v6,
+            &headers(&[
+                ("host", "car.tail1234.ts.net:443"),
+                ("origin", "https://car.tail1234.ts.net"),
+            ]),
+            false,
+        )
+        .is_ok());
+        assert!(admit(
+            phone_v6,
+            &headers(&[
+                ("host", "car.tail1234.ts.net:8443"),
+                ("origin", "https://car.tail1234.ts.net"),
+            ]),
+            false,
+        )
+        .is_err());
     }
 
     #[test]

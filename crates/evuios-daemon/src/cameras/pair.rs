@@ -50,8 +50,8 @@ fn extract(grid: &[u8], pair: &mut [u8]) {
 }
 
 fn pipe(elements: &str) -> Result<(Child, ChildStdin, ChildStdout)> {
-    let mut child = Command::new(GST)
-        .env_clear()
+    let mut cmd = Command::new(GST);
+    cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .args(["-q", "fdsrc", "fd=0", "!"])
         .args(elements.split_ascii_whitespace())
@@ -59,8 +59,15 @@ fn pipe(elements: &str) -> Result<(Child, ChildStdin, ChildStdout)> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    // SAFETY: async-signal-safe rlimit restore between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            crate::procs::usual_files();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
     let input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     Ok((child, input, output))

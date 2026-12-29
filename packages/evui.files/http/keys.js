@@ -83,9 +83,12 @@ export function board(box, { held, press, special, hide, phone }) {
     if (k.key === 'hide') { e.onclick = hide; return e; }
     return pressable(e, () => (k.special ? (used.forEach((f) => f()), special(k.special)) : tap(k.send)), k.again);
   }
-  const quick = h('div.quick', QUICK.map(([title, k, send]) => pressable(h('button', { type: 'button', tabIndex: -1 }, h('b', title), h('small', k)), () => press(send))),
-    pressable(h('button', { type: 'button', tabIndex: -1 }, h('b', '往上翻')), () => special('pgup'), true), pressable(h('button', { type: 'button', tabIndex: -1 }, h('b', '往下翻')), () => special('pgdn'), true),
-    h('button', { type: 'button', tabIndex: -1, onclick: phone }, h('b', '中文和长内容')));
+  const quick = h('div.quick',
+    QUICK.map(([title, k, send]) => pressable(h('button', { type: 'button', tabIndex: -1 }, h('b', title), h('small', k)), () => press(send))),
+    pressable(h('button', { type: 'button', tabIndex: -1 }, h('b', '往上翻')), () => special('pgup'), true),
+    pressable(h('button', { type: 'button', tabIndex: -1 }, h('b', '往下翻')), () => special('pgdn'), true),
+    h('button', { type: 'button', tabIndex: -1, onclick: phone }, h('b', '中文和长内容')),
+    h('button.hide-kb', { type: 'button', tabIndex: -1, 'aria-label': '收起键盘', onclick: hide }, sign('hide'), h('b', '收起键盘')));
   box.replaceChildren(h('div.board', quick, ROWS.map((r) => h('div.keyrow', r.map(key)))));
   draw();
   return { draw };

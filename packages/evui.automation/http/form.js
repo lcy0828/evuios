@@ -198,8 +198,34 @@ export function edit(given) {
   [hint, checked] = ['', false];
   tried.clear();
   form.steps?.forEach(named);
+  const initialSnap = JSON.stringify(form);
+  const isDirty = () => !form.fixed && JSON.stringify(form) !== initialSnap;
   return new Promise((done) => {
-    const close = () => { $('form').hidden = true; $('form').replaceChildren(); $('home').hidden = false; done(); };
+    let closed = false, pushedHistory = false;
+    if (location.hash !== '#edit') {
+      try {
+        history.pushState({ evuiEdit: true }, '', '#edit');
+        pushedHistory = true;
+      } catch { /* ignore */ }
+    }
+    const onBeforeUnload = (e) => { if (!closed && isDirty()) e.preventDefault(); };
+    const onPopState = () => { if (location.hash !== '#edit') close(true); };
+    addEventListener('beforeunload', onBeforeUnload);
+    addEventListener('popstate', onPopState);
+    const close = (fromHistory = false) => {
+      if (closed) return;
+      closed = true;
+      removeEventListener('beforeunload', onBeforeUnload);
+      removeEventListener('popstate', onPopState);
+      if ($('pick')?.open) $('pick').close();
+      $('form').hidden = true;
+      $('form').replaceChildren();
+      $('home').hidden = false;
+      if (!fromHistory && pushedHistory && location.hash === '#edit') {
+        try { history.back(); } catch { /* ignore */ }
+      }
+      done();
+    };
     /** 做完就关上，没做成就说明原因。车主在系统的确认框里点了取消，也算做完。 */
     const run = (work) => async (e) => {
       e.target.disabled = true;
@@ -228,7 +254,7 @@ export function edit(given) {
     const paint = (problem) => $('form').replaceChildren(...[
       // 滚到下面时也看得到。
       el('header', { className: 'evui-stack top' },
-        el('div', { className: 'evui-row evui-wrap' }, button('‹ 返回', close), el('h1', { className: 'evui-title evui-grow' }, form.fixed ? form.title : form.id ? '修改规则' : '新建规则'), !form.fixed && button('保存并启用', save, 'evui-btn-primary')),
+        el('div', { className: 'evui-row evui-wrap' }, button('‹ 返回', () => close(false)), el('h1', { className: 'evui-title evui-grow' }, form.fixed ? form.title : form.id ? '修改规则' : '新建规则'), !form.fixed && button('保存并启用', save, 'evui-btn-primary')),
         problem && el('p', { className: 'bad', role: 'alert' }, problem), hint && el('p', { role: 'status' }, hint)),
       ...(form.fixed ? [el('div', { className: 'evui-card evui-stack' }, form.fixed.split('\n').map((t) => el('p', {}, t)), el('p', { className: 'evui-small evui-muted' }, '这条规则不能在这里改，用到的应用可能已经卸载了。'))] : whole()),
       form.id && el('div', {}, button('删除这条规则', erase, 'evui-btn-danger')),

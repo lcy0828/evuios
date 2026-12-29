@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,22 +37,59 @@ func tailIdentity(self *ipnstate.PeerStatus, who *apitype.WhoIsResponse, ip neti
 	return who.UserProfile.LoginName
 }
 
-func (r *tailRun) owner(addr string) (string, *ipnstate.Status) {
+func tailPeerName(who *apitype.WhoIsResponse) string {
+	if who == nil {
+		return ""
+	}
+	if n := who.Node; n != nil {
+		if n.Hostinfo.Valid() && n.Hostinfo.Hostname() != "" {
+			return n.Hostinfo.Hostname()
+		}
+		if n.ComputedName != "" {
+			return n.ComputedName
+		}
+		if name := strings.TrimSuffix(n.Name, "."); name != "" {
+			return strings.SplitN(name, ".", 2)[0]
+		}
+	}
+	if u := who.UserProfile; u != nil {
+		if u.DisplayName != "" {
+			return u.DisplayName
+		}
+		return u.LoginName
+	}
+	return ""
+}
+
+func (r *tailRun) ownerPeer(addr string) (string, string, *ipnstate.Status) {
 	peer, err := netip.ParseAddrPort(addr)
 	if err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
 	defer cancel()
 	st, err := r.lc.StatusWithoutPeers(ctx)
 	if err != nil || st.BackendState != "Running" {
-		return "", nil
+		return "", "", nil
 	}
 	who, err := r.lc.WhoIs(ctx, addr)
 	if err != nil {
-		return "", nil
+		return "", "", nil
 	}
-	return tailIdentity(st.Self, who, peer.Addr().Unmap()), st
+	owner := tailIdentity(st.Self, who, peer.Addr().Unmap())
+	if owner == "" {
+		return "", "", nil
+	}
+	name := tailPeerName(who)
+	if name == "" {
+		name = owner
+	}
+	return owner, name, st
+}
+
+func (r *tailRun) owner(addr string) (string, *ipnstate.Status) {
+	owner, _, st := r.ownerPeer(addr)
+	return owner, st
 }
 
 // The gateway accepts remote frames under /app/<opaque-key>/, so paths,
@@ -134,6 +173,17 @@ func (r *tailRun) shell(ln net.Listener, free bool) {
 	}
 }
 
+type tsProxyAuth struct {
+	key  string
+	peer string
+}
+
+type tsProxyAuthKey struct{}
+
+func withTsProxyAuth(req *http.Request, key, peer string) *http.Request {
+	return req.WithContext(context.WithValue(req.Context(), tsProxyAuthKey{}, tsProxyAuth{key: key, peer: peer}))
+}
+
 func tailProxy(addr string) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
@@ -141,9 +191,22 @@ func tailProxy(addr string) *httputil.ReverseProxy {
 			p.Out.URL.Host = addr
 			p.Out.Host = p.In.Host
 			p.Out.Header.Del("X-Real-IP")
+			for k := range p.Out.Header {
+				if strings.HasPrefix(strings.ToLower(k), "x-evuios-ts-") {
+					delete(p.Out.Header, k)
+				}
+			}
 			p.Out.Header.Set("X-Forwarded-Proto", "http")
 			if p.In.TLS != nil {
 				p.Out.Header.Set("X-Forwarded-Proto", "https")
+			}
+			if auth, ok := p.In.Context().Value(tsProxyAuthKey{}).(tsProxyAuth); ok {
+				if auth.key != "" {
+					p.Out.Header.Set("X-EvuiOS-Ts-Key", auth.key)
+				}
+				if auth.peer != "" {
+					p.Out.Header.Set("X-EvuiOS-Ts-Peer", auth.peer)
+				}
 			}
 		},
 		Transport:     &http.Transport{DisableCompression: true, DisableKeepAlives: true, ResponseHeaderTimeout: 60 * time.Second},
@@ -155,6 +218,17 @@ func tailProxy(addr string) *httputil.ReverseProxy {
 	}
 }
 
+func readTsnetKey() string {
+	for _, p := range []string{at("tsnet.key"), filepath.Join(runRoot(), "tsnet.key")} {
+		if b, err := os.ReadFile(p); err == nil {
+			if k := strings.TrimSpace(string(b)); k != "" {
+				return k
+			}
+		}
+	}
+	return ""
+}
+
 func (r *tailRun) web(ln net.Listener, secure bool) {
 	proxy := tailProxy("127.0.0.1:" + strconv.Itoa(webPort))
 	srv := &http.Server{
@@ -163,12 +237,23 @@ func (r *tailRun) web(ln net.Listener, secure bool) {
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			owner, st := r.owner(req.RemoteAddr)
+			owner, peerName, st := r.ownerPeer(req.RemoteAddr)
 			if owner == "" || !tailHost(st, req.Host, secure) || req.Method == http.MethodConnect || req.URL.IsAbs() || !strings.HasPrefix(req.URL.Path, "/") {
 				http.Error(w, "请使用车主自己的 Tailscale 账号和车上的地址", 403)
 				return
 			}
-			proxy.ServeHTTP(w, req)
+			if strings.HasSuffix(req.URL.Path, "/api/screen/live") {
+				r.t.rememberViewer(peerName)
+			}
+			tsKey := readTsnetKey()
+			hostIP := req.RemoteAddr
+			if h, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+				hostIP = h
+			}
+			if ip, err := netip.ParseAddr(strings.Trim(hostIP, "[]")); err == nil {
+				hostIP = ip.Unmap().String()
+			}
+			proxy.ServeHTTP(w, withTsProxyAuth(req, tsKey, hostIP))
 		}),
 	}
 	if secure {

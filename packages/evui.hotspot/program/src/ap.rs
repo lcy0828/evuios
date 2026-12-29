@@ -4,7 +4,7 @@
 //! sharing toggle) and automatically rebuilds the AP after vehicle sleep/wake cycles.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use zbus::Connection;
 use crate::config::HotspotSettings;
 use crate::dhcp::{self, ClientLease, DhcpPool, SOFTAP_IPV4};
 use crate::firewall::{SOFTAP_IFACE, install_input_firewall, remove_input_firewall, run_cmd};
-use crate::radio;
+use crate::radio::{self, RadioDiagnostics};
 use crate::sim_share::{SimShareController, SimShareState};
 use crate::supplicant;
 
@@ -44,6 +44,7 @@ pub struct ApSnapshot {
     pub ap: ApState,
     pub sim_share: SimShareState,
     pub clients: Vec<ClientLease>,
+    pub radio: RadioDiagnostics,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +54,7 @@ enum StartError {
     #[error("{0}")]
     Unsupported(&'static str),
     #[error("没有可用于热点的空闲信道")]
-    NoChannel,
+    NoChannel(RadioDiagnostics),
     #[error("{0}")]
     Failed(String),
 }
@@ -78,6 +79,7 @@ pub async fn run(
 ) {
     let mut sim_share = SimShareController::new(journal_path);
     let share_flag = Arc::new(AtomicBool::new(false));
+    let cell_mtu = Arc::new(AtomicU16::new(0));
     let pool = Arc::new(Mutex::new(DhcpPool::new()));
     let (clients_tx, mut clients_rx) = watch::channel(Vec::<ClientLease>::new());
     let mut failures = 0usize;
@@ -90,12 +92,15 @@ pub async fn run(
         if !cfg.enabled {
             let share_st = sim_share.sync(false, false).await;
             share_flag.store(false, Ordering::Release);
+            cell_mtu.store(0, Ordering::Release);
             remove_everything().await;
+            pool.lock().unwrap().clear();
             clients_tx.send_replace(Vec::new());
             snapshot_tx.send_replace(ApSnapshot {
                 ap: ApState::Off,
                 sim_share: share_st,
                 clients: Vec::new(),
+                radio: RadioDiagnostics::default(),
             });
             tokio::select! {
                 r = settings_rx.changed() => { if r.is_err() { break; } }
@@ -107,10 +112,14 @@ pub async fn run(
         if let Err(why) = cfg.validate() {
             let share_st = sim_share.sync(false, false).await;
             share_flag.store(false, Ordering::Release);
+            cell_mtu.store(0, Ordering::Release);
+            pool.lock().unwrap().clear();
+            clients_tx.send_replace(Vec::new());
             snapshot_tx.send_replace(ApSnapshot {
                 ap: ApState::Waiting(why.to_owned()),
                 sim_share: share_st,
                 clients: Vec::new(),
+                radio: RadioDiagnostics::default(),
             });
             tokio::select! {
                 r = settings_rx.changed() => { if r.is_err() { break; } }
@@ -121,19 +130,29 @@ pub async fn run(
 
         let share_st = sim_share.sync(cfg.share_cellular, false).await;
         share_flag.store(false, Ordering::Release);
+        cell_mtu.store(0, Ordering::Release);
         snapshot_tx.send_replace(ApSnapshot {
             ap: ApState::Starting,
             sim_share: share_st,
             clients: Vec::new(),
+            radio: RadioDiagnostics::default(),
         });
 
         let mut wait = Duration::from_secs(RETRY_DELAYS[failures.min(RETRY_DELAYS.len() - 1)]);
-        match start_ap(&cfg).await {
-            Ok((live, sock, channel, freq_mhz)) => {
+        let started = tokio::select! {
+            res = start_ap(&cfg) => Some(res),
+            _ = stop.wait_for(|s| *s) => None,
+        };
+        let Some(start_result) = started else {
+            break;
+        };
+        match start_result {
+            Ok((live, sock, channel, freq_mhz, diag)) => {
                 let since = Instant::now();
                 let mut cur_share_req = cfg.share_cellular;
                 let mut cur_share = sim_share.sync(cur_share_req, true).await;
                 share_flag.store(cur_share.is_active(), Ordering::Release);
+                cell_mtu.store(if cur_share.is_active() { sim_share.cellular_mtu() } else { 0 }, Ordering::Release);
                 snapshot_tx.send_replace(ApSnapshot {
                     ap: ApState::Ready {
                         ssid: cfg.ssid.clone(),
@@ -143,12 +162,14 @@ pub async fn run(
                     },
                     sim_share: cur_share,
                     clients: clients_rx.borrow().clone(),
+                    radio: diag,
                 });
 
                 let dhcp_task = tokio::spawn(dhcp::serve(
                     sock,
                     pool.clone(),
                     share_flag.clone(),
+                    cell_mtu.clone(),
                     clients_tx.clone(),
                 ));
                 let mut share_tick = tokio::time::interval(Duration::from_secs(5));
@@ -187,12 +208,20 @@ pub async fn run(
                                 cur_share_req = next.share_cellular;
                                 cur_share = sim_share.sync(cur_share_req, true).await;
                                 share_flag.store(cur_share.is_active(), Ordering::Release);
+                                cell_mtu.store(
+                                    if cur_share.is_active() { sim_share.cellular_mtu() } else { 0 },
+                                    Ordering::Release,
+                                );
                                 snapshot_tx.send_modify(|s| s.sim_share = cur_share);
                             }
                         }
                         _ = share_tick.tick() => {
                             let next_st = sim_share.sync(cur_share_req, true).await;
                             share_flag.store(next_st.is_active(), Ordering::Release);
+                            cell_mtu.store(
+                                if next_st.is_active() { sim_share.cellular_mtu() } else { 0 },
+                                Ordering::Release,
+                            );
                             if next_st != cur_share {
                                 cur_share = next_st;
                                 snapshot_tx.send_modify(|s| s.sim_share = cur_share);
@@ -204,7 +233,9 @@ pub async fn run(
                 dhcp_task.abort();
                 let _ = sim_share.withdraw().await;
                 share_flag.store(false, Ordering::Release);
+                cell_mtu.store(0, Ordering::Release);
                 remove_everything().await;
+                pool.lock().unwrap().clear();
                 clients_tx.send_replace(Vec::new());
 
                 if *stop.borrow() {
@@ -222,15 +253,19 @@ pub async fn run(
                 };
             }
             Err(e) => {
-                let text = match &e {
+                let mut err_diag = RadioDiagnostics::default();
+                let text: String = match &e {
                     StartError::Unsupported(why) => {
                         tracing::error!("car hotspot unsupported: {why}");
                         let _ = sim_share.withdraw().await;
                         remove_everything().await;
+                        pool.lock().unwrap().clear();
+                        clients_tx.send_replace(Vec::new());
                         snapshot_tx.send_replace(ApSnapshot {
                             ap: ApState::Unsupported((*why).to_owned()),
                             sim_share: SimShareState::Off,
                             clients: Vec::new(),
+                            radio: RadioDiagnostics::default(),
                         });
                         tokio::select! {
                             r = settings_rx.changed() => { if r.is_err() { break; } }
@@ -238,9 +273,20 @@ pub async fn run(
                         }
                         continue;
                     }
-                    StartError::WifiOff => "车机 Wi-Fi 没有打开，打开后热点会自动恢复",
-                    StartError::NoChannel => "车机连接的 Wi-Fi 占用了不可共享的信道，换一个 Wi-Fi 或断开后会自动恢复",
-                    StartError::Failed(_) => "热点未能启动，正在重试",
+                    StartError::WifiOff => "车机 Wi-Fi 没有打开，打开后热点会自动恢复".to_owned(),
+                    StartError::NoChannel(d) => {
+                        err_diag = d.clone();
+                        if d.station_is_dfs {
+                            let wifi_name = d.station_ssid.as_deref().unwrap_or("当前 Wi-Fi");
+                            format!(
+                                "车机 Wi-Fi「{wifi_name}」占用了 DFS 雷达信道 {}（{} MHz），且本车无线芯片不支持跨信道并发；在设置里断开或改连非 DFS Wi-Fi 后将自动恢复 5 GHz 热点",
+                                d.station_channel, d.station_freq_mhz
+                            )
+                        } else {
+                            "车机连接的 Wi-Fi 占用了不可共享的信道，换一个 Wi-Fi 或断开后会自动恢复".to_owned()
+                        }
+                    }
+                    StartError::Failed(_) => "热点未能启动，正在重试".to_owned(),
                 };
                 match e {
                     StartError::WifiOff => wait = CHECK_INTERVAL,
@@ -249,10 +295,12 @@ pub async fn run(
                         failures += 1;
                     }
                 }
+                let share_st = sim_share.sync(cfg.share_cellular, false).await;
                 snapshot_tx.send_replace(ApSnapshot {
-                    ap: ApState::Waiting(text.to_owned()),
-                    sim_share: SimShareState::WaitingAp,
+                    ap: ApState::Waiting(text),
+                    sim_share: share_st,
                     clients: Vec::new(),
+                    radio: err_diag,
                 });
             }
         }
@@ -269,10 +317,14 @@ pub async fn run(
 }
 
 pub async fn describe_hardware() -> Result<String, String> {
+    if Path::new("/sys/bus/platform/devices/TCU0001:00").exists() {
+        return Err("这台车的 Wi-Fi 由独立通信模块管理，暂不支持车机虚拟热点".to_owned());
+    }
     let phy = wireless_phy().ok_or("未检测到无线网卡，或车机 Wi-Fi 已关闭")?;
-    let list = frequencies(&phy).await.map_err(|e| e.to_string())?;
+    let (list, diag) = frequencies(&phy).await.map_err(|e| e.to_string())?;
     Ok(format!(
-        "Hotspot supported=true phy={phy} iface={SOFTAP_IFACE} frequencies_mhz={list:?} subnet={SOFTAP_IPV4}/24"
+        "Hotspot supported=true phy={phy} iface={SOFTAP_IFACE} concurrent_channels={} station_dfs={} frequencies_mhz={list:?} subnet={SOFTAP_IPV4}/24",
+        diag.concurrent_channels, diag.station_is_dfs
     ))
 }
 
@@ -300,7 +352,9 @@ impl LiveAp {
     }
 }
 
-async fn start_ap(cfg: &HotspotSettings) -> Result<(LiveAp, tokio::net::UdpSocket, u8, u32), StartError> {
+async fn start_ap(
+    cfg: &HotspotSettings,
+) -> Result<(LiveAp, tokio::net::UdpSocket, u8, u32, RadioDiagnostics), StartError> {
     if Path::new("/sys/bus/platform/devices/TCU0001:00").exists() {
         return Err(StartError::Unsupported("这台车的 Wi-Fi 由独立通信模块管理，暂不支持车机虚拟热点"));
     }
@@ -309,14 +363,14 @@ async fn start_ap(cfg: &HotspotSettings) -> Result<(LiveAp, tokio::net::UdpSocke
     let owner = supplicant::owner(&bus).await?.ok_or(StartError::WifiOff)?;
     remove_everything().await;
 
-    let candidates = frequencies(&phy).await?;
+    let (candidates, diag) = frequencies(&phy).await?;
     install_input_firewall(cfg.carplay_port)
         .await
         .map_err(StartError::Failed)?;
-    let mut last = StartError::NoChannel;
+    let mut last = StartError::NoChannel(diag.clone());
     for freq in candidates {
         match start_on(cfg, &bus, &owner, &phy, freq).await {
-            Ok(live) => return Ok(live),
+            Ok((live, sock, channel, actual_freq)) => return Ok((live, sock, channel, actual_freq, diag)),
             Err(e) => {
                 tracing::warn!("no hotspot on {freq} MHz: {e}");
                 remove_interface(Some(&bus)).await;
@@ -328,17 +382,19 @@ async fn start_ap(cfg: &HotspotSettings) -> Result<(LiveAp, tokio::net::UdpSocke
     Err(last)
 }
 
-async fn frequencies(phy: &str) -> Result<Vec<u32>, StartError> {
+async fn frequencies(phy: &str) -> Result<(Vec<u32>, RadioDiagnostics), StartError> {
     let station = run_cmd("iw", &["dev", STATION_IFACE, "link"])
         .await
         .map_err(StartError::Failed)?;
     let info = run_cmd("iw", &["phy", phy, "info"])
         .await
         .map_err(StartError::Failed)?;
-    radio::plan(&station, &info).map_err(|e| match e {
+    let diag = radio::diagnose(&station, &info);
+    let list = radio::plan(&station, &info).map_err(|e| match e {
         radio::PlanError::NoConcurrency => StartError::Unsupported("这台车的 Wi-Fi 芯片不支持同时开启热点"),
-        radio::PlanError::NoChannel => StartError::NoChannel,
-    })
+        radio::PlanError::NoChannel => StartError::NoChannel(diag.clone()),
+    })?;
+    Ok((list, diag))
 }
 
 async fn start_on(

@@ -6,34 +6,77 @@
 <title>车机热点</title>
 <link rel="stylesheet" href="/sdk/v1/evuios.css">
 <style>
+  :root {
+    --hs-sub: color-mix(in srgb, var(--evui-text) 68%, var(--evui-muted));
+    --hs-warn-fg: color-mix(in srgb, var(--evui-warning) 78%, var(--evui-text));
+    --hs-ok-fg: color-mix(in srgb, var(--evui-success) 78%, var(--evui-text));
+    --hs-err-fg: color-mix(in srgb, var(--evui-danger) 82%, var(--evui-text));
+  }
   main { max-width: 1040px; margin: 0 auto; gap: 18px; }
+  .in-shell main { padding-top: 14px; }
   .hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 32px; align-items: center; padding: 28px 32px; }
   .hero-head { display: flex; align-items: center; gap: 12px; }
-  .hero h2 { margin: 0; font-size: 28px; line-height: 1.3; letter-spacing: .1px; }
-  .hero p { margin: 10px 0 0; font-size: 17px; line-height: 1.55; color: var(--evui-muted); }
-  .notice { color: var(--evui-warning) !important; }
+  .hero h2 { margin: 0; font-size: 28px; line-height: 1.3; letter-spacing: .1px; color: var(--evui-text); }
+  .hero p { margin: 10px 0 0; font-size: 17px; line-height: 1.55; color: var(--hs-sub); }
+  .notice { color: var(--hs-warn-fg) !important; font-weight: 600; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
   .actions .evui-btn { min-width: 152px; min-height: 52px; font-size: 17px; }
-  figure { margin: 0; width: 228px; padding: 14px; border-radius: var(--evui-radius-card); background: var(--evui-surface); border: 1px solid var(--evui-border); }
+  figure { margin: 0; width: 236px; padding: 14px; border-radius: var(--evui-radius-card); background: var(--evui-surface); border: 1px solid var(--evui-border); }
   #qr { display: block; width: 100%; background: #fff; border-radius: 12px; }
-  dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 12px 0 0; font-size: 15px; }
-  dt { color: var(--evui-muted); }
-  dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; user-select: text; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; margin: 12px 0 0; font-size: 15px; align-items: center; }
+  dt { color: var(--hs-sub); }
+  dd { margin: 0; font-weight: 650; color: var(--evui-text); overflow-wrap: anywhere; user-select: text; }
+  .pass-dd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .pass-toggle {
+    flex: none; min-height: 32px; padding: 0 10px; border-radius: 8px;
+    border: 1px solid var(--evui-border); background: var(--evui-card);
+    color: var(--evui-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
   .row-card { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; padding: 22px 26px; }
-  .row-card h3 { margin: 0; font-size: 20px; font-weight: 650; }
-  .row-card p { margin: 6px 0 0; font-size: 15px; color: var(--evui-muted); line-height: 1.5; }
-  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; margin-left: 10px; vertical-align: middle; background: var(--evui-card-active); color: var(--evui-muted); }
-  .badge.on { background: color-mix(in srgb, var(--evui-success) 16%, transparent); color: var(--evui-success); }
-  .badge.warn { background: color-mix(in srgb, var(--evui-warning) 16%, transparent); color: var(--evui-warning); }
+  .row-card h3 { margin: 0; font-size: 20px; font-weight: 650; color: var(--evui-text); }
+  .row-card p { margin: 6px 0 0; font-size: 15px; color: var(--hs-sub); line-height: 1.5; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    font-size: 13px; font-weight: 600; margin-left: 10px; vertical-align: middle;
+    background: var(--evui-card-active); color: var(--hs-sub); border: 1px solid var(--evui-border);
+  }
+  .badge.on {
+    background: color-mix(in srgb, var(--evui-success) 16%, var(--evui-surface));
+    border-color: color-mix(in srgb, var(--evui-success) 38%, var(--evui-border));
+    color: var(--hs-ok-fg);
+  }
+  .badge.warn {
+    background: color-mix(in srgb, var(--evui-warning) 16%, var(--evui-surface));
+    border-color: color-mix(in srgb, var(--evui-warning) 42%, var(--evui-border));
+    color: var(--hs-warn-fg);
+  }
   .edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
-  label { display: flex; flex-direction: column; gap: 8px; font-size: 15px; color: var(--evui-muted); }
-  input { font: inherit; font-size: 17px; min-height: 48px; padding: 10px 14px; border-radius: var(--evui-radius-btn); border: 1px solid var(--evui-border); background: var(--evui-surface); color: var(--evui-text); }
+  label { display: flex; flex-direction: column; gap: 8px; font-size: 15px; color: var(--hs-sub); font-weight: 500; }
+  .label-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .byte-count { font-size: 13px; color: var(--hs-sub); }
+  .byte-count.over { color: var(--hs-err-fg); font-weight: 700; }
+  .input-wrap { position: relative; display: flex; align-items: center; }
+  .input-wrap input { width: 100%; padding-right: 68px; }
+  .input-wrap .pass-toggle { position: absolute; right: 8px; min-height: 36px; padding: 0 12px; }
+  input {
+    font: inherit; font-size: 17px; min-height: 48px; padding: 10px 14px;
+    border-radius: var(--evui-radius-btn); border: 1px solid var(--evui-border);
+    background: var(--evui-surface); color: var(--evui-text);
+  }
+  input.invalid { border-color: var(--evui-danger); outline: 1px solid var(--evui-danger); }
+  .edit-err {
+    margin: 14px 0 0; padding: 10px 14px; border-radius: 10px;
+    background: color-mix(in srgb, var(--evui-danger) 12%, var(--evui-surface));
+    border: 1px solid color-mix(in srgb, var(--evui-danger) 40%, var(--evui-border));
+    color: var(--hs-err-fg); font-size: 14.5px; font-weight: 600;
+  }
   .device { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--evui-border); }
   .device:first-child { border-top: 0; padding-top: 0; }
-  .device b { font-size: 17px; }
-  .device small { display: block; color: var(--evui-muted); font-size: 14px; margin-top: 2px; }
+  .device b { font-size: 17px; color: var(--evui-text); }
+  .device small { display: block; color: var(--hs-sub); font-size: 14px; margin-top: 2px; }
+  .muted-note { color: var(--hs-sub); }
   [hidden] { display: none !important; }
-  @media (max-width: 760px) { .hero { grid-template-columns: 1fr; padding: 20px; } .edit-grid { grid-template-columns: 1fr; } figure { width: 100%; max-width: 248px; margin: 0 auto; } }
+  @media (max-width: 760px) { .hero { grid-template-columns: 1fr; padding: 20px; } .edit-grid { grid-template-columns: 1fr; } figure { width: 100%; max-width: 256px; margin: 0 auto; } }
 </style>
 </head>
 <body>
@@ -50,9 +93,24 @@
       </div>
     </div>
     <figure id="qr-box" hidden>
-      <svg id="qr" role="img" aria-label="车机热点二维码"><path/></svg>
-      <dl><dt>名称</dt><dd id="ssid"></dd><dt>密码</dt><dd id="pass" class="evui-num"></dd></dl>
+      <svg id="qr" role="img" aria-label="车机热点二维码"><path fill="#000"/></svg>
+      <dl>
+        <dt>名称</dt><dd id="ssid"></dd>
+        <dt>密码</dt>
+        <dd class="pass-dd">
+          <span id="pass" class="evui-num"></span>
+          <button type="button" id="toggle-pass-view" class="pass-toggle">显示</button>
+        </dd>
+      </dl>
     </figure>
+  </section>
+
+  <section class="evui-card row-card" id="dfs-card" hidden style="border-color: color-mix(in srgb, var(--evui-warning) 55%, var(--evui-border));">
+    <div class="evui-grow">
+      <h3><span id="dfs-title">车机 Wi-Fi 处于 DFS 雷达信道</span> <span class="badge warn" id="dfs-badge">DFS</span></h3>
+      <p id="dfs-desc"></p>
+    </div>
+    <button id="open-wifi-mgr" class="evui-btn evui-btn-primary">前往 Wi-Fi 管理一键避让</button>
   </section>
 
   <section class="evui-card row-card" id="share-card">
@@ -64,11 +122,24 @@
   </section>
 
   <section class="evui-card" id="edit-card" hidden style="padding: 24px 28px;">
-    <h3 style="margin:0; font-size:21px;">修改热点名称和密码</h3>
+    <h3 style="margin:0; font-size:21px; color:var(--evui-text);">修改热点名称和密码</h3>
     <div class="edit-grid">
-      <label>热点名称（1–32 字符）<input id="in-ssid" maxlength="32" autocomplete="off"></label>
-      <label>热点密码（8–63 位 ASCII）<input id="in-pass" maxlength="63" autocomplete="off"></label>
+      <label for="in-ssid">
+        <span class="label-head">
+          <span>热点名称（1–32 字节 UTF-8）</span>
+          <span id="ssid-bytes" class="byte-count evui-num">0 / 32 字节</span>
+        </span>
+        <input id="in-ssid" maxlength="32" autocomplete="off">
+      </label>
+      <label for="in-pass">
+        <span class="label-head"><span>热点密码（8–63 位 ASCII）</span></span>
+        <div class="input-wrap">
+          <input id="in-pass" type="password" maxlength="63" autocomplete="off">
+          <button type="button" id="toggle-in-pass" class="pass-toggle">显示</button>
+        </div>
+      </label>
     </div>
+    <p id="edit-err" class="edit-err" role="alert" hidden></p>
     <div class="actions">
       <button id="save-wifi" class="evui-btn evui-btn-primary">保存并生效</button>
       <button id="rand-pass" class="evui-btn">随机生成密码</button>
@@ -77,18 +148,105 @@
   </section>
 
   <section class="evui-card" id="devices-card" style="padding: 22px 28px;">
-    <h3 style="margin:0 0 12px; font-size:21px;">已连接设备（<span id="dev-count">0</span>）</h3>
+    <h3 style="margin:0 0 12px; font-size:21px; color:var(--evui-text);">已连接设备（<span id="dev-count">0</span>）</h3>
     <div id="devices"></div>
   </section>
 
   <footer class="evui-row evui-wrap">
-    <p class="evui-muted evui-small evui-grow">此热点独立运行，同时自动供「EVUI 投屏」与无线 CarPlay 复用；关闭投屏不会中断热点上网。</p>
+    <p class="muted-note evui-small evui-grow">此热点独立运行，同时自动供「EVUI 投屏」与无线 CarPlay 复用；关闭投屏不会中断热点上网。</p>
     <button id="restart-svc" class="evui-btn evui-btn-quiet">重启热点服务</button>
   </footer>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
+const utf8Enc = new TextEncoder();
+document.documentElement.classList.toggle('in-shell', window.parent !== window);
+
 let latest = null, drawn = '', editing = false, busy = false;
+let showSummaryPass = false, localErrorUntil = 0;
+
+function showLocalError(msg) {
+  localErrorUntil = Date.now() + 6000;
+  $('notice').textContent = msg;
+  $('notice').hidden = false;
+}
+
+function clearLocalError() {
+  localErrorUntil = 0;
+}
+
+function setBusy(on) {
+  busy = on;
+  for (const id of ['toggle-ap', 'toggle-edit', 'toggle-share', 'save-wifi', 'rand-pass', 'restart-svc']) {
+    const el = $(id);
+    if (el) el.disabled = on;
+  }
+}
+
+function renderSummaryPass() {
+  const raw = (latest && latest.passphrase) || '';
+  $('pass').textContent = !raw ? '' : (showSummaryPass ? raw : '••••••');
+  $('toggle-pass-view').textContent = showSummaryPass ? '隐藏' : '显示';
+  $('toggle-pass-view').hidden = !raw;
+}
+
+function setEditPassVisible(visible) {
+  $('in-pass').type = visible ? 'text' : 'password';
+  $('toggle-in-pass').textContent = visible ? '隐藏' : '显示';
+}
+
+function ssidByteLen(val) {
+  return utf8Enc.encode(val).length;
+}
+
+function updateSsidCounter() {
+  const val = $('in-ssid').value;
+  const len = ssidByteLen(val);
+  const counter = $('ssid-bytes');
+  counter.textContent = `${len} / 32 字节`;
+  counter.classList.toggle('over', len > 32);
+  if (len >= 1 && len <= 32 && val === val.trim()) $('in-ssid').classList.remove('invalid');
+}
+
+function validateWifiInputs() {
+  const ssid = $('in-ssid').value;
+  const pass = $('in-pass').value;
+  const bytes = ssidByteLen(ssid);
+  $('in-ssid').classList.remove('invalid');
+  $('in-pass').classList.remove('invalid');
+
+  if (bytes < 1) {
+    $('in-ssid').classList.add('invalid');
+    return { ok: false, target: 'in-ssid', msg: '热点名称不能为空（需为 1–32 字节）。' };
+  }
+  if (ssid !== ssid.trim()) {
+    $('in-ssid').classList.add('invalid');
+    return { ok: false, target: 'in-ssid', msg: '名称或密码首尾不能包含空格' };
+  }
+  if (bytes > 32) {
+    $('in-ssid').classList.add('invalid');
+    return { ok: false, target: 'in-ssid', msg: `热点名称超出长度限制：当前 ${bytes} 字节，最多允许 32 字节（中文每个字占 3 字节）。` };
+  }
+  if (/[\x00-\x1f\x7f]/.test(ssid)) {
+    $('in-ssid').classList.add('invalid');
+    return { ok: false, target: 'in-ssid', msg: '热点名称不能包含控制字符。' };
+  }
+  if (pass !== pass.trim()) {
+    $('in-pass').classList.add('invalid');
+    return { ok: false, target: 'in-pass', msg: '名称或密码首尾不能包含空格' };
+  }
+  if (pass.length < 8 || pass.length > 63 || !/^[\x20-\x7e]+$/.test(pass)) {
+    $('in-pass').classList.add('invalid');
+    return { ok: false, target: 'in-pass', msg: '热点密码需为 8–63 位英文、数字或常见半角符号（ASCII）。' };
+  }
+  return { ok: true, ssid, passphrase: pass };
+}
+
+function showEditError(msg) {
+  const el = $('edit-err');
+  el.textContent = msg || '';
+  el.hidden = !msg;
+}
 
 function drawQr(rows) {
   if (!rows || rows === drawn) return;
@@ -102,18 +260,21 @@ function drawQr(rows) {
 }
 
 async function send(req) {
-  busy = true;
+  if (busy) return false;
+  clearLocalError();
+  setBusy(true);
   try {
     await evuios.call('files.write', { path: 'request.json', base64: btoa(unescape(encodeURIComponent(JSON.stringify(req)))) });
     for (const ms of [350, 700, 1200]) {
       await new Promise((r) => setTimeout(r, ms));
       await refresh();
     }
+    return true;
   } catch (e) {
-    $('notice').textContent = '操作失败：' + e.message;
-    $('notice').hidden = false;
+    showLocalError('操作失败：' + e.message);
+    return false;
   } finally {
-    busy = false;
+    setBusy(false);
   }
 }
 
@@ -123,25 +284,69 @@ function render(data) {
   latest = s;
 
   if (!running) {
+    editing = false;
+    $('ap-dot').className = 'evui-dot';
     $('title').textContent = '车机热点服务未启动';
-    $('message').textContent = data.reason || '点击下方按钮启动车机热点服务。';
+    $('message').textContent = (data && data.reason) || '点击下方按钮启动车机热点服务。';
+    if (Date.now() >= localErrorUntil) {
+      $('notice').textContent = '';
+      $('notice').hidden = true;
+    }
+    $('toggle-ap').hidden = false;
     $('toggle-ap').textContent = '启动服务';
-    $('toggle-ap').onclick = async () => { await evuios.call('native.control', { action: 'start' }); await refresh(); };
+    $('toggle-ap').className = 'evui-btn evui-btn-primary';
+    $('toggle-ap').onclick = async () => {
+      if (busy) return;
+      clearLocalError();
+      setBusy(true);
+      try { await evuios.call('native.control', { action: 'start' }); await refresh(); }
+      catch (e) { showLocalError('启动失败：' + e.message); }
+      finally { setBusy(false); }
+    };
     $('qr-box').hidden = true;
+    $('dfs-card').hidden = true;
     $('toggle-edit').hidden = true;
+    $('edit-card').hidden = true;
     $('share-card').hidden = true;
+    $('devices-card').hidden = true;
     return;
   }
 
-  $('toggle-edit').hidden = false;
-  $('share-card').hidden = false;
+  const unsupported = s.state === 'failed';
+  if (unsupported) {
+    editing = false;
+    $('edit-card').hidden = true;
+    $('dfs-card').hidden = true;
+  }
+  $('toggle-ap').hidden = unsupported;
+  $('toggle-edit').hidden = unsupported;
+  $('share-card').hidden = unsupported;
+  $('devices-card').hidden = unsupported;
 
   const titleMap = { ready: '车机热点已开启', starting: '正在启动车机热点…', waiting: '等待车机 Wi-Fi 就绪', off: '车机热点已关闭', failed: '当前车机不支持热点' };
   $('ap-dot').className = 'evui-dot ' + (s.state === 'ready' ? 'ok' : s.state === 'starting' || s.state === 'waiting' ? 'warn' : s.state === 'failed' ? 'danger' : '');
   $('title').textContent = titleMap[s.state] || '车机热点';
   $('message').textContent = s.message || '';
-  $('notice').textContent = s.notice || '';
-  $('notice').hidden = !s.notice;
+  if (Date.now() >= localErrorUntil) {
+    $('notice').textContent = s.notice || '';
+    $('notice').hidden = !s.notice;
+  }
+
+  if (unsupported) {
+    $('qr-box').hidden = true;
+    return;
+  }
+
+  const showDfs = Boolean(s.station_is_dfs && (s.degraded_to_24g || s.state === 'waiting'));
+  $('dfs-card').hidden = !showDfs;
+  if (showDfs) {
+    const wifiName = s.station_ssid || '当前车机 Wi-Fi';
+    $('dfs-badge').textContent = `信道 ${s.station_channel || '-'} (DFS)`;
+    $('dfs-title').textContent = s.state === 'waiting' ? 'DFS 信道导致热点暂无法并发启动' : '热点已因 DFS 信道自动降频为 2.4 GHz';
+    $('dfs-desc').textContent = s.state === 'waiting'
+      ? `「${wifiName}」位于 DFS 雷达信道 ${s.station_channel}（${s.station_frequency_mhz} MHz），且本车无线芯片仅支持单信道并发；断开或切换非 DFS Wi-Fi 后将自动恢复 5 GHz 热点。`
+      : `「${wifiName}」位于 DFS 雷达信道 ${s.station_channel}（${s.station_frequency_mhz} MHz），已自动回落 2.4 GHz；如需满速 5 GHz，请在设置「网络与设备」中断开或改连 36–48 / 149–165 信道 Wi-Fi。`;
+  }
 
   $('toggle-ap').textContent = s.enabled ? '关闭热点' : '开启热点';
   $('toggle-ap').className = `evui-btn ${s.enabled ? '' : 'evui-btn-primary'}`;
@@ -152,7 +357,7 @@ function render(data) {
   if (hasQr) {
     drawQr(s.qr);
     $('ssid').textContent = s.ssid || '';
-    $('pass').textContent = s.passphrase || '';
+    renderSummaryPass();
   }
 
   const badge = $('share-badge');
@@ -167,7 +372,7 @@ function render(data) {
   $('dev-count').textContent = String(clients.length);
   const box = $('devices');
   if (!clients.length) {
-    box.innerHTML = '<p class="evui-muted" style="margin:0;">暂无设备连入热点。</p>';
+    box.innerHTML = '<p class="muted-note" style="margin:0;">暂无设备连入热点。</p>';
   } else {
     box.replaceChildren(...clients.map((c) => {
       const row = document.createElement('div');
@@ -187,28 +392,91 @@ function render(data) {
   }
 }
 
+$('toggle-pass-view').onclick = () => {
+  showSummaryPass = !showSummaryPass;
+  renderSummaryPass();
+};
+$('toggle-in-pass').onclick = () => {
+  setEditPassVisible($('in-pass').type === 'password');
+};
+$('in-ssid').oninput = () => {
+  updateSsidCounter();
+  if (!$('edit-err').hidden) {
+    const check = validateWifiInputs();
+    if (check.ok) showEditError('');
+  }
+};
+$('in-pass').oninput = () => {
+  $('in-pass').classList.remove('invalid');
+  if (!$('edit-err').hidden) {
+    const check = validateWifiInputs();
+    if (check.ok) showEditError('');
+  }
+};
+
+$('open-wifi-mgr').onclick = () => {
+  if (window.parent !== window) {
+    window.parent.postMessage({ type: 'evuios:settings', section: 'wifi' }, '*');
+  } else {
+    location.href = '/settings#wifi';
+  }
+};
 $('toggle-edit').onclick = () => {
   editing = !editing;
   $('edit-card').hidden = !editing;
   if (editing && latest) {
     $('in-ssid').value = latest.ssid || '';
     $('in-pass').value = latest.passphrase || '';
+    $('in-ssid').classList.remove('invalid');
+    $('in-pass').classList.remove('invalid');
+    setEditPassVisible(false);
+    showEditError('');
+    updateSsidCounter();
   }
 };
-$('cancel-edit').onclick = () => { editing = false; $('edit-card').hidden = true; };
-$('save-wifi').onclick = async () => {
+$('cancel-edit').onclick = () => {
   editing = false;
   $('edit-card').hidden = true;
-  await send({ do: 'update_wifi', ssid: $('in-ssid').value, passphrase: $('in-pass').value });
+  showEditError('');
+};
+$('save-wifi').onclick = async () => {
+  if (busy) return;
+  const check = validateWifiInputs();
+  if (!check.ok) {
+    showEditError(check.msg);
+    $(check.target).focus();
+    return;
+  }
+  showEditError('');
+  const ok = await send({ do: 'update_wifi', ssid: check.ssid, passphrase: check.passphrase });
+  if (ok) {
+    editing = false;
+    $('edit-card').hidden = true;
+  } else {
+    showEditError('保存热点配置失败，请重试。');
+  }
 };
 $('rand-pass').onclick = async () => {
-  editing = false;
-  $('edit-card').hidden = true;
-  await send({ do: 'regenerate_password' });
+  if (busy) return;
+  showEditError('');
+  const ok = await send({ do: 'regenerate_password' });
+  if (ok) {
+    editing = false;
+    $('edit-card').hidden = true;
+  }
 };
 $('restart-svc').onclick = async () => {
-  await evuios.call('native.control', { action: 'restart' });
-  await refresh();
+  if (busy) return;
+  clearLocalError();
+  setBusy(true);
+  try {
+    await evuios.call('native.control', { action: 'restart' });
+    await refresh();
+  } catch (e) {
+    showLocalError('重启失败：' + e.message);
+  } finally {
+    setBusy(false);
+  }
 };
 
 async function refresh() {

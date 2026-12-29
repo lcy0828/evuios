@@ -81,7 +81,7 @@ pub async fn run(service: Arc<VehicleService>, root: PathBuf, read_only: bool, w
     let mut told = String::new();
     loop {
         let since = Instant::now();
-        if !service.is_connected()
+        if !service.has_bus_link()
             && let Err(e) = report(&service, &root, read_only, &which).await
         {
             // The same every few seconds would only fill the log.
@@ -109,6 +109,7 @@ async fn report(service: &Arc<VehicleService>, root: &Path, read_only: bool, whi
         has: BTreeSet::new(),
         said: BTreeMap::new(),
         dark_since: None,
+        was_supplement: false,
         vin: vin(&root.join("var/etc/vin")),
     };
     car.find(4).await?;
@@ -133,6 +134,7 @@ async fn report(service: &Arc<VehicleService>, root: &Path, read_only: bool, whi
                     (car.table, car.model) = which();
                     car.has.clear();
                     car.said.clear();
+                    car.dark_since = None;
                     car.find(4).await?;
                     vec![car.hello()]
                 } else {
@@ -141,7 +143,11 @@ async fn report(service: &Arc<VehicleService>, root: &Path, read_only: bool, whi
             }
             _ = turns.tick() => {
                 turn += 1;
-                car.look(turn).await?
+                if service.has_native_plugin() {
+                    car.look_supplement(service, turn).await?
+                } else {
+                    car.look(turn).await?
+                }
             }
         };
     }
@@ -162,6 +168,7 @@ struct Car {
     /// What each of [`READS`] was the last time.
     said: BTreeMap<&'static str, Option<String>>,
     dark_since: Option<Instant>,
+    was_supplement: bool,
     vin: String,
 }
 
@@ -235,7 +242,7 @@ impl Car {
         }
         signals.sort_unstable();
         signals.dedup();
-        json!({"type": "hello", "table": self.table, "source": "bus", "frame": self.model.frame, "missing": missing, "actions": actions, "signals": signals})
+        json!({"type": "hello", "table": self.table, "source": "bus", "frame": self.model.frame, "missing": missing, "actions": actions, "signals": signals, "raw": true})
     }
 
     /// `None` for what the car does not know itself.
@@ -254,16 +261,25 @@ impl Car {
 
     async fn look(&mut self, turn: u32) -> Result<Vec<Value>> {
         let mut tell = Vec::new();
+        let resumed_primary = std::mem::replace(&mut self.was_supplement, false);
+        if resumed_primary {
+            // Discard stale pre-native cache so failover reads all fresh values immediately.
+            self.said.clear();
+        }
         if turn.is_multiple_of(MISSING) && self.find(1).await? {
             tell.push(self.hello());
         }
         let is_known = |what| self.said.get(what).is_some_and(Option::is_some);
-        if turn > 1 && !is_known("gear") && !turn.is_multiple_of(ASLEEP) {
+        if !resumed_primary && turn > 1 && !is_known("gear") && !turn.is_multiple_of(ASLEEP) {
             return Ok(tell);
         }
-        let all = turn == 1 || turn.is_multiple_of(REST);
-        let mut wanted: Vec<(&'static str, String)> =
-            READS.iter().filter(|w| all || matches!(**w, "gear" | "speed")).filter_map(|w| Some((*w, self.name(w)?.to_owned()))).collect();
+        let all = resumed_primary || turn == 1 || turn.is_multiple_of(REST);
+        let check_wake = self.dark_since.is_some();
+        let mut wanted: Vec<(&'static str, String)> = READS
+            .iter()
+            .filter(|w| all || matches!(**w, "gear" | "speed") || (check_wake && **w == "display"))
+            .filter_map(|w| Some((*w, self.name(w)?.to_owned())))
+            .collect();
         if all && self.has.contains(SENTRY) {
             wanted.push(("sentry", SENTRY.into()));
         }
@@ -295,8 +311,24 @@ impl Car {
         self.said.extend(wanted.into_iter().map(|(what, _)| what).zip(now));
 
         let said = |what: &str| self.said.get(what).and_then(Option::as_deref);
-        let on = said("display").and_then(lit);
-        self.dark_since = if on == Some(false) { self.dark_since.or_else(|| Some(Instant::now())) } else { None };
+        let raw_on = said("display").and_then(lit);
+        // When the display already turned off (`dark_since.is_some()`) and the bus later falls asleep
+        // (`CD_displayState` reports `<invalid>` -> `raw_on == None`), keep `display_on = Some(false)`
+        // instead of reverting to `None` (which `power.rs` would misinterpret as waking up!).
+        let on = match raw_on {
+            Some(true) => {
+                self.dark_since = None;
+                Some(true)
+            }
+            Some(false) => {
+                if self.dark_since.is_none() {
+                    self.dark_since = Some(Instant::now());
+                }
+                Some(false)
+            }
+            None if self.dark_since.is_some() => Some(false),
+            None => None,
+        };
         let degrees = |what| (said(what).and_then(number).unwrap_or(0.0) * 1e6).round() as i64;
         let mut extended = serde_json::Map::new();
         for spec in VEHICLE_SIGNALS {
@@ -337,6 +369,69 @@ impl Car {
             "lon_e6": degrees("longitude"),
             "ui_popup": ui_popup,
             "driver_alert": driver_alert,
+            "extended": extended,
+        }));
+        Ok(tell)
+    }
+
+    /// Low-frequency companion sampling while the native QtCar plugin owns 250ms primary telemetry:
+    /// avoids duplicate D-Bus polling for core signals (`gear`/`speed`) and pauses while display is off.
+    async fn look_supplement(&mut self, service: &VehicleService, turn: u32) -> Result<Vec<Value>> {
+        self.was_supplement = true;
+        let mut tell = Vec::new();
+        let snap = service.snapshot();
+        let asleep = snap.display_on == Some(false) || (snap.display_on.is_none() && snap.gear.is_none());
+        if asleep {
+            return Ok(tell);
+        }
+        if turn.is_multiple_of(MISSING) && self.find(1).await? {
+            tell.push(self.hello());
+        }
+        if !turn.is_multiple_of(REST) {
+            return Ok(tell);
+        }
+        let mut wanted: Vec<(&'static str, String)> = Vec::new();
+        if self.has.contains(SENTRY) {
+            wanted.push(("sentry", SENTRY.into()));
+        }
+        for spec in VEHICLE_SIGNALS {
+            if matches!(spec.id, "gear" | "speed" | "soc" | "day_mode" | "display_on" | "parked") {
+                continue;
+            }
+            let Some(rk) = spec.read_key else { continue };
+            if wanted.iter().any(|(k, _)| *k == rk) {
+                continue;
+            }
+            if let Some(sig) = self.name(rk) {
+                wanted.push((rk, sig.to_owned()));
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(tell);
+        }
+        let now = self.read(&wanted.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>()).await?;
+        self.said.extend(wanted.into_iter().map(|(what, _)| what).zip(now));
+        let said = |what: &str| self.said.get(what).and_then(Option::as_deref);
+        let mut extended = serde_json::Map::new();
+        for spec in VEHICLE_SIGNALS {
+            if matches!(spec.id, "gear" | "speed" | "soc" | "day_mode" | "display_on" | "parked") {
+                continue;
+            }
+            if let Some(rk) = spec.read_key
+                && let Some(raw) = said(rk)
+                && let Some(val) = parse_extended(spec, raw)
+            {
+                extended.insert(spec.id.to_owned(), val);
+            }
+        }
+        if let Some(raw_doors) = said("door_state")
+            && let Some(open) = says(raw_doors, "&32")
+        {
+            extended.insert("rear_trunk_open".to_owned(), json!(open));
+        }
+        tell.push(json!({
+            "type": "supplement",
+            "sentry": said("sentry").map(is_watching),
             "extended": extended,
         }));
         Ok(tell)
@@ -421,7 +516,11 @@ impl Car {
 
     async fn read_raw_one(&mut self, name: &str) -> Result<Option<String>> {
         let said = self.ask("get_data_value", &[&[name]]).await?;
-        Ok(said.into_iter().next().and_then(|a| a.yes.then_some(a.text)))
+        Ok(said
+            .into_iter()
+            .next()
+            .and_then(|a| a.yes.then_some(a.text))
+            .filter(|t| !matches!(t.as_str(), "" | "<invalid>" | "@invalid" | HIDDEN)))
     }
 
     async fn raw_read(&mut self, names: &[String]) -> Result<Vec<RawReading>> {
@@ -887,6 +986,26 @@ mod tests {
         assert_eq!(b.signals.lock().unwrap().calls, calls, "nobody asks twice");
         drop(plugin);
         b.until("parked again", |v| v.is_parked()).await;
+    }
+
+    #[tokio::test]
+    async fn native_plugin_and_system_bus_cooperate_for_raw_signals_and_sentry() {
+        let b = Bench::new(&[(SENTRY, "Off"), (SENTRY_REFUSED, ""), ("HVAC_fanSpeed", "3"), ("VAPI_lowVoltageBatteryVoltage", "15.5")]);
+        b.until("parked", |v| v.is_parked()).await;
+        let mut plugin = UnixStream::connect(b.dir.join("v.sock")).await.unwrap();
+        let hello = json!({"type": "hello", "table": 3, "source": "builtin", "frame": [0, 0, 1200, 800], "missing": [], "actions": ["open_rear_trunk"]});
+        let telem = json!({"type": "telemetry", "gear": "park", "speed_kph": 0, "battery_soc_percent": 80, "day_mode": true, "display_on": true});
+        plugin.write_all(format!("{hello}\n{telem}\n").as_bytes()).await.unwrap();
+        b.until("native hello", |v| v.hello().is_some_and(|h| h.source == "builtin")).await;
+
+        // Steering wheel comes from native, while sentry + raw read/write + 12-category extended signals still work via bus!
+        assert_eq!(b.service.unavailable("media.keys"), None);
+        assert_eq!(b.service.unavailable("vehicle.body.sentry_on"), None);
+        let vals = b.service.raw_read(&["HVAC_fanSpeed".into()]).await.unwrap();
+        assert_eq!(vals[0].value.as_deref(), Some("3"));
+        let w = b.service.raw_write("evuios:mode", "HVAC_fanSpeed", "6").await;
+        assert_eq!(w.outcome, Outcome::Confirmed);
+        assert_eq!(b.service.body("sentry_on").await, Outcome::Written);
     }
 
     #[tokio::test]

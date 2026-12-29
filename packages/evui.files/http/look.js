@@ -160,26 +160,219 @@ export function edit() {
   if (!t || t.text === null || !t.whole || editing) return;
   const start = t.text.replaceAll('\r\n', '\n');
   let saved = start, mark = t.mark, encoding = t.encoding, lines = 0;
+  const undoStack = [{ value: start, sel: 0 }];
+  let undoIdx = 0;
+
   const area = h('textarea', { value: start, spellcheck: false, autocomplete: 'off', 'aria-label': '内容' });
   area.setAttribute('autocapitalize', 'off');
   const nums = h('pre.nums'), state = h('small');
   const save = h('button.evui-btn.evui-btn-primary', { onclick: () => write() }, '保存');
   const wrap = h('button.tool', { 'aria-label': '自动换行', title: '自动换行', onclick: () => { box.classList.toggle('is-wrapped'); } }, icon('wrap'));
-  const box = editing = h('div.editor.card', h('div.bar', h('button.evui-btn', { onclick: () => leave() }, '完成'), h('span.title', h('b', shown(me.e.name)), state), wrap, save), h('div.paper', nums, area));
+
+  // 编辑器内联查找栏（支持 Ctrl+F 与触控栏按钮）
+  const findInput = h('input.evui-input', { type: 'search', placeholder: '查找内容…', spellcheck: false, autocomplete: 'off', 'aria-label': '在文件中查找' });
+  const findCount = h('span.find-count');
+  let matches = [], matchIdx = -1, lastFindQuery = '', jumpedQuery = '';
+  function scrollToMatch(s, e) {
+    const beforeLines = area.value.slice(0, s).split('\n').length - 1;
+    const lineH = parseFloat(getComputedStyle(area).lineHeight) || 26;
+    area.scrollTop = Math.max(0, beforeLines * lineH - area.clientHeight / 3);
+    nums.style.transform = `translateY(${-area.scrollTop}px)`;
+    if (document.activeElement !== findInput) area.setSelectionRange(s, e);
+  }
+  function updateMatches(jump = false) {
+    const q = findInput.value;
+    const queryChanged = q !== lastFindQuery;
+    lastFindQuery = q;
+    if (queryChanged) jumpedQuery = '';
+    matches = [];
+    if (q) {
+      const hay = area.value.toLowerCase(), needle = q.toLowerCase();
+      let pos = 0;
+      while (pos <= hay.length - needle.length) {
+        const idx = hay.indexOf(needle, pos);
+        if (idx < 0) break;
+        matches.push([idx, idx + needle.length]);
+        pos = idx + Math.max(1, needle.length);
+      }
+    }
+    if (!matches.length) {
+      matchIdx = -1;
+      findCount.textContent = q ? '无匹配' : '';
+      return;
+    }
+    if (queryChanged || jump || matchIdx < 0 || matchIdx >= matches.length) {
+      const cur = area.selectionStart || 0;
+      const next = matches.findIndex(([s]) => s >= cur);
+      matchIdx = next >= 0 ? next : 0;
+    }
+    findCount.textContent = `${matchIdx + 1} / ${matches.length}`;
+    if (jump) selectMatch(matchIdx);
+  }
+  function selectMatch(idx, { keepFindFocus = false } = {}) {
+    if (!matches.length) return;
+    matchIdx = (idx + matches.length) % matches.length;
+    jumpedQuery = findInput.value;
+    const [s, e] = matches[matchIdx];
+    findCount.textContent = `${matchIdx + 1} / ${matches.length}`;
+    scrollToMatch(s, e);
+    if (keepFindFocus && document.activeElement !== findInput) {
+      findInput.focus({ preventScroll: true });
+    }
+  }
+  function toggleFind(force) {
+    const open = force ?? findBar.hidden;
+    findBar.hidden = !open;
+    findKeyBtn.classList.toggle('is-on', open);
+    if (open) {
+      const sel = area.value.slice(area.selectionStart, area.selectionEnd);
+      if (sel && !sel.includes('\n')) findInput.value = sel;
+      updateMatches(false);
+      findInput.focus();
+      findInput.select();
+    } else {
+      area.focus({ preventScroll: true });
+      if (matchIdx >= 0 && matches[matchIdx]) {
+        const [s, e] = matches[matchIdx];
+        area.setSelectionRange(s, e);
+      }
+    }
+  }
+  findInput.oninput = () => updateMatches(false);
+  findInput.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const firstJump = jumpedQuery !== findInput.value && matchIdx >= 0;
+      const nextIdx = firstJump ? (e.shiftKey ? matchIdx - 1 : matchIdx) : matchIdx + (e.shiftKey ? -1 : 1);
+      selectMatch(nextIdx, { keepFindFocus: true });
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      toggleFind(false);
+    }
+  };
+  const findBar = h('div.editor-find', { hidden: true },
+    findInput,
+    findCount,
+    h('button.evui-btn', { type: 'button', onclick: () => selectMatch(matchIdx - 1) }, '上一个'),
+    h('button.evui-btn', { type: 'button', onclick: () => selectMatch(matchIdx + 1) }, '下一个'),
+    h('button.tool', { type: 'button', 'aria-label': '关闭查找', onclick: () => toggleFind(false) }, icon('close', 20)));
+
+  function pushUndo() {
+    const cur = undoStack[undoIdx];
+    if (cur && cur.value === area.value) return;
+    undoStack.splice(undoIdx + 1);
+    undoStack.push({ value: area.value, sel: area.selectionStart });
+    if (undoStack.length > 150) undoStack.shift();
+    undoIdx = undoStack.length - 1;
+  }
+  function doUndo() {
+    if (undoIdx > 0) {
+      undoIdx -= 1;
+      const snap = undoStack[undoIdx];
+      area.value = snap.value;
+      area.focus();
+      area.setSelectionRange(snap.sel, snap.sel);
+      draw(false);
+    } else {
+      toast('已经是最早的内容');
+    }
+  }
+  function insertText(str) {
+    area.focus();
+    const s = area.selectionStart ?? area.value.length;
+    const e = area.selectionEnd ?? s;
+    area.setRangeText(str, s, e, 'end');
+    draw(true);
+  }
+  function moveCaret(dir) {
+    area.focus();
+    const val = area.value;
+    let pos = area.selectionEnd ?? 0;
+    if (dir === 'left') pos = Math.max(0, (area.selectionStart ?? 0) - 1);
+    else if (dir === 'right') pos = Math.min(val.length, pos + 1);
+    else if (dir === 'home') {
+      const nl = val.lastIndexOf('\n', Math.max(0, (area.selectionStart ?? 0) - 1));
+      pos = nl + 1;
+    } else if (dir === 'end') {
+      const nl = val.indexOf('\n', pos);
+      pos = nl < 0 ? val.length : nl;
+    } else if (dir === 'up' || dir === 'down') {
+      const curStart = area.selectionStart ?? 0;
+      const lineStart = val.lastIndexOf('\n', Math.max(0, curStart - 1)) + 1;
+      const col = curStart - lineStart;
+      if (dir === 'up') {
+        if (lineStart === 0) pos = 0;
+        else {
+          const prevEnd = lineStart - 1;
+          const prevStart = val.lastIndexOf('\n', Math.max(0, prevEnd - 1)) + 1;
+          pos = Math.min(prevEnd, prevStart + col);
+        }
+      } else {
+        const curEnd = val.indexOf('\n', curStart);
+        if (curEnd < 0) pos = val.length;
+        else {
+          const nextStart = curEnd + 1;
+          const nextEnd = val.indexOf('\n', nextStart);
+          pos = Math.min(nextEnd < 0 ? val.length : nextEnd, nextStart + col);
+        }
+      }
+    }
+    area.setSelectionRange(pos, pos);
+  }
+
+  function stripKey(label, action, { repeat = false, title = label } = {}) {
+    const b = h('button', { type: 'button', tabIndex: -1, title, 'aria-label': title }, label);
+    let t1, t2;
+    const clear = () => { clearTimeout(t1); clearInterval(t2); };
+    b.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      e.preventDefault();
+      b.setPointerCapture(e.pointerId);
+      action();
+      if (repeat) t1 = setTimeout(() => { t2 = setInterval(action, 55); }, 360);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, clear);
+    return b;
+  }
+
+  const findKeyBtn = stripKey('Ctrl+F', () => toggleFind(), { title: '查找 (Ctrl+F)' });
+  const keyStrip = h('div.editor-strip', { role: 'toolbar', 'aria-label': '编辑快捷按键' },
+    stripKey('Tab', () => insertText('\t'), { repeat: true, title: '插入制表符 Tab' }),
+    stripKey('Esc', () => { if (!findBar.hidden) toggleFind(false); else leave(); }, { title: '退出或关闭查找 Esc' }),
+    stripKey('Ctrl+S', () => { if (isNew()) write(); else toast('内容尚未修改'); }, { title: '保存 (Ctrl+S)' }),
+    findKeyBtn,
+    stripKey('Ctrl+Z', () => doUndo(), { repeat: true, title: '撤销 (Ctrl+Z)' }),
+    stripKey('←', () => moveCaret('left'), { repeat: true, title: '光标左移' }),
+    stripKey('↓', () => moveCaret('down'), { repeat: true, title: '光标下移' }),
+    stripKey('↑', () => moveCaret('up'), { repeat: true, title: '光标上移' }),
+    stripKey('→', () => moveCaret('right'), { repeat: true, title: '光标右移' }),
+    stripKey('Home', () => moveCaret('home'), { title: '行首' }),
+    stripKey('End', () => moveCaret('end'), { title: '行尾' }));
+
+  const box = editing = h('div.editor.card',
+    h('div.bar', h('button.evui-btn', { onclick: () => leave() }, '完成'), h('span.title', h('b', shown(me.e.name)), state), wrap, save),
+    keyStrip,
+    findBar,
+    h('div.paper', nums, area));
+
   const isNew = () => area.value !== saved;
-  const draw = () => {
+  const draw = (recordUndo = true) => {
+    if (recordUndo) pushUndo();
     save.disabled = !isNew();
     state.textContent = isNew() ? '改过了，还没有保存' : encoding === 'UTF-8' ? '' : encoding;
     state.classList.toggle('is-new', isNew());
     const n = area.value.split('\n').length;
     if (n !== lines) { lines = n; nums.textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n'); }
+    if (!findBar.hidden) updateMatches(false);
   };
-  area.oninput = draw;
+  area.oninput = () => draw(true);
   area.onscroll = () => { nums.style.transform = `translateY(${-area.scrollTop}px)`; };
   area.onkeydown = (e) => {
-    if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); document.execCommand('insertText', false, '\t'); }
-    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); if (isNew()) write(); }
-    if (e.key === 'Escape') { e.preventDefault(); leave(); }
+    if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); insertText('\t'); }
+    else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (isNew()) write(); }
+    else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); toggleFind(true); }
+    else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
+    else if (e.key === 'Escape') { e.preventDefault(); if (!findBar.hidden) toggleFind(false); else leave(); }
   };
   async function write(more = {}) {
     const value = area.value, before = saved;

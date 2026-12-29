@@ -18,9 +18,28 @@ strong { font-weight: 600; }
 
 /* ---------------------------------------------------------------- 左边是路，右边是能做的事 */
 
-main { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 64px; width: min(1440px, 100%); min-height: 100dvh; margin: auto; padding: 0 48px; }
+.remote-shell { display: flex; flex-direction: column; min-height: 100dvh; }
+.priv-top { width: min(1440px, 100%); margin: 0 auto; padding: 14px 48px 0; display: grid; gap: 10px; }
+.in-shell .priv-top { padding-top: 10px; }
+.priv-card {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 14px 18px; border-radius: 16px;
+  background: color-mix(in srgb, var(--evui-warning) 12%, var(--evui-card));
+  border: 1px solid color-mix(in srgb, var(--evui-warning) 45%, var(--evui-border));
+}
+.priv-card p { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.5; color: var(--evui-text); }
+.priv-card .evui-btn.small { background: var(--evui-primary); color: #fff; font-weight: 600; flex: none; }
+.priv-ready-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
+.priv-status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--second); }
+.priv-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
+.priv-dot.warn { background: var(--evui-warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--evui-warning) 22%, transparent); }
+.priv-dot.ok { background: var(--evui-success); }
+.priv-link { min-height: 38px; padding: 0 12px; border-radius: 10px; color: var(--second); font-size: 14.5px; font-weight: 600; margin-left: auto; }
+.priv-link:hover, .priv-link:active { background: var(--soft); color: var(--evui-text); }
+
+main { flex: 1; display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 64px; width: min(1440px, 100%); min-height: 0; margin: auto; padding: 0 48px; }
 .hero { display: grid; align-content: center; justify-items: center; gap: 8px; text-align: center; }
-main > .hero:first-child { position: sticky; top: 0; height: 100dvh; padding: 28px 0; }
+main > .hero:first-child { position: sticky; top: 0; min-height: calc(100dvh - 64px); padding: 20px 0 28px; }
 .hero p { max-width: 26em; color: var(--second); text-wrap: balance; }
 .hero > .evui-btn { min-width: 168px; margin-top: 18px; }
 .hero > .quiet { margin: 2px 0 -6px; text-align: center; }
@@ -147,13 +166,15 @@ main:not([data-view=""]) .side { align-content: start; }
 /* ---------------------------------------------------------------- 半屏和手机：一列 */
 
 @media (max-width: 899px) {
+  .priv-top { width: min(640px, 100%); padding-inline: 24px; }
   main { grid-template-columns: minmax(0, 1fr); gap: 0; align-content: start; width: min(640px, 100%); padding: 0 24px 40px; }
-  main > .hero:first-child { position: static; height: auto; padding: 40px 0 12px; }
+  main > .hero:first-child { position: static; min-height: 0; height: auto; padding: 28px 0 12px; }
   main > .look:first-child { padding-top: 20px; }
   main:not([data-view=""]) > .hero:first-child { display: none; }
   .side { align-content: start; padding: 20px 0 0; }
 }
 @media (max-width: 480px) {
+  .priv-top { padding-inline: 16px; }
   main { padding-inline: 16px; }
   h1 { font-size: 23px; }
   .evui-item { flex-wrap: nowrap; }

@@ -27,27 +27,38 @@ fi
 
 mkdir -p "$RUN_ROOT/bin" "$RUN_ROOT/inst" "$RUN_ROOT/quarantine" "$RUN_ROOT/apps/EvuiOSHub" "$STORE_ROOT/state"
 
-cp -f "$STORE_ROOT/bin/evuios-daemon" "$RUN_ROOT/bin/evuios-daemon"
-chmod 755 "$RUN_ROOT/bin/evuios-daemon"
+# Atomic stage + rename (`mv -f`) unlinks any live mmap'd inode instead of truncating it in place
+# (`cp -f` onto a live `libEvuiOsHubView.so` would SIGBUS `QtCar`; onto a running binary hits ETXTBSY).
+install_atomic() {
+    local src="$1" dst="$2" mode="$3"
+    local tmp="${dst}.tmp.$$"
+    if ! (umask 077 && cp -f "$src" "$tmp") || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$dst"; then
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
+install_atomic "$STORE_ROOT/bin/evuios-daemon" "$RUN_ROOT/bin/evuios-daemon" 755
 
 # Recheck after every car firmware update, even with no network. The
 # daemon snapshots this marker at startup to disable vehicle writes.
 mode=basic
 if [ -s "$STORE_ROOT/bin/evuios-carcheck" ]; then
-    cp -f "$STORE_ROOT/bin/evuios-carcheck" "$RUN_ROOT/bin/evuios-carcheck"
-    chmod 700 "$RUN_ROOT/bin/evuios-carcheck"
+    install_atomic "$STORE_ROOT/bin/evuios-carcheck" "$RUN_ROOT/bin/evuios-carcheck" 700
     mode="$("$RUN_ROOT/bin/evuios-carcheck" --boot 2>"$RUN_ROOT/compatibility.log")" || mode=basic
 fi
 if [ "$mode" = native ] && [ -f "$STORE_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so" ]; then
     rm -f "$RUN_ROOT/basic-mode"
-    cp -f "$STORE_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so" "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so"
-    cp -f "$STORE_ROOT/apps/EvuiOSHub/app.conf" "$RUN_ROOT/apps/EvuiOSHub/app.conf"
-    chmod 755 "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so"
+    install_atomic "$STORE_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so" "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so" 755
+    install_atomic "$STORE_ROOT/apps/EvuiOSHub/app.conf" "$RUN_ROOT/apps/EvuiOSHub/app.conf" 644
+    if [ -f "$STORE_ROOT/apps/EvuiOSHub/icon.png" ]; then
+        install_atomic "$STORE_ROOT/apps/EvuiOSHub/icon.png" "$RUN_ROOT/apps/EvuiOSHub/icon.png" 644
+    fi
     ln -sf libEvuiOsHubView.so "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so.1"
     ln -sf libEvuiOsHubView.so "$RUN_ROOT/apps/EvuiOSHub/libEvuiOsHubView.so.1.0.0"
 else
     : >"$RUN_ROOT/basic-mode"
-    rm -f "$RUN_ROOT/apps/EvuiOSHub"/libEvuiOsHubView.so* "$RUN_ROOT/apps/EvuiOSHub/app.conf"
+    rm -f "$RUN_ROOT/apps/EvuiOSHub"/libEvuiOsHubView.so* "$RUN_ROOT/apps/EvuiOSHub/app.conf" "$RUN_ROOT/apps/EvuiOSHub/icon.png"
 fi
 
 if [ -d "$STORE_ROOT/apps/evuios.hub" ]; then

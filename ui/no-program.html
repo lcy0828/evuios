@@ -21,22 +21,43 @@
 const $ = (id) => document.getElementById(id);
 const { why } = window.__WHY__;
 let down = !why; // 没有在运行，而不是运行着却不回答
+let statusKnown = true;
+let timer;
+let lookSeq = 0;
 function show(title, text, button) {
   $('title').textContent = document.title = title;
   $('why').textContent = text;
-  $('go').textContent = button;
-  $('go').hidden = false;
+  if (button) {
+    $('go').textContent = button;
+    $('go').hidden = false;
+  } else {
+    $('go').hidden = true;
+  }
 }
 async function look() {
+  clearTimeout(timer);
+  const seq = ++lookSeq;
   const s = await evuios.native.status().catch(() => null);
-  if (s?.running && down) return location.reload();
-  if (s) down = !s.running;
-  if (s?.running) show('程序没有回应', why, '再试一次');
-  else if (s?.waiting) show('需要最高权限', '允许后才能打开这个应用。', '去允许');
-  else if (s) show('程序没有在运行', s.reason ?? '', '启动');
-  setTimeout(look, 1000);
+  if (seq !== lookSeq) return;
+  clearTimeout(timer);
+  statusKnown = !!s;
+  if (!s) {
+    show('暂时无法读取状态', '与车机后台通信中断，请检查连接后重试。', '重试');
+    timer = setTimeout(look, 2000);
+    return;
+  }
+  if (s.running && down) return location.reload();
+  down = !s.running;
+  if (s.running) show('程序没有回应', why, '再试一次');
+  else if (s.waiting) {
+    if (evuios.app && !evuios.app.inCar) show('需要最高权限', '请在车机屏幕上确认授权最高权限，授权完成后本页会自动进入。', null);
+    else show('需要最高权限', '允许后才能打开这个应用。', '去允许');
+  }
+  else show('程序没有在运行', s.reason ?? '', '启动');
+  timer = setTimeout(look, 1000);
 }
 $('go').onclick = async () => {
+  if (!statusKnown) return look();
   if (!down) return location.reload();
   $('go').disabled = true;
   $('note').textContent = '';

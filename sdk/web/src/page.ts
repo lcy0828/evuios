@@ -82,8 +82,14 @@ export function setUp(): boolean {
   }
   on('theme.changed', ({ light }) => {
     applyTheme(light);
-    document.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"][href*="/sdk/v1/evuios.css"]').forEach((l) => {
-      l.href = `/sdk/v1/evuios.css?t=${Date.now()}`;
+    const href = `/sdk/v1/evuios.css?t=${Date.now()}`;
+    document.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"][href*="/sdk/v1/evuios.css"]').forEach((old) => {
+      const next = document.createElement('link');
+      next.rel = 'stylesheet';
+      next.href = href;
+      next.onload = () => old.remove();
+      next.onerror = () => next.remove();
+      old.after(next);
     });
   });
   on('app.suspend', silence);

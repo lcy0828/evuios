@@ -2,7 +2,7 @@
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.store",
   "name": "商店",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "EvuiOS",
   "summary": "找应用、装应用、更新应用",
   "icon": "icon.svg",

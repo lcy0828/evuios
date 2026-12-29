@@ -22,14 +22,16 @@ use tokio::sync::watch;
 
 use crate::ap::ApSnapshot;
 use crate::config::SettingsStore;
-use crate::status::{RequestFile, SHARED_STATE_PATH, UiRequest, build_statuses, write_json_0600};
+use crate::status::{
+    RequestFile, UiRequest, build_statuses, ensure_private_dir, shared_dir, shared_request_path,
+    shared_state_path, write_json_0600,
+};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
+    if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
             "--version" | "-V" => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
@@ -69,14 +71,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime_dir = PathBuf::from(
         std::env::var("EVUIOS_RUNTIME_DIR").unwrap_or_else(|_| "/run/evuios/native/evui.hotspot/run".into()),
     );
+    let shared_dir_path = shared_dir();
     std::fs::create_dir_all(&data_dir)?;
     std::fs::create_dir_all(&runtime_dir)?;
+    ensure_private_dir(&shared_dir_path);
 
     let mut store = SettingsStore::open(&data_dir);
+    let shared_req_path = shared_request_path();
     let requests = RequestFile::new(data_dir.join("files/request.json"));
+    let shared_requests = RequestFile::new(shared_req_path.clone());
     let ui_status_path = runtime_dir.join("status.json");
-    let shared_state_path = PathBuf::from(SHARED_STATE_PATH);
-    let journal_path = PathBuf::from("/run/evuios/hotspot/sim_share.journal");
+    let shared_state_path = shared_state_path();
+    let journal_path = shared_dir_path.join("sim_share.journal");
 
     let (settings_tx, settings_rx) = watch::channel(store.get().clone());
     let (snap_tx, mut snap_rx) = watch::channel(ApSnapshot::default());
@@ -107,11 +113,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ = terminate.recv() => break,
             r = snap_rx.changed() => { if r.is_err() { break; } }
             _ = poll.tick() => {
-                if let Some(req) = requests.take() {
+                if let Some(req) = requests.take().or_else(|| shared_requests.take()) {
                     last_notice = None;
                     match req {
-                        UiRequest::SetEnabled { enabled } => {
-                            if store.set_enabled(enabled) {
+                        UiRequest::SetEnabled {
+                            enabled,
+                            share_cellular,
+                        } => {
+                            let mut changed = store.set_enabled(enabled);
+                            if let Some(sc) = share_cellular {
+                                changed |= store.set_share_cellular(sc);
+                            }
+                            if changed {
                                 settings_tx.send_replace(store.get().clone());
                             }
                         }
@@ -146,5 +159,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     stop_tx.send_replace(true);
     let _ = tokio::time::timeout(STOP_TIMEOUT, ap_task).await;
     let _ = std::fs::remove_file(&shared_state_path);
+    let _ = std::fs::remove_file(&shared_req_path);
     Ok(())
 }

@@ -63,6 +63,12 @@ function banners() {
       [h('strong', {}, ms.factory_active ? '临时工厂模式运行中　' : '工程/场景模式已开启　'), ms.active_titles.join('、')],
       ms.factory_active ? 'danger' : 'warning',
       btn(ms.factory_active ? '立即退出工厂模式' : '一键退出', async () => {
+        if (ms.factory_active && !(await ask({
+          title: '立即退出临时工厂模式？',
+          body: h('p', {}, '原车中控界面（QtCar）会短暂黑屏重载约 5 秒切回正常桌面，请确认车辆已停稳。'),
+          ok: '立即退出',
+          style: 'danger',
+        }))) return;
         const r = await Sys.call('modes.exit_all');
         toast(r.message || '已退出');
         await refresh();
@@ -87,33 +93,66 @@ function banners() {
   return out;
 }
 
+function formatCarSub(car) {
+  const carGear = { park: '驻车 P', drive: '行驶 D', reverse: '倒车 R', neutral: '空挡 N' }[car?.gear] || (car?.connected ? '已连车机' : '未连车机');
+  return `${carGear}${car?.soc != null ? ` · 电量 ${car.soc}%` : ''}`;
+}
+function carDashTone() {
+  const ms = state?.modes_summary || {};
+  return ms.factory_active ? 'danger' : ms.any_active ? 'warn' : state?.car?.connected ? 'ok' : '';
+}
+
 /** 首页顶部三联轻仪表卡片：车机热点、远程访问、车辆与工程。 */
 function dashboard() {
   const hs = state.hotspot || {};
   const hsReady = hs.available && hs.state === 'ready';
+  const hsOn = hs.available && (hs.state === 'ready' || !!hs.enabled);
   const hsSub = !hs.available
-    ? '前往网络与远程设置'
+    ? '前往网络与热点设置'
     : hsReady
       ? `${hs.ssid || '5 GHz'} · 已连 ${hs.client_count || 0} 台${hs.share_cellular_active ? ' · 共享流量' : ''}`
-      : hs.message || '已关闭 · 点击开启';
-  const hasRemote = visibleApps().some((a) => a.app_id === 'evui.remote');
-  const ms = state.modes_summary || {};
-  const carGear = { park: '驻车 P', drive: '行驶 D', reverse: '倒车 R', neutral: '空挡 N' }[state.car?.gear] || (state.car?.connected ? '已连车机' : '未连车机');
-  const carSub = ms.any_active
-    ? `已开启：${ms.primary_label || '工程模式'}`
-    : state.keep_awake
-      ? `保持唤醒至 ${until(state.keep_awake.until)}`
-      : `${carGear}${state.car?.soc != null ? ` · 电量 ${state.car.soc}%` : ''}`;
+      : hs.message || (hsOn ? '正在准备 · 点卡片配置' : '已关闭 · 点右侧开关开启，点卡片配置');
+  const hsToggle = hs.available && h('input', {
+    type: 'checkbox', class: 'evui-switch', role: 'switch', 'aria-label': '车机热点开关', checked: hsOn,
+    onchange: async (e) => {
+      const el = e.currentTarget;
+      el.disabled = true;
+      try {
+        const r = await Sys.call('hotspot.toggle', { enabled: el.checked });
+        toast(r?.message || (el.checked ? '已开启车机热点' : '已关闭车机热点'));
+        await refresh();
+      } catch (err) {
+        el.checked = !el.checked;
+        toast(err.message, 'warning');
+      } finally {
+        el.disabled = false;
+      }
+    },
+  });
 
-  const card = (iconHtml, tone, title, sub, onclick) => h('button', { class: 'dash-card', onclick },
-    h('span', { class: `dash-ico ${tone}` }, ico(iconHtml)),
-    h('span', { class: 'evui-grow' }, h('strong', {}, title), h('small', {}, sub)),
-    h('span', { class: 'evui-muted' }, '›'));
+  const hasRemote = visibleApps().some((a) => a.app_id === 'evui.remote');
+  const priv = state.privacy;
+  const remoteSub = priv
+    ? (!priv.has_passcode
+      ? '未设隐私密码 · 点此配置远程与锁屏'
+      : priv.remote_access_enabled
+        ? (hasRemote ? '远程已开启 · Tailscale / SSH / 看屏' : '远程访问已开启')
+        : '远程访问已关闭 · 点此配置')
+    : (hasRemote ? 'Tailscale、SSH 与远程看屏' : '隐私密码与远程访问设置');
+
+  const carSub = formatCarSub(state.car);
+
+  const card = (iconHtml, tone, title, sub, onclick, { right = null, subId = null, icoId = null } = {}) => h('div', { class: 'dash-card' },
+    h('button', { type: 'button', class: 'dash-main', onclick },
+      h('span', { class: `dash-ico ${tone}`, id: icoId }, ico(iconHtml)),
+      h('span', { class: 'evui-grow', style: 'min-width:0' }, h('strong', {}, title), h('small', { id: subId }, sub)),
+      !right && h('span', { class: 'evui-muted' }, '›')),
+    right && h('label', { class: 'dash-switch-zone' }, right));
 
   return h('section', { class: 'dash-grid' },
-    card(ICONS.wifi, hsReady ? 'ok' : '', '车机热点', hsSub, () => Sys.go(hs.available ? '/open/evui.hotspot' : '/settings#network')),
-    card(ICONS.remote, '', '远程与隐私', hasRemote ? 'Tailscale、SSH 与远程看屏' : '隐私密码与远程访问设置', () => Sys.go(hasRemote ? '/open/evui.remote' : '/settings#network')),
-    card(ICONS.car, ms.factory_active ? 'danger' : ms.any_active ? 'warn' : state.car?.connected ? 'ok' : '', '车辆与工程', carSub, () => Sys.go('/settings#car')),
+    card(ICONS.wifi, hsReady ? 'ok' : '', '车机热点', hsSub, () => Sys.go(hs.available ? '/open/evui.hotspot' : '/settings#wifi'), { right: hsToggle }),
+    card(ICONS.remote, priv?.remote_access_enabled ? 'ok' : '', '远程与隐私', remoteSub, () => Sys.go(hasRemote ? '/open/evui.remote' : '/settings#remote')),
+    card(ICONS.car, carDashTone(), '车辆与工程', carSub, () => Sys.go('/settings#car'), { subId: 'car-dash-sub', icoId: 'car-dash-ico' }),
   );
 }
 
@@ -145,9 +184,17 @@ const views = {
   },
   updates() {
     const list = updates();
+    const sysUp = state.update;
+    const osBar = h('div', { class: 'evui-card evui-row evui-wrap', style: 'gap:12px' },
+      h('div', { class: 'evui-grow' },
+        h('strong', {}, sysUp?.version ? `EvuiOS 系统有新版本 ${sysUp.version}` : 'EvuiOS 系统更新与软件源'),
+        h('div', { class: 'evui-small evui-muted', style: 'margin-top:2px' },
+          sysUp?.version ? (sysUp.notes || '前往系统关于页查看升级详情并执行升级') : '检查 EvuiOS 系统版本升级、管理软件源或查看硬件诊断')),
+      h('button', { class: 'evui-btn', onclick: () => Sys.go('/settings#sources') }, '软件源'),
+      h('button', { class: `evui-btn ${sysUp?.version ? 'evui-btn-primary' : ''}`, onclick: () => Sys.go('/settings#about') }, '设置 → 关于与升级'));
     const check = btn('检查更新', async () => { await Sys.call('store.sync'); await refresh(); }, { disabled: updating });
-    if (!list.length) return h('div', { class: 'evui-empty' }, '所有应用都是最新版本。', h('p', { style: 'margin-top:16px' }, check));
-    return [h('div', { class: 'evui-row evui-wrap' }, h('p', { class: 'evui-muted evui-grow' }, `${list.length} 个应用有新版本`), check,
+    if (!list.length) return [osBar, h('div', { class: 'evui-empty' }, '所有已安装应用都是最新版本。', h('p', { style: 'margin-top:16px' }, check))];
+    return [osBar, h('div', { class: 'evui-row evui-wrap' }, h('p', { class: 'evui-muted evui-grow' }, `${list.length} 个应用有新版本`), check,
       list.length > 1 && btn(updating ? '正在更新…' : '全部更新', updateAll, { class: 'evui-btn evui-btn-primary', disabled: updating })),
     h('div', { class: 'evui-list' }, list.map((a) => h('div', { class: 'evui-item' }, h('img', { class: 'icon', src: `/icon/${a.app_id}`, alt: '' }),
       h('div', { class: 'evui-grow' }, h('strong', {}, a.name), h('div', { class: 'evui-small evui-muted' }, `${a.version} → ${a.update.version}`)),
@@ -163,10 +210,12 @@ function draw() {
   main.replaceChildren(...banners(), ...[views[tab()]()].flat().filter(Boolean));
 }
 async function refresh() {
-  state = await Sys.call('overview');
+  const next = await Sys.call('overview');
+  if (Sys.car) next.car = { ...next.car, ...Sys.car };
+  state = next;
   draw();
   offerFromPhone(state.phone_offer);
-  if (SYS.in_car && Sys.visible() && !document.querySelector('.veil') && state.wants.some((w) => w.due)) Sys.call('want.ask', { page: deskPage }).catch(() => {});
+  if (SYS.in_car && Sys.visible() && !hasVeil() && state.wants.some((w) => w.due)) Sys.call('want.ask', { page: deskPage }).catch(() => {});
 }
 
 let scan;
@@ -191,11 +240,18 @@ async function offerFromPhone(o) {
   offering = false;
 }
 
-$('#phone').onclick = (e) => Sys.run(e.target, phoneDialog);
+$('#phone').onclick = (e) => Sys.run(e.currentTarget, phoneDialog);
 Sys.on('car.view', (c) => {
   const el = $('#soc');
   el.hidden = c.soc == null;
   if (c.soc != null) el.replaceChildren(h('span', { class: `evui-dot ${c.soc <= 20 ? 'warn' : 'ok'}` }), `${c.soc}%`);
+  if (state) {
+    state.car = { ...state.car, ...c };
+    const sub = $('#car-dash-sub');
+    if (sub) sub.textContent = formatCarSub(state.car);
+    const icoEl = $('#car-dash-ico');
+    if (icoEl) icoEl.className = `dash-ico ${carDashTone()}`;
+  }
 });
 for (const e of ['phone.offer', 'install.review']) Sys.on(e, () => scan?.close());
 Sys.on('phone.offer', offerFromPhone);

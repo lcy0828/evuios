@@ -2,7 +2,7 @@
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.sentry-viewer",
   "name": "哨兵记录仪",
-  "version": "4.2.0",
+  "version": "4.2.1",
   "author": "EvuiOS",
   "summary": "实时画面、哨兵回放、事故片段导出与手机推送",
   "icon": "icon.svg",

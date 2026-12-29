@@ -48,14 +48,22 @@ function special(name) {
   t.term.input(arrow ? (mod > 1 ? `\x1b[1;${mod}${arrow}` : `\x1b${app ? 'O' : '['}${arrow}`) : `\x1b[${page}${mod > 1 ? `;${mod}` : ''}~`);
 }
 let keys, bar;
-/** 车机上是整套键盘，横跨整个应用；手机上只是一排自带键盘没有的键。 */
+const kbLabel = h('span', '收起键盘');
+const kbToggle = h('button.evui-btn.kb-toggle', { hidden: true, onclick: () => showKeyboard(!kept.keyboard) }, icon('keys', 20), kbLabel);
+often.before(kbToggle);
+
+/** 车机上是紧凑键盘，随时可收起以腾出全部终端高度或使用系统输入法粘贴；手机上是一排自带键盘没有的键。 */
 function setKeyboard() {
   const wanted = shownNow && current != null;
   if (inCar()) {
     const box = document.getElementById('keys');
     keys ??= board(box, { held, press, special, hide: () => showKeyboard(false), phone: () => longInput() });
-    box.hidden = !wanted || !kept.keyboard;
-    raise.hidden = !wanted || kept.keyboard;
+    const visible = wanted && Boolean(kept.keyboard);
+    box.hidden = !visible;
+    kbToggle.hidden = !wanted;
+    kbToggle.classList.toggle('is-active', visible);
+    kbLabel.textContent = visible ? '收起键盘' : '键盘';
+    kbToggle.setAttribute('aria-pressed', String(visible));
   } else if (touch) {
     bar ??= strip({ held, press, special, raise: () => open.get(current)?.focus() });
     // 放在上面：手机的键盘弹出来会盖住底部。
@@ -63,9 +71,11 @@ function setKeyboard() {
     bar.box.hidden = !wanted;
   }
 }
-const raise = h('button.evui-btn.raise', { hidden: true, onclick: () => showKeyboard(true) }, icon('keys', 22), h('span', '键盘'));
-often.before(raise);
-function showKeyboard(yes) { keep({ keyboard: yes }); setKeyboard(); }
+function showKeyboard(yes) {
+  keep({ keyboard: yes });
+  setKeyboard();
+  requestAnimationFrame(() => open.get(current)?.fit());
+}
 
 // ---------------------------------------------------------------- 样子
 

@@ -124,21 +124,32 @@ struct Inner {
     width_locks: BTreeMap<String, WidthLock>,
     net_sample: Option<NetSample>,
     cpu_sample: Option<CpuSample>,
+    cached_sys: Option<(Instant, car_system::RealSystemSnapshot)>,
+    refreshing_sys: bool,
     health: StatusBarHealth,
     crash_times: VecDeque<Instant>,
     child_pid: Option<u32>,
     restart_req: bool,
 }
 
+const SYS_CACHE_TTL: Duration = Duration::from_secs(8);
+
+/// True when the car screen is considered on. When connected to the car bus and both `display_on`
+/// and `gear` are `None` (`<invalid>` during sleep), treat the screen as OFF so we neither draw
+/// over X11 nor wake system services during vehicle sleep.
+fn effective_display_on(car: &evuios_vehicle::Snapshot) -> bool {
+    car.display_on.unwrap_or(!car.connected || car.gear.is_some())
+}
+
 /// Shared status bar state living on [`Core`].
 pub struct StatusBar {
-    inner: Mutex<Inner>,
-    pub wake: Notify,
+    inner: Arc<Mutex<Inner>>,
+    pub wake: Arc<Notify>,
 }
 
 impl Default for StatusBar {
     fn default() -> Self {
-        Self { inner: Mutex::new(Inner::default()), wake: Notify::new() }
+        Self { inner: Arc::new(Mutex::new(Inner::default())), wake: Arc::new(Notify::new()) }
     }
 }
 
@@ -208,11 +219,60 @@ impl StatusBar {
         self.inner.lock().unwrap().health.clone()
     }
 
+    /// Non-blocking cached system snapshot so `statusbar::snapshot` never forks subprocesses on Tokio worker threads.
+    fn cached_system_snapshot(&self, core: &Core, query_oem_hotspot: bool, now: Instant) -> Option<car_system::RealSystemSnapshot> {
+        let (cached, should_spawn) = {
+            let mut g = self.inner.lock().unwrap();
+            let cached = g.cached_sys.as_ref().map(|(_, s)| s.clone());
+            let stale = g
+                .cached_sys
+                .as_ref()
+                .is_none_or(|(at, _)| now.saturating_duration_since(*at) >= SYS_CACHE_TTL);
+            let spawn = stale && !g.refreshing_sys;
+            if spawn {
+                g.refreshing_sys = true;
+            }
+            (cached, spawn)
+        };
+        if should_spawn {
+            let store_root = core.cfg.store_root.clone();
+            let sys_root = core.cfg.system_root.clone();
+            let inner = self.inner.clone();
+            let wake = self.wake.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || {
+                    struct ResetGuard(Arc<Mutex<Inner>>);
+                    impl Drop for ResetGuard {
+                        fn drop(&mut self) {
+                            if let Ok(mut g) = self.0.lock() {
+                                g.refreshing_sys = false;
+                            }
+                        }
+                    }
+                    let _guard = ResetGuard(inner.clone());
+                    let snap = car_system::collect_system_snapshot_with_options(&store_root, &sys_root, query_oem_hotspot);
+                    if let Ok(mut g) = inner.lock() {
+                        g.cached_sys = Some((Instant::now(), snap));
+                        g.refreshing_sys = false;
+                    }
+                    wake.notify_waiters();
+                });
+            } else {
+                let snap = car_system::collect_system_snapshot_with_options(&store_root, &sys_root, query_oem_hotspot);
+                let mut g = self.inner.lock().unwrap();
+                g.cached_sys = Some((Instant::now(), snap.clone()));
+                g.refreshing_sys = false;
+                return Some(snap);
+            }
+        }
+        cached
+    }
+
     /// Stabilizes width for dynamic numeric slots so digits never jitter horizontally.
     fn stabilize_width(&self, slot: &str, raw_px: u16, now: Instant) -> u16 {
         let mut g = self.inner.lock().unwrap();
         let entry = g.width_locks.entry(slot.to_owned()).or_insert(WidthLock { width: raw_px, peak_at: now });
-        if raw_px >= entry.width || now.duration_since(entry.peak_at) >= WIDTH_HOLD {
+        if raw_px >= entry.width || now.saturating_duration_since(entry.peak_at) >= WIDTH_HOLD {
             entry.width = raw_px;
             entry.peak_at = now;
         }
@@ -236,7 +296,7 @@ impl StatusBar {
         let mut g = self.inner.lock().unwrap();
         let kbps = match &g.net_sample {
             Some(prev) => {
-                let dt = now.duration_since(prev.at).as_secs_f64();
+                let dt = now.saturating_duration_since(prev.at).as_secs_f64();
                 if dt >= 0.4 {
                     let delta = total.saturating_sub(prev.rx_bytes) as f64;
                     ((delta / dt) / 1024.0).round() as u32
@@ -246,7 +306,11 @@ impl StatusBar {
             }
             None => 0,
         };
-        if g.net_sample.as_ref().is_none_or(|p| now.duration_since(p.at) >= Duration::from_millis(400)) {
+        if g
+            .net_sample
+            .as_ref()
+            .is_none_or(|p| now.saturating_duration_since(p.at) >= Duration::from_millis(400))
+        {
             g.net_sample = Some(NetSample { at: now, rx_bytes: total, kbps });
         }
         Some(kbps)
@@ -258,7 +322,7 @@ impl StatusBar {
         let mut g = self.inner.lock().unwrap();
         let percent = match &g.cpu_sample {
             Some(prev) => {
-                let dt = now.duration_since(prev.at).as_secs_f64();
+                let dt = now.saturating_duration_since(prev.at).as_secs_f64();
                 let d_total = total.saturating_sub(prev.total);
                 let d_idle = idle.saturating_sub(prev.idle);
                 if dt >= 0.4 && d_total > 0 {
@@ -270,7 +334,11 @@ impl StatusBar {
             }
             None => 0,
         };
-        if g.cpu_sample.as_ref().is_none_or(|p| now.duration_since(p.at) >= Duration::from_millis(400)) {
+        if g
+            .cpu_sample
+            .as_ref()
+            .is_none_or(|p| now.saturating_duration_since(p.at) >= Duration::from_millis(400))
+        {
             g.cpu_sample = Some(CpuSample { at: now, total, idle, percent });
         }
         Some(percent)
@@ -344,7 +412,7 @@ pub fn snapshot(core: &Core) -> Value {
     let parked = car.is_parked(now);
     let driving = car.is_driving();
     let light = car.day_mode.unwrap_or_else(|| core.is_light());
-    let display_on = car.display_on.unwrap_or(true);
+    let display_on = effective_display_on(&car);
     let rhd = car.extended.get("right_hand_drive").and_then(Value::as_bool).unwrap_or(false);
     let blind_spot = car.extended.get("blind_spot_showing").and_then(Value::as_bool).unwrap_or(false);
     let backup_cam = car.extended.get("backup_camera_showing").and_then(Value::as_bool).unwrap_or(false);
@@ -376,18 +444,16 @@ pub fn snapshot(core: &Core) -> Value {
     let ledger_count = core.vehicle.ledger_entries().len();
     let hotspot_installed = core.apps.get("evui.hotspot").is_some();
     let evui_hotspot = car_system::read_evui_hotspot_state(&core.cfg.run_root, hotspot_installed);
-    let sys_snap = if display_on && (cfg.show_hud_sys || !cfg.hidden_items.contains("system.tailscale")) {
-        Some(car_system::collect_system_snapshot(&core.cfg.store_root, &core.cfg.system_root))
+    let oem_hotspot_supported = !hotspot_installed && car_system::oem_hotspot_supported(&core.cfg.system_root);
+    let need_sys_snap = display_on && (cfg.show_hud_sys || !cfg.hidden_items.contains("system.tailscale") || oem_hotspot_supported);
+    let sys_snap = if need_sys_snap {
+        core.statusbar.cached_system_snapshot(core, oem_hotspot_supported, now)
     } else {
         None
     };
     let tailscale_ip = sys_snap.as_ref().and_then(|s| s.tailscale_ip.clone());
-    let oem_hotspot_supported = !hotspot_installed && car_system::oem_hotspot_supported(&core.cfg.system_root);
     let oem_hotspot_on = if oem_hotspot_supported {
-        sys_snap
-            .as_ref()
-            .map(|s| s.oem_hotspot_enabled)
-            .unwrap_or_else(|| car_system::query_oem_hotspot_enabled(&core.cfg.system_root))
+        sys_snap.as_ref().is_some_and(|s| s.oem_hotspot_enabled)
     } else {
         false
     };
@@ -491,6 +557,31 @@ pub fn snapshot(core: &Core) -> Value {
             min_width_px: w,
             badge: None,
             app_id: Some(k.app_id.clone()),
+        });
+    }
+
+    all_items.push(json!({
+        "id": "system.carplay_nav",
+        "title": "CarPlay 实时导航胶囊",
+        "hidden": cfg.hidden_items.contains("system.carplay_nav"),
+    }));
+    if core.native.is_running("evui.connect")
+        && !cfg.hidden_items.contains("system.carplay_nav")
+        && let Some((nav_label, nav_detail)) = read_carplay_nav_capsule(&core.cfg.run_root)
+    {
+        let w = core.statusbar.stabilize_width("system.carplay_nav", estimate_item_width_px(&nav_label, true, true, false), now);
+        bar_items.push(BarItemView {
+            id: "system.carplay_nav".into(),
+            kind: "system".into(),
+            icon: "nav".into(),
+            label: nav_label,
+            detail: Some(nav_detail),
+            tone: "ok".into(),
+            dot: true,
+            tabular: true,
+            min_width_px: w,
+            badge: None,
+            app_id: Some("evui.connect".into()),
         });
     }
 
@@ -677,7 +768,8 @@ pub fn snapshot(core: &Core) -> Value {
         });
     }
     if evui_hotspot.available {
-        let on = matches!(evui_hotspot.state.as_str(), "ready" | "starting");
+        let unsupported = evui_hotspot.state == "failed";
+        let on = evui_hotspot.enabled && !unsupported;
         let sub = if evui_hotspot.state == "ready" {
             format!(
                 "{} · 已连 {} 台{}",
@@ -696,8 +788,14 @@ pub fn snapshot(core: &Core) -> Value {
             subtitle: sub,
             on,
             requires_park: false,
-            disabled: false,
-            disabled_reason: None,
+            disabled: unsupported,
+            disabled_reason: unsupported.then(|| {
+                if evui_hotspot.message.is_empty() {
+                    "当前车机不支持热点".into()
+                } else {
+                    evui_hotspot.message.clone()
+                }
+            }),
             danger: false,
         });
     } else if oem_hotspot_supported {
@@ -790,6 +888,83 @@ pub fn snapshot(core: &Core) -> Value {
     })
 }
 
+fn carplay_maneuver_prefix(code: u64) -> &'static str {
+    match code {
+        1 | 20 | 47 => "左转",
+        2 | 21 | 48 => "右转",
+        4 | 18 | 19 | 26 => "掉头",
+        6 | 7 => "环岛",
+        13 | 22 | 49 | 52 => "左上",
+        14 | 23 | 50 | 53 => "右上",
+        10 | 12 | 24 | 25 | 27 => "到达",
+        _ => "直行",
+    }
+}
+
+/// Read active CarPlay Turn-by-Turn guidance from `evui.connect`'s runtime `status.json`
+/// (`$EVUIOS_RUNTIME_DIR/status.json` = `<run_root>/native/evui.connect/run/status.json`)
+/// so the Tesla top status bar can show a compact glanceable navigation pill even when projection is minimized.
+fn read_carplay_nav_capsule(run_root: &std::path::Path) -> Option<(String, String)> {
+    let raw = std::fs::read_to_string(run_root.join("native/evui.connect/run/status.json"))
+        .or_else(|_| std::fs::read_to_string(run_root.join("native/evui.connect/status.json")))
+        .ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    if v["state"].as_str() != Some("projecting") {
+        return None;
+    }
+    let g = v.get("guidance")?;
+    if g["active"].as_bool() != Some(true) {
+        return None;
+    }
+    let maneuver = g["maneuver_type"].as_u64().map(carplay_maneuver_prefix).unwrap_or("直行");
+    let dist = g["next_maneuver_display"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            g["next_maneuver_m"].as_u64().map(|m| {
+                if m >= 1000 {
+                    format!("{:.1}km", m as f64 / 1000.0)
+                } else {
+                    format!("{m}m")
+                }
+            })
+        })
+        .unwrap_or_default();
+    let road = g["after_road"]
+        .as_str()
+        .or_else(|| g["instruction"].as_str())
+        .or_else(|| g["current_road"].as_str())
+        .unwrap_or("")
+        .trim();
+    let short_road: String = road.chars().take(10).collect();
+    let label = match (dist.is_empty(), short_road.is_empty()) {
+        (false, false) => format!("{maneuver} {dist} {short_road}"),
+        (false, true) => format!("{maneuver} {dist}"),
+        (true, false) => format!("{maneuver} {short_road}"),
+        (true, true) => format!("{maneuver} 导航中"),
+    };
+    let mut detail_parts = Vec::new();
+    if let Some(app) = g["source_app"].as_str().filter(|s| !s.is_empty()) {
+        detail_parts.push(app.to_owned());
+    }
+    if let Some(inst) = g["instruction"].as_str().filter(|s| !s.is_empty()) {
+        detail_parts.push(inst.to_owned());
+    }
+    if let Some(dst) = g["destination"].as_str().filter(|s| !s.is_empty()) {
+        detail_parts.push(format!("目的地：{dst}"));
+    }
+    if let Some(rem_s) = g["remaining_s"].as_u64() {
+        detail_parts.push(format!("约 {} 分钟", (rem_s / 60).max(1)));
+    }
+    let detail = if detail_parts.is_empty() {
+        "CarPlay 实时导航（点击返回投屏）".to_owned()
+    } else {
+        detail_parts.join(" · ")
+    };
+    Some((label, detail))
+}
+
 /// Apply validated updates to [`StatusBarConfig`] and persist them in `settings.json`.
 pub fn configure(core: &Arc<Core>, patch: &Value) -> Result<StatusBarConfig, String> {
     let updated = core
@@ -872,7 +1047,20 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
                 let cur = tokio::task::spawn_blocking(move || car_system::read_evui_hotspot_state(&run_root, true))
                     .await
                     .map_err(|_| "内部错误".to_owned())?;
-                let next = !matches!(cur.state.as_str(), "ready" | "starting");
+                if cur.state == "failed" {
+                    return Err(if cur.message.is_empty() {
+                        "当前车机不支持热点".to_owned()
+                    } else {
+                        cur.message
+                    });
+                }
+                let next = !cur.enabled;
+                if next && !cur.running && !core.native.is_running("evui.hotspot") {
+                    if core.is_kept_off("evui.hotspot") {
+                        return Err("车机热点后台运行已关闭，请先在设置中打开".to_owned());
+                    }
+                    crate::native::start(core, "evui.hotspot");
+                }
                 tokio::task::spawn_blocking(move || {
                     car_system::send_evui_hotspot_request(&data_dir, &json!({"do": "set_enabled", "enabled": next}))
                 })
@@ -917,7 +1105,7 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
             }
             let held = core.vehicle.changed_by(api::OTA_KEY).is_some();
             if held {
-                core.vehicle.release_all();
+                core.vehicle.release_key(api::OTA_KEY);
                 let _ = core.settings.change(|s| s.oem_extras.remove("ota_guard"));
                 core.statusbar.notify();
                 core.bus.send(To::System, "state.changed", json!({}));
@@ -935,19 +1123,34 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
         }
         "open_app" => {
             let target = match arg.unwrap_or("evuios") {
-                "evuios" => "/",
-                "evuios.settings" => "/settings",
+                "evuios" => "/".to_owned(),
+                "evuios.settings" => "/settings".to_owned(),
                 id => {
                     if core.apps.get(id).is_none() {
                         return Err("应用没有安装".into());
                     }
-                    // Notify open car desktop pages to jump directly to this app.
-                    core.bus.send(To::System, "statusbar.open", json!({"url": format!("/open/{id}")}));
-                    return Ok(json!({"url": format!("/open/{id}")}));
+                    format!("/open/{id}")
                 }
             };
             core.bus.send(To::System, "statusbar.open", json!({"url": target}));
-            Ok(json!({"url": target}))
+            let mut spawned_win = false;
+            if !core.sessions.has_visible_in_car_desk() {
+                let win_mgr = core.windows.clone();
+                let url = format!("http://127.0.0.1:{}{target}", core.port());
+                let frame = core
+                    .vehicle
+                    .hello()
+                    .and_then(|h| h.frame)
+                    .unwrap_or([0, 60, 1920, 1080]);
+                spawned_win = tokio::task::spawn_blocking(move || {
+                    win_mgr.open("evuios", &url, evpkg_spec::DrivingRule::Allowed, frame, None)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(false);
+            }
+            Ok(json!({"url": target, "window_opened": spawned_win}))
         }
         _ => Err(format!("不支持的顶栏动作：{action}")),
     }
@@ -1030,9 +1233,14 @@ pub async fn run(core: Arc<Core>) {
             continue;
         }
 
-        let Ok(exe) = std::env::current_exe() else {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            continue;
+        let exe = if core.cfg.plugin_host.is_file() {
+            core.cfg.plugin_host.clone()
+        } else {
+            let Ok(e) = crate::keeper::current_binary() else {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                continue;
+            };
+            e
         };
         let started = Instant::now();
         let mut cmd = tokio::process::Command::new(exe);
@@ -1044,6 +1252,13 @@ pub async fn run(core: Arc<Core>) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        // SAFETY: async-signal-safe rlimit restore between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                crate::procs::usual_files();
+                Ok(())
+            });
+        }
         match cmd.spawn() {
             Ok(mut child) => {
                 let pid = child.id();
@@ -1160,9 +1375,14 @@ async fn serve_renderer(core: Arc<Core>, stream: UnixStream) {
                 }
             }
             _ = hud_tick.tick() => {
-                if core.settings.read(|s| s.statusbar.enabled && s.statusbar.show_hud_sys)
-                    && core.vehicle.snapshot().display_on.unwrap_or(true)
-                {
+                let want_tick = core.settings.read(|s| {
+                    s.statusbar.enabled
+                        && (s.statusbar.show_hud_sys
+                            || (!s.statusbar.hidden_items.contains("system.carplay_nav")
+                                && core.native.is_running("evui.connect")
+                                && crate::native::runtime_dir(&core, "evui.connect").join("status.json").is_file()))
+                });
+                if want_tick && effective_display_on(&core.vehicle.snapshot()) {
                     should_push = true;
                 }
             }
@@ -1201,5 +1421,18 @@ mod tests {
         assert_eq!(format_rate_kbps(128), "128K/s");
         assert_eq!(format_rate_kbps(1536), "1.5M/s");
         assert_eq!(sanitize_text("  充电“11kW”\n", 16), "充电11kW");
+
+        let tmp = std::env::temp_dir().join(format!("evuios-sb-nav-{}", std::process::id()));
+        let dir = tmp.join("native/evui.connect/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("status.json"),
+            r#"{"state":"projecting","guidance":{"active":true,"source_app":"高德地图","maneuver_type":2,"next_maneuver_display":"200 米","after_road":"世纪大道","destination":"陆家嘴","remaining_s":420}}"#,
+        )
+        .unwrap();
+        let (label, detail) = read_carplay_nav_capsule(&tmp).expect("active CarPlay guidance pill");
+        assert_eq!(label, "右转 200 米 世纪大道");
+        assert!(detail.contains("高德地图") && detail.contains("陆家嘴"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

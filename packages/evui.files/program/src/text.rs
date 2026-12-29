@@ -168,8 +168,10 @@ pub struct Save {
 
 /// Either all of the new content is there afterwards or all of the old. Returns the new mark.
 pub fn save(p: &Path, s: &Save) -> Result<String, Fail> {
+    crate::jobs::guard_target(p)?;
     // A link stays a link.
     let p = &fs::canonicalize(p)?;
+    crate::jobs::guard_target(p)?;
     let (_, m) = open(p)?;
     if s.mark.as_ref().is_some_and(|k| *k != mark(&m)) {
         return Err(Fail::new(409, "changed", "你打开以后，这个文件被别的程序改过"));
@@ -288,5 +290,20 @@ mod tests {
         // Cut in the middle of a character.
         let v = read(&p, false).unwrap();
         assert!(v["text"].as_str().unwrap().starts_with("第一行") && !v["text"].as_str().unwrap().contains('\u{FFFD}') && v["encoding"] == "UTF-8");
+    }
+
+    #[test]
+    fn refuses_to_overwrite_guarded_system_files() {
+        let s = Save { text: "bad".into(), encoding: "UTF-8".into(), crlf: false, mark: None };
+        for bad in ["/etc/passwd", "/usr/tesla/UI/app.conf"] {
+            let err = save(Path::new(bad), &s).unwrap_err();
+            assert_eq!((err.status, err.code), (403, "guarded"), "{bad}");
+        }
+        let d = dir("guard-link");
+        let link = d.join("passwd-link");
+        std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+        let err = save(&link, &s).unwrap_err();
+        assert_eq!((err.status, err.code), (403, "guarded"));
+        let _ = fs::remove_dir_all(&d);
     }
 }

@@ -11,26 +11,46 @@
 <body class="message">
 <h1 id="title">输入隐私密码</h1>
 <p class="evui-muted" id="text"></p>
-<form id="form" class="evui-stack" style="width:300px">
-  <input class="evui-input" id="pass" type="password" inputmode="numeric" autocomplete="off" aria-label="隐私密码" style="text-align:center;font-size:24px;letter-spacing:6px">
+<form id="form" class="evui-stack" style="width:min(340px, 100%)">
+  <div class="evui-row" style="gap:8px">
+    <input class="evui-input evui-grow" id="pass" type="password" autocomplete="current-password" aria-label="隐私密码" placeholder="输入数字或字母密码" style="width:100%;min-width:0;text-align:center;font-size:20px;letter-spacing:2px">
+    <button class="evui-btn" id="eye-toggle" type="button" style="min-height:48px;padding:0 14px;flex:none">显示</button>
+  </div>
   <div class="keys" id="keys"></div>
-  <button class="evui-btn evui-btn-primary">解锁</button>
+  <button class="evui-btn evui-btn-primary" id="unlock-btn" type="submit">解锁</button>
+  <button class="evui-btn evui-btn-quiet" id="kb-toggle" type="button" style="min-height:40px;font-size:14px"></button>
 </form>
 <script src="/system.js"></script>
 <script>
 const say = (t) => { $('#text').textContent = t; };
+const compactViewport = () => matchMedia('(max-width: 640px), (max-height: 640px)').matches;
+const bindEye = (inp, btn) => {
+  btn.onclick = () => {
+    const show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    btn.textContent = show ? '隐藏' : '显示';
+    if (!compactViewport()) inp.focus();
+  };
+  return btn;
+};
+const pwdRow = (inp) => {
+  const btn = h('button', { type: 'button', class: 'evui-btn', style: 'min-height:48px;padding:0 14px;flex:none' }, '显示');
+  return h('div', { class: 'evui-row', style: 'gap:8px' }, inp, bindEye(inp, btn));
+};
 if (SYS.reason === 'setup_in_car') {
   $('#title').textContent = '还不能远程打开';
-  say('请先设一个隐私密码：在车机的 EvuiOS 设置里，或者用同一个 Tailscale 网络里的手机、电脑打开。');
+  say('首次远程使用前，请先在车机屏幕打开 EvuiOS「设置 → 网络与设备 → 远程与隐私」，设置隐私密码并开启「允许远程打开」。');
   $('#form').hidden = true;
 } else if (SYS.reason === 'setup') {
   $('#title').textContent = '设一个隐私密码';
-  say('以后从手机或电脑打开都要输入它，4 到 32 位。忘了只能用电脑连上车机重设。');
-  const [one, two] = ['新密码', '再输一次'].map((t) => h('input', { class: 'evui-input', type: 'password', autocomplete: 'new-password', 'aria-label': t, placeholder: t }));
-  const go = h('button', { class: 'evui-btn evui-btn-primary' }, '设好并打开');
-  $('#form').replaceChildren(one, two, go);
+  say('以后从手机或电脑打开都要输入它，4 到 32 位（支持数字和字母）。忘了只能用电脑连上车机重设。');
+  const [one, two] = ['新密码（4–32 位）', '再输一次'].map((t) => h('input', { class: 'evui-input evui-grow', style: 'width:100%;min-width:0', type: 'password', autocomplete: 'new-password', 'aria-label': t, placeholder: t }));
+  const go = h('button', { class: 'evui-btn evui-btn-primary', type: 'submit' }, '设好并打开');
+  $('#form').replaceChildren(pwdRow(one), pwdRow(two), go);
+  if (!compactViewport()) one.focus();
   $('#form').onsubmit = async (e) => {
     e.preventDefault();
+    if (go.disabled) return;
     const pass = one.value.trim();
     if ([...pass].length < 4 || [...pass].length > 32) return say('隐私密码应为 4 到 32 位');
     if (pass !== two.value.trim()) return say('两次输入的不一样，请再输一次');
@@ -45,18 +65,43 @@ if (SYS.reason === 'setup_in_car') {
   say('为了安全，EvuiOS 保持锁定。请通过 SSH 删除 state/privacy.json 和 state/privacy.json.bak，再在车机上重新设置。');
   $('#form').hidden = true;
 } else {
-  const input = $('#pass');
+  const input = $('#pass'), keys = $('#keys'), unlockBtn = $('#unlock-btn'), kbToggle = $('#kb-toggle');
+  bindEye(input, $('#eye-toggle'));
+  let padPinnedByUser = false;
+  const setPadVisible = (show) => {
+    keys.hidden = !show;
+    kbToggle.textContent = show ? '切换全键盘（输入字母）' : '显示屏幕数字键盘';
+  };
   for (const k of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '清空', '0', '⌫']) {
-    $('#keys').append(h('button', { type: 'button', class: 'evui-btn', onclick: () => {
+    keys.append(h('button', { type: 'button', class: 'evui-btn', onclick: () => {
       input.value = k === '清空' ? '' : k === '⌫' ? input.value.slice(0, -1) : input.value + k;
     } }, k));
   }
+  const desktop = !compactViewport();
+  setPadVisible(desktop);
+  if (desktop) input.focus();
+  input.addEventListener('focus', () => { if (compactViewport() && !keys.hidden && !padPinnedByUser) setPadVisible(false); });
+  kbToggle.onclick = () => {
+    const nextShow = keys.hidden;
+    padPinnedByUser = nextShow;
+    setPadVisible(nextShow);
+    if (nextShow) input.blur();
+    else input.focus();
+  };
   $('#form').onsubmit = async (e) => {
     e.preventDefault();
-    const r = await fetch('/api/v2/privacy/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passcode: input.value }) }).catch(() => null);
-    if (r?.ok) return location.reload();
-    say((await r?.json().catch(() => null))?.error?.message ?? '连接断开，请重试');
-    input.value = '';
+    const pass = input.value.trim();
+    if (unlockBtn.disabled || !pass) return;
+    unlockBtn.disabled = true;
+    let unlocked = false;
+    try {
+      const r = await fetch('/api/v2/privacy/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passcode: pass }) }).catch(() => null);
+      if (r?.ok) { unlocked = true; location.reload(); return; }
+      say((await r?.json().catch(() => null))?.error?.message ?? '连接断开，请重试');
+      input.value = '';
+    } finally {
+      if (!unlocked) unlockBtn.disabled = false;
+    }
   };
 }
 </script>

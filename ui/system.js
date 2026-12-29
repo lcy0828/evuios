@@ -18,6 +18,11 @@ function h(tag, props, ...children) {
   return el;
 }
 const $ = (s) => document.querySelector(s);
+const hasVeil = () => !!(
+  (DESK ?? window).document.querySelector('.veil') ||
+  document.querySelector('.veil') ||
+  (!DESK && window.Desk?.hasInnerVeil?.())
+);
 
 const Sys = {
   car: null,
@@ -81,8 +86,16 @@ const Sys = {
     s.onerror = () => {
       // 是不是在行驶，按最后知道的算。
       this.setCar({ ...this.car, connected: false, parked: false, gear: null });
-      // 服务重启后旧页面的钥匙失效，重新加载即可。等它恢复再试。
-      if (s.readyState === EventSource.CLOSED) setTimeout(() => location.reload(), 1500);
+      // 服务重启后旧页面的钥匙失效，等后台真正恢复响应再刷新，避免停在浏览器的断连白屏页。
+      if (s.readyState === EventSource.CLOSED && !this.reloading) {
+        this.reloading = true;
+        const probe = async () => {
+          const up = await fetch('/healthz', { cache: 'no-store' }).then((r) => r.ok, () => false);
+          if (up) location.reload();
+          else setTimeout(probe, 1500);
+        };
+        setTimeout(probe, 1500);
+      }
     };
   },
   setCar(c) { this.car = c; this.emit('car.view', c); },
@@ -122,25 +135,50 @@ function dialog({ icon, beside, title, sub, body = [], caution, notes = [], choi
   const shown = side.filter((b) => !settles || b !== cancel);
   if (down && rest.at(-1).style !== 'plain') shown.reverse();
   const buttons = [...rows, ...side];
-  const field = input && h('input', { class: 'evui-input', style: 'width:100%', value: input.value ?? '', placeholder: input.placeholder ?? '', 'aria-label': input.label, autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', inputmode: input.maxlength ? 'text' : 'url', maxlength: String(input.maxlength ?? 200),
-    onkeydown: (e) => { if (e.key === 'Enter' && field.value.trim() && !side.at(-1)?.disabled) finish(choices.at(-1).value); } });
+  const isPwd = input?.type === 'password';
+  let field;
+  const getText = () => (input?.trim === false ? (field?.value ?? '') : (field?.value.trim() ?? ''));
+  field = input && h('input', {
+    id: `dlg-in-${++Sys.sent}`,
+    class: 'evui-input evui-grow', style: 'width:100%',
+    type: input.type ?? 'text',
+    value: input.value ?? '', placeholder: input.placeholder ?? '', 'aria-label': input.label,
+    autocapitalize: 'off', autocomplete: input.autocomplete ?? 'off', spellcheck: 'false',
+    inputmode: input.inputmode ?? 'text', maxlength: String(input.maxlength ?? 200),
+    onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && getText() && !side.at(-1)?.disabled) finish(choices.at(-1).value); },
+  });
+  const eyeBtn = isPwd && input.revealable !== false && h('button', {
+    type: 'button', class: 'evui-btn', style: 'min-height:48px;padding:0 14px;flex:none',
+    onclick: () => {
+      const show = field.type === 'password';
+      field.type = show ? 'text' : 'password';
+      eyeBtn.textContent = show ? '隐藏' : '显示';
+      field.focus();
+    },
+  }, '显示');
+  const fieldBox = field && h('div', { class: 'evui-stack', style: 'gap:6px' },
+    h('label', { class: 'evui-small evui-muted', for: field.id }, input.label),
+    eyeBtn ? h('div', { class: 'evui-row', style: 'gap:8px' }, field, eyeBtn) : field);
   const veil = h('div', { class: 'veil' }, h('div', { class: `dialog ${icon && !beside ? 'asks' : ''}`, role: 'alertdialog', 'aria-label': title },
     h('div', { class: `head ${beside ? 'beside' : ''}` }, icon && h('img', { class: 'icon', src: `/icon/${icon}`, alt: '' }), h('h2', {}, title), sub && h('div', { class: 'evui-muted evui-small' }, sub)),
-    body, rows.length > 0 && h('div', { class: 'evui-list places' }, rows), field && h('label', { class: 'evui-stack', style: 'gap:6px' }, h('span', { class: 'evui-small evui-muted' }, input.label), field),
+    body, rows.length > 0 && h('div', { class: 'evui-list places' }, rows), fieldBox,
     caution && h('div', { class: 'says' }, String(caution).split('\n').map((c) => h('p', { class: 'caution' }, c))),
     notes.length > 0 && h('div', { class: 'says evui-small evui-muted' }, notes.map((n) => h('p', {}, n))),
     h('div', { class: `choices ${down ? 'down' : ''}` }, shown), settles && cancel));
   document.body.append(veil);
+  if (field) setTimeout(() => field.focus(), 30);
   // 居中的字超过三行就不好读了
   const box = veil.firstChild;
   box.classList.toggle('long', [...box.querySelectorAll('p')].some((p) => p.clientHeight > 80));
   if (slow) setTimeout(() => buttons.forEach((b) => { b.disabled = false; }), 400);
   // 到时间就算取消。平时不催，最后十秒才数给他看。
   const count = (left) => { cancel.dataset.left = left; if (left > 1) clock = setTimeout(count, 1000, left - 1); };
-  if (timeout && cancel) clock = setTimeout(count, (timeout - 10) * 1000, 10);
-  return { answer, close: () => finish('cancel'), text: () => field?.value.trim() ?? '', veil };
+  if (timeout && cancel) clock = setTimeout(count, Math.max(0, (timeout - 10) * 1000), Math.min(10, timeout));
+  return { answer, close: () => finish('cancel'), text: getText, veil };
 }
 const ask = (o) => dialog({ ...o, choices: [{ value: 'cancel', label: '取消' }, { value: 'ok', label: o.ok ?? '确定', style: o.style ?? 'primary' }] }).answer.then((v) => v === 'ok');
+window.dialog = dialog;
+window.ask = ask;
 
 // ------------------------------------------------ 权限和危险动作的询问
 
@@ -171,7 +209,12 @@ Sys.on('hello', (v) => { if (DESK) return;
 });
 Sys.on('car', (c) => { if (!DESK) Sys.setCar(c); });
 Sys.on('locked', () => { if (!DESK) location.reload(); });
-Sys.on('theme.changed', () => document.querySelectorAll('link[href*="evuios.css"]').forEach((l) => { l.href = `/sdk/v1/evuios.css?t=${Date.now()}`; }));
+Sys.on('theme.changed', () => document.querySelectorAll('link[href*="evuios.css"]').forEach((old) => {
+  const next = h('link', { rel: 'stylesheet', href: `/sdk/v1/evuios.css?t=${Date.now()}` });
+  next.onload = () => old.remove();
+  next.onerror = () => next.remove();
+  old.after(next);
+}));
 const shown = new Map();
 const takeDown = (n) => { const k = `${n.app_id} ${n.id}`; shown.get(k)?.remove(); shown.delete(k); return k; };
 Sys.on('notice', (n) => { if (DESK) return; const k = takeDown(n); if (document.visibilityState === 'visible') shown.set(k, toast(n.text, n.level, n.app_name)); });
@@ -190,7 +233,7 @@ Sys.on('install.progress', (p) => {
   if (!c) {
     c = { bar: h('i'), text: h('div', { class: 'evui-small evui-muted evui-num' }) };
     c.el = h('div', { class: 'notice', 'aria-live': 'off' }, h('div', { class: 'evui-grow evui-stack', style: 'gap:8px' }, h('strong', { class: 'clip' }, p.name), h('div', { class: 'meter' }, c.bar), c.text),
-      h('button', { class: 'evui-btn', onclick: (e) => Sys.run(e.target, () => Sys.call('store.stop', { app_id: p.app_id })) }, '取消'));
+      h('button', { class: 'evui-btn', onclick: (e) => Sys.run(e.currentTarget, () => Sys.call('store.stop', { app_id: p.app_id })) }, '取消'));
     coming.set(p.app_id, c);
     corner().append(c.el);
   }
@@ -228,6 +271,7 @@ function aboutInstall(v) {
 }
 /** 显示安装说明，确认后安装。返回是否已安装。 */
 async function reviewInstall(v) {
+  if (DESK?.Desk?.reviewInstall) return DESK.Desk.reviewInstall(v);
   const ok = await ask({ title: v.title, ok: '安装', slow: true, ...aboutInstall(v) });
   if (!ok) { Sys.call('store.cancel', { id: v.id }).catch(() => {}); return false; }
   await Sys.call('store.install', { id: v.id });
@@ -235,7 +279,7 @@ async function reviewInstall(v) {
   return true;
 }
 // 手机发来的应用。正忙着别的时不打断，首页上会一直写着有应用等着确认。首页要先收起二维码，所以晚一步。
-Sys.on('install.review', (v) => setTimeout(() => { if (DESK && SYS.in_car && Sys.visible() && !$('.veil')) reviewInstall(v).catch((e) => toast(e.message, 'warning')); }));
+Sys.on('install.review', (v) => setTimeout(() => { if (DESK && SYS.in_car && Sys.visible() && !hasVeil()) reviewInstall(v).catch((e) => toast(e.message, 'warning')); }));
 /** 装上软件源里的应用。更新直接装好：多出来的权限第一次用到时再问，不在这里拦。返回是否已安装。 */
 async function installOffer(app_id, source_url) {
   const v = await Sys.call('store.prepare', { app_id, source_url });
@@ -262,7 +306,7 @@ const until = (iso) => {
 const toggle = (checked, change, label) => h('input', { type: 'checkbox', class: 'evui-switch', role: 'switch', 'aria-label': label, checked, onchange: async (e) => {
   const el = e.target;
   el.disabled = true;
-  try { await change(el.checked); } catch (err) { el.checked = !el.checked; toast(err.message, 'warning'); }
+  try { await change(el.checked); } catch (err) { el.checked = !el.checked; if (err.message !== '已取消') toast(err.message, 'warning'); }
   el.disabled = false;
 } });
 document.addEventListener('click', (e) => {

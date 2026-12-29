@@ -138,6 +138,30 @@ fn has_key(req: &Request, core: &Core) -> bool {
 }
 
 async fn answer(s: &mut TcpStream, req: &mut Request, core: &Arc<Core>, door: Door, on_screen: bool, ip: IpAddr) {
+    // Strip internal `x-evuios-ts-*` headers after verifying whether this request came through our own
+    // signed built-in `evui.remote` Tailscale listener (giving each owner Tailscale peer its real IP
+    // instead of lumping them into loopback `127.0.0.1` or blocking first-time Tailscale passcode setup).
+    let ts_peer = if door == Door::Remote
+        && ip.is_loopback()
+        && req.headers.get("x-evuios-ts-key").is_some_and(|k| qr_pocket::verify_pocket_token(&core.keys.tsnet, k.trim()))
+    {
+        req.headers
+            .get("x-evuios-ts-peer")
+            .and_then(|p| p.trim().parse::<IpAddr>().ok())
+            .map(|p| p.to_canonical())
+            .filter(|p| privacy::may_knock(*p) && !privacy::is_this_car(*p))
+    } else {
+        None
+    };
+    req.headers.remove("x-evuios-ts-key");
+    req.headers.remove("x-evuios-ts-peer");
+    if ts_peer.is_some() {
+        // `evui.remote`'s built-in `tailProxy` sets `X-Forwarded-Proto`; remove only that mark so any
+        // external proxy headers (`X-Forwarded-For`, `Via`, `Tailscale-Funnel-Request`, etc.) remain
+        // visible to `privacy::is_forwarded`.
+        req.headers.remove("x-forwarded-proto");
+    }
+    let effective_ip = ts_peer.unwrap_or(ip);
     let own_site = app_site(&req.host());
     let way = if door == Door::Screen && own_site.is_none() && ["/phone/", "/share/", "/api/v2/phone/"].iter().any(|p| req.path.starts_with(p)) {
         // A phone in the car's Wi-Fi reaches only what its unguessable, short-lived link leads to.
@@ -147,14 +171,14 @@ async fn answer(s: &mut TcpStream, req: &mut Request, core: &Arc<Core>, door: Do
         None
     } else if on_screen {
         Some(Way::Screen)
-    } else if (door == Door::Remote && privacy::may_knock(ip)) || (core.cfg.dev && matches!(ip, IpAddr::V4(v) if v.is_private())) {
+    } else if (door == Door::Remote && privacy::may_knock(effective_ip)) || (core.cfg.dev && matches!(effective_ip, IpAddr::V4(v) if v.is_private())) {
         // The second: `evpkg dev --lan`, where another device on the developer's network stands for one far away.
         if core.privacy_cfg.damaged || !core.privacy_cfg.read(|c| c.remote_access_enabled) {
             return refuse(s, req, core, "车主关闭了远程打开").await;
         }
-        Some(Way::Remote(ip))
+        Some(Way::Remote(effective_ip))
     } else {
-        return wrong_door(s, req, core, door, ip).await;
+        return wrong_door(s, req, core, door, effective_ip).await;
     };
     if let Some(way) = way {
         // The key check for the browser extension replaces the check of where the page came from.
@@ -503,7 +527,10 @@ async fn owner(s: &mut TcpStream, req: &Request, core: &Arc<Core>, way: Way, ope
             };
             once(s, req, core, method, work).await;
         }
-        ("POST", "/api/v2/system/upload") => once(s, req, core, "upload", upload(req, core, req.header("x-evuios-direct").is_some())).await,
+        ("POST", "/api/v2/system/upload") => {
+            let direct = req.header("x-evuios-direct").is_some() && (way == Way::Screen || core.cfg.dev);
+            once(s, req, core, "upload", upload(req, core, direct)).await;
+        }
         _ => not_found(s).await,
     }
 }

@@ -9,7 +9,10 @@
 <link rel="stylesheet" href="/system.css">
 <style>
   html, body { height: 100%; overflow: hidden; }
-  body { display: grid; grid-template: minmax(0, 1fr) auto auto auto / minmax(0, 1fr); }
+  body { --b-film: 0px; --b-todo: 0px; --b-play: 0px; display: grid; grid-template: minmax(0, 1fr) auto auto auto / minmax(0, 1fr); }
+  body:not(.filled):has(#filming:not([hidden])) { --b-film: 52px; }
+  body:has(#todo:not([hidden])) { --b-todo: 58px; }
+  body:has(#player:not([hidden])) { --b-play: 58px; }
   #desk { display: grid; gap: 6px; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--evui-border); }
   #desk.stacked { grid-auto-flow: row; grid-auto-rows: minmax(0, 1fr); grid-template-rows: none; grid-template-columns: minmax(0, 1fr); }
   .pane { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; background: var(--evui-bg); }
@@ -23,17 +26,25 @@
   .bare .bar { position: absolute; top: 0; left: 0; right: 0; z-index: 6; transform: translateY(-101%); transition: transform .18s; }
   .bare.peek .bar { transform: none; box-shadow: 0 8px 30px rgba(0, 0, 0, .4); }
   .pane.bare, .pane.system { grid-template-rows: minmax(0, 1fr); }
-  .edge { display: none; position: absolute; inset: 0 0 auto; height: 26px; z-index: 4; padding: 0; border: 0; background: none; }
+  .edge { display: none; position: absolute; inset: 0 0 auto; height: 36px; z-index: 4; padding: 0; border: 0; background: none; cursor: pointer; }
   .bare:not(.peek) .edge { display: block; }
-  .edge::after { content: ''; display: block; width: 72px; height: 5px; margin: 6px auto; border-radius: 3px; background: #8b93a5; opacity: 0; transition: opacity .3s; }
-  .home .edge::after { opacity: .4; }
-  .hint .edge::after { opacity: .9; }
-  /* 谁在用摄像头总要看得见：顶栏上的标签看不到时在屏幕底部，有应用占满屏幕时在右上角。 */
-  #watching { position: fixed; z-index: 50; top: 8px; left: 50%; transform: translateX(-50%); padding: 8px 16px; color: #fff; background: #a42426; border-radius: 24px; font-weight: 600; pointer-events: none; }
+  .edge::after { content: ''; display: block; width: 76px; height: 5px; margin: 7px auto; border-radius: 3px; background: #8b93a5; opacity: .35; transition: opacity .3s; }
+  .home .edge::after { opacity: .45; }
+  .hint .edge::after { opacity: .92; }
+  /* 谁在用摄像头总要看得见：顶栏上的标签看不到时在屏幕底部，有应用占满屏幕时在右上角；远程观看胶囊放在底部居中，绝不遮挡顶栏按钮或唤出条。 */
+  #watching {
+    position: fixed; z-index: 50;
+    bottom: calc(14px + var(--b-film) + var(--b-todo) + var(--b-play));
+    left: 50%; transform: translateX(-50%);
+    padding: 6px 14px; color: #fff; background: #a42426; border-radius: 24px;
+    font-size: 14px; font-weight: 600; white-space: nowrap;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, .28); pointer-events: none;
+  }
   #filming { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 14px; background: var(--evui-surface); border-top: 1px solid var(--evui-border); }
-  #filming[hidden], body:has(.bare.peek) #filming { display: none; }
+  #filming[hidden] { display: none; }
   #filming button { min-height: 40px; border: 0; background: none; font: inherit; color: var(--evui-warning); cursor: pointer; }
   .filled #filming { position: fixed; top: 10px; right: 12px; z-index: 5; padding: 0 6px; border: 0; border-radius: 12px; opacity: .92; pointer-events: none; }
+  body:has(.bare.peek).filled #filming { top: 58px; z-index: 7; pointer-events: auto; }
   .stage { position: relative; }
   .host { position: absolute; inset: 0; }
   .cover { position: absolute; inset: 0; z-index: 2; background: var(--evui-bg); min-height: 0; }
@@ -44,10 +55,18 @@
   #player .what > span { min-width: 0; }
   #player strong, #player small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #player .evui-btn, #todo .evui-btn { min-height: 48px; min-width: 52px; padding: 0 12px; }
+  #stop { margin-left: 14px; }
   /* 短消息不盖住底部的按钮 */
   :is(#todo, #player):not([hidden]) ~ .toasts { bottom: 78px; }
   #todo:not([hidden]) ~ #player:not([hidden]) ~ .toasts { bottom: 136px; }
-  @media (max-width: 640px) { .pane .bar { gap: 6px; } .pane .bar .evui-btn { padding: 0 8px; } .camera i { display: none; } }
+  @media (max-width: 640px) {
+    .pane .bar { gap: 6px; padding: 2px 8px; overflow-x: auto; scrollbar-width: none; }
+    .pane .bar::-webkit-scrollbar { display: none; }
+    .bar .name { min-width: 64px; }
+    .bar .note:not(.serving), .bar .remote-tag { display: none; }
+    .pane .bar .evui-btn { padding: 0 8px; font-size: 15px; }
+    .camera i { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -104,8 +123,8 @@ class SystemPane {
     const w = this.frame.contentWindow;
     this.url = url;
     if (this.inner !== inner) w.location.replace(`${inner}${hash && `#${hash}`}`);
-    // 回首页时停在原来的位置。
-    else if (hash && w.location.hash !== `#${hash}`) w.location.replace(`${inner}#${hash}`); // 要写全：只写 #… 会按外壳的地址算，把外壳套进自己里面
+    // 回首页或设置根路径时，若先前停在子哈希页（如 #updates 或 #app/…），一并清掉旧哈希。
+    else if (hash ? w.location.hash !== `#${hash}` : w.location.hash) w.location.replace(`${inner}${hash && `#${hash}`}`); // 要写全：只写 #… 会按外壳的地址算，把外壳套进自己里面
     this.inner = inner;
   }
   shown(on) { if (on && !this.isShown) Sys.others.forEach((s) => s.emit('shown')); this.isShown = on; }
@@ -115,6 +134,8 @@ class AppPane {
   reloads = [];
   hiddenAt = 0;
   isShown = true;
+  returnTo = null;
+  fragment = '';
   media = null; // {playing, title, artist, can}
   ask = null; // 别的应用在等它提供什么：{id, slots}
   waiting = null; // 自己在等别处给什么
@@ -129,9 +150,9 @@ class AppPane {
       h('header', { class: 'bar' },
         this.back = h('button', { class: 'evui-btn back', onclick: again(() => (this.ask ? Sys.call('share.cancel', { ask: this.ask.id }).catch((e) => toast(e.message, 'warning')) : go(this.cameFrom, this.key))) }, '‹ 返回'),
         h('img', { class: 'icon', src: `/icon/${app.id}`, alt: '' }), h('strong', { class: 'name' }, app.name),
-        this.note = h('span', { class: 'evui-muted evui-small evui-grow clip' }, app.official ? '' : app.publisher),
+        this.note = h('span', { class: 'evui-muted evui-small evui-grow clip note' }, app.official ? '' : app.publisher),
         this.camera = h('span', { class: 'evui-tag evui-tag-warning camera', hidden: true }, '● ', h('span', {}, h('i', { style: 'font-style:normal' }, '正在使用'), '摄像头')),
-        !SYS.in_car && h('span', { class: 'evui-tag' }, '远程查看'),
+        !SYS.in_car && h('span', { class: 'evui-tag remote-tag' }, '远程查看'),
         this.split = h('button', { class: 'evui-btn', onclick: again(() => split(this.key)) }),
         this.ways = [['EvuiOS 首页', '/#apps'], ['设置', '/settings']].map(([label, path]) => h('button', { class: 'evui-btn', hidden: true, onclick: again(() => go(path, this.key)) }, label)),
         h('button', { class: 'evui-btn', onclick: again(() => go(`/settings#app/${app.id}`, this.key)) }, '应用设置')),
@@ -149,6 +170,7 @@ class AppPane {
     this.setFull(false);
     this.session = undefined;
     this.media = null;
+    this.fragment = fragment;
     const src = this.local ? new URL(path || '/', this.origin).href : this.app.src;
     const fullScreen = !SYS.in_car && this.app.official && this.key === 'evui.remote';
     const allow = 'autoplay; clipboard-write; encrypted-media; gamepad; screen-wake-lock' + (fullScreen ? '; fullscreen *' : '');
@@ -199,6 +221,12 @@ class AppPane {
       if (this.isHome) return;
       if (this.isShown) await go(this.cameFrom, this.key);
       close(this);
+    } else if (m.type === 'evuios:settings' && this.isShown) {
+      const allowed = new Set(['bluetooth', 'devices', 'wifi', 'privacy', 'remote', 'network', 'car', 'theme', 'apps', 'sources', 'about']);
+      const sec = typeof m.section === 'string' && allowed.has(m.section) ? `#${m.section}` : '';
+      await go(`/settings${sec}`, this.key);
+    } else if (m.type === 'evuios:share-open' && this.isShown && !SYS.in_car && typeof m.path === 'string' && /^\/share\/[0-9a-f]{24,64}$/i.test(m.path)) {
+      window.open(m.path, '_blank', 'noopener');
     } else if (m.type === 'evuios:open' && this.isShown && /^https?:\/\//.test(m.url)) {
       const { host } = new URL(m.url);
       if (!SYS.in_car) { if (await ask({ title: `打开 ${host}？`, body: h('p', { class: 'evui-muted' }, '网页会在新标签里打开。'), ok: '打开' })) window.open(m.url, '_blank', 'noopener'); }
@@ -217,10 +245,13 @@ class AppPane {
     if (on && this.isHome) look();
     // 没给出东西就离开，等于取消。
     if (this.ask && this.isGone) close(this);
-    else if (!on) setTimeout(() => { if (this.isGone && !this.vouched && !this.waiting) close(this); }, 2000);
+    else if (!on) {
+      setTimeout(() => { if (this.isGone && !this.vouched && !this.waiting) close(this); }, 2000);
+      if (!SYS.in_car) setTimeout(tidy, 2600);
+    }
   }
-  /** 放在设置里的，返回时回到设置。 */
-  get cameFrom() { return this.app.in_settings ? '/settings' : '/'; }
+  /** 优先回到打开它的那个页面（含子分页哈希）；直接通过 /open/<id> 冷启动时再按归属兜底。 */
+  get cameFrom() { return this.returnTo || (this.app.in_settings ? '/settings#network' : '/'); }
   /** 全屏时被盖住的另一半还在桌面上。 */
   get isGone() { return !this.isShown && !slots.includes(this.key); }
   report() { Sys.call('shell.visible', { page: this.page, visible: this.isShown, playing: !!this.media?.playing }).catch(() => {}); }
@@ -239,6 +270,7 @@ class AppPane {
   setFull(on) {
     if (on === this.isFull) return;
     full = on ? this.key : null;
+    clearTimeout(this.peeking);
     this.el.classList.remove('peek');
     layout();
     if (!on) return this.tell('screen', { full: false });
@@ -262,8 +294,9 @@ class AppPane {
   }
   peek() {
     this.el.classList.add('peek');
+    drawFilming();
     clearTimeout(this.peeking);
-    this.peeking = setTimeout(() => this.el.classList.remove('peek'), 5000);
+    this.peeking = setTimeout(() => { this.el.classList.remove('peek'); drawFilming(); }, 5000);
   }
   /** 应用要求只在停车时使用的，行驶中遮住。 */
   lock() {
@@ -278,10 +311,12 @@ class AppPane {
     this.ask = ask;
     this.back.textContent = '✕ 取消';
     this.note.textContent = `为“${name}”选择：${title}`;
+    this.note.classList.add('serving');
     layout();
   }
   close() {
     clearTimeout(this.watching);
+    clearTimeout(this.peeking);
     this.el.remove();
     if (this.ask) Sys.call('share.cancel', { ask: this.ask.id }).catch(() => {});
     Sys.call('shell.close', { page: this.page }).catch(() => {});
@@ -336,14 +371,18 @@ function layout() {
 }
 /** 没人在看的应用，最久没看的在前。正在放声音、用摄像头、等着拿东西的不算。 */
 const idle = () => [...panes.values()].filter((p) => p !== system && !p.isHome && !slots.includes(p.key) && !p.media?.playing && !filming.has(p.key) && !p.waiting).sort((a, b) => a.hiddenAt - b.hiddenAt);
-/** 从别处看车机时，所有应用都在同一个地址。浏览器对一个地址最多同时连 6 条，每个应用一直占着一条，所以只多留一个，首页也算。 */
-function tidy() { if (!SYS.in_car) idle().slice(0, homeId() ? undefined : -1).forEach(close); }
+/** 从别处看车机时，所有应用都在同一个地址。浏览器对一个地址最多同时连 6 条，每个应用一直占着一条，所以只多留一个，首页也算。刚退到后台的应用先留 2.5 秒让它收完 visible/hidden 消息。 */
+function tidy() {
+  if (SYS.in_car) return;
+  const now = Date.now();
+  idle().filter((p) => p.hiddenAt && now - p.hiddenAt > 2500).slice(0, homeId() ? undefined : -1).forEach(close);
+}
 setInterval(tidy, 30e3);
 /** 车机内存不多了：关掉最久没看的一个。还不够的话，几秒后会再收到一次。 */
 Sys.on('memory.low', () => { if (SYS.in_car) idle().slice(0, 1).forEach(close); });
 
 /** 地址栏跟着变，刷新和浏览器的返回都能回到原处。 */
-const urlOf = () => (slots[0] === SYSTEM ? system.url : slots[0] === homeId() ? '/' : `/open/${slots[0]}`);
+const urlOf = () => (slots[0] === SYSTEM ? system.url : slots[0] === homeId() ? '/' : `/open/${slots[0]}${panes.get(slots[0])?.fragment || ''}`);
 /** 首页记成空的：回来时可能已经换了一个。 */
 const isFront = (key) => key === homeId() || (key === SYSTEM && system.url === '/');
 const remember = (push) => history[push ? 'pushState' : 'replaceState']({ slots: slots.map((k) => (isFront(k) ? '' : k)), url: system.url }, '', urlOf());
@@ -383,18 +422,46 @@ async function put(id, fresh, fragment = '') {
 /** 顶栏和别的窗格都回来。 */
 function unfill() {
   panes.get(full)?.setFull(false);
-  panes.forEach((p) => p.el.classList.remove('peek'));
+  panes.forEach((p) => { clearTimeout(p.peeking); p.el.classList.remove('peek'); });
 }
 /** 打开 `/`、`/settings#…` 或 `/open/<应用>`，放在 `from` 现在的位置。 */
-async function go(path, from = slots[0], { fresh = false, push = true } = {}) {
+async function go(path, from = full || slots[0], { fresh = false, push = true, preserveReturn = false, returnTo = null } = {}) {
+  const isSettings = path === '/settings' || path.startsWith('/settings#');
+  if (isSettings) {
+    const [, rawHash = ''] = path.split('#');
+    Desk.returnOrigin = from && from !== SYSTEM && panes.has(from)
+      ? { app: from, hash: rawHash ? `#${rawHash}` : '', returnTo: panes.get(from)?.returnTo ?? null }
+      : null;
+  } else {
+    Desk.returnOrigin = null;
+  }
+  if (slots.length > 1 && path === '/' && from !== SYSTEM && slots.includes(SYSTEM)) {
+    unfill();
+    slots = slots.filter((k) => k !== from);
+    layout();
+    remember(push);
+    return;
+  }
   let key = SYSTEM;
+  const hasPrior = from === SYSTEM ? !!system.inner : panes.has(from);
+  const originUrl = !hasPrior ? null
+    : from === SYSTEM ? system.url
+    : from === homeId() ? '/'
+    : `/open/${from}${panes.get(from)?.fragment || ''}`;
   // 只接受哨兵的机位链接和远程的中转设置二维码，不能指定应用文件或请求参数。
   const [, id, hash] = path.match(/^\/open\/([a-z0-9.-]+)(#.*)?$/) || [];
   const camera = id === 'evui.sentry-viewer' && /^#live\/(?:front|back|(?:left|right)_(?:repeater|pillar))$/.test(hash);
   const fragment = camera || (id === 'evui.remote' && hash === '#own') ? hash : '';
   try {
     if (path === '/') key = await front();
-    else if (id) key = await put(id, fresh || !!fragment, fragment);
+    else if (id) {
+      key = await put(id, fresh || !!fragment, fragment);
+      const pane = panes.get(key);
+      if (pane) {
+        if (originUrl && !preserveReturn && key !== from) pane.returnTo = originUrl;
+        else if (preserveReturn && !pane.returnTo && returnTo) pane.returnTo = returnTo;
+      }
+    }
     else system.go(path);
   } catch (e) {
     toast(e.message, 'warning');
@@ -411,6 +478,7 @@ async function go(path, from = slots[0], { fresh = false, push = true } = {}) {
 }
 window.addEventListener('popstate', async (e) => {
   if (!e.state) return;
+  Desk.returnOrigin = null;
   const back = await Promise.all(e.state.slots.map((k) => (k === SYSTEM ? k : k ? put(k).catch(() => front()) : front())));
   if (e.state.slots.includes(SYSTEM)) system.go(e.state.url);
   unfill();
@@ -443,7 +511,12 @@ function drawPlayer() {
 $('#prev').onclick = control('prev');
 $('#next').onclick = control('next');
 $('#toggle').onclick = () => playing()?.tell('control', { action: playing().media.playing ? 'pause' : 'play' });
-$('#stop').onclick = () => { const p = playing(); if (p) close(p); };
+$('#stop').onclick = async () => {
+  const p = playing();
+  if (!p) return;
+  if (p.media?.playing && !(await ask({ title: `停止播放并关闭“${p.app.name}”？`, ok: '停止并关闭', style: 'danger' }))) return;
+  close(p);
+};
 $('#now').onclick = () => { const p = playing(); if (p) go(`/open/${p.key}`); };
 
 // ------------------------------------------------ 正在使用摄像头
@@ -451,11 +524,17 @@ $('#now').onclick = () => { const p = playing(); if (p) go(`/open/${p.key}`); };
 const filming = new Map(); // 应用和它的名字，在哪里打开的都算
 function drawFilming() {
   for (const [id, p] of panes) if (p.camera) p.camera.hidden = !filming.has(id);
-  const unseen = [...filming].filter(([id]) => !shows(id) || panes.get(id).el.classList.contains('bare'));
+  const unseen = [...filming].filter(([id]) => {
+    if (!shows(id)) return true;
+    const el = panes.get(id)?.el;
+    return el ? el.classList.contains('bare') && !el.classList.contains('peek') : true;
+  });
   document.body.classList.toggle('filled', !!full);
   $('#filming').hidden = !unseen.length;
   // 想让它停下来，设置里既能收回权限，也能关掉后台运行。
-  $('#filming').replaceChildren(...unseen.map(([id, name]) => h('button', { onclick: () => go(`/settings#app/${id}`) }, `● ${name}正在使用摄像头`)));
+  $('#filming').replaceChildren(...unseen.map(([id, name]) => h('button', {
+    onclick: () => go(`/settings#app/${id}`, shows(SYSTEM) ? SYSTEM : (full || slots[0])),
+  }, `● ${name}正在使用摄像头`)));
 }
 
 // ------------------------------------------------ 有事等着车主
@@ -499,10 +578,10 @@ async function look(changed) {
   lockAll();
   layout();
   // 应用在后台用到、当时没有问的权限，车主看到首页时再问。
-  if (SYS.in_car && now && shows(now) && document.visibilityState === 'visible' && !$('.veil') && o.wants.some((w) => w.due)) Sys.call('want.ask', { page: SYS.page }).catch(() => {});
+  if (SYS.in_car && now && shows(now) && document.visibilityState === 'visible' && !hasVeil() && o.wants.some((w) => w.due)) Sys.call('want.ask', { page: SYS.page }).catch(() => {});
 }
 let due;
-const later = () => { if (home) { clearTimeout(due); due = setTimeout(look, 200); } };
+const later = () => { clearTimeout(due); due = setTimeout(() => look(), 200); };
 for (const e of ['hello', 'notice', 'notice.cleared', 'phone.offer']) Sys.on(e, later);
 Sys.on('state.changed', (e) => look(e.app_id));
 /** 点了就去看的提示。 */
@@ -592,10 +671,13 @@ Sys.on('share.link', (s) => {
 window.Desk = {
   sys: Sys,
   page: SYS.page,
-  go: (path) => go(path, SYSTEM),
+  returnOrigin: null,
+  reviewInstall: (v) => reviewInstall(v),
+  go: (path, opts) => go(path, SYSTEM, opts),
   shows: () => shows(SYSTEM),
+  hasInnerVeil: () => { try { return !!system.frame.contentDocument?.querySelector('.veil'); } catch { return false; } },
   /** 首页和设置里自己换了页。 */
-  moved: (hash) => { system.url = system.inner === '/ui/settings' ? `/settings${hash}` : `/${hash || (homeId() ? '#apps' : '')}`; if (slots[0] === SYSTEM) remember(false); },
+  moved: (hash) => { system.url = system.inner === '/ui/settings' ? `/settings${hash}` : `/${hash || (homeId() ? '#apps' : '')}`; if (slots.includes(SYSTEM)) remember(false); },
   /** 车主选作首页的应用在这里没有正常打开的原因。 */
   trouble: () => trouble,
   retry: () => { trouble = null; go('/', SYSTEM); },

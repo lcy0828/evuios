@@ -31,8 +31,22 @@ pub(crate) fn signals(all: &[i32]) -> libc::sigset_t {
     }
 }
 
+/// Resolves the active binary path, stripping Linux's `" (deleted)"` suffix after atomic `mv -f` upgrades.
+pub fn current_binary() -> std::io::Result< std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    if let Some(s) = exe.to_str()
+        && let Some(clean) = s.strip_suffix(" (deleted)")
+    {
+        let candidate = std::path::PathBuf::from(clean);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Ok(exe)
+}
+
 fn spawn(args: &[String], crashes: usize) -> std::io::Result<Child> {
-    let mut c = Command::new(std::env::current_exe()?);
+    let mut c = Command::new(current_binary()?);
     c.args(args).env(CRASHES, crashes.to_string());
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {

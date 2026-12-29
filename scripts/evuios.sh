@@ -379,6 +379,16 @@ put_back() {
         rm -rf "${STORE:?}/$part"
         mv "$STORE/.previous/$part" "$STORE/$part"
     done
+    if [ -d "$STORE/.previous/installed" ]; then
+        for cur in "$STORE/apps"/*/; do
+            [ -d "$cur" ] || continue
+            id="$(basename "$cur")"
+            case "$id" in
+            evuios.hub | EvuiOSHub) continue ;;
+            esac
+            [ -d "$STORE/.previous/installed/$id" ] || rm -rf "${STORE:?}/apps/$id"
+        done
+    fi
     for dir in "$STORE/.previous/installed"/*/; do
         id="$(basename "$dir")"
         [ -d "$dir" ] || continue
@@ -423,12 +433,16 @@ do_activate() { # <start: 0|1> <package size in bytes>
     mkdir -p "$STORE/.previous/apps" "$STORE/apps" "$STORE/state"
     [ ! -d "$STORE/bin" ] || cat "$STORE/bin/version" >"$STORE/.previous/version" 2>/dev/null || echo 0.1.0 >"$STORE/.previous/version"
     cp -a "$STORE/state" "$STORE/.previous/state"
-    # Links instead of copies: takes no space, and the originals are replaced, never rewritten.
-    for part in data apps; do
-        to="$part"
-        [ "$part" != apps ] || to=installed
-        [ ! -d "$STORE/$part" ] || cp -al "$STORE/$part" "$STORE/.previous/$to" 2>/dev/null || rm -rf "$STORE/.previous/$to"
-    done
+    # App data (SQLite / configs) is mutated in place, so copy it independently when space allows;
+    # installed package directories are immutable and safe to hard-link (`cp -al`).
+    if [ -d "$STORE/data" ]; then
+        data_kb="$(du -sk "$STORE/data" 2>/dev/null | awk '{print $1}')"
+        avail_kb="$(df -Pk "$STORE" | awk 'NR == 2 { print $4 }')"
+        if [ -n "$data_kb" ] && [ -n "$avail_kb" ] && [ "$((data_kb * 2 + 51200))" -lt "$avail_kb" ]; then
+            cp -a "$STORE/data" "$STORE/.previous/data" 2>/dev/null || rm -rf "$STORE/.previous/data"
+        fi
+    fi
+    [ ! -d "$STORE/apps" ] || cp -al "$STORE/apps" "$STORE/.previous/installed" 2>/dev/null || rm -rf "$STORE/.previous/installed"
     rm -rf "$STORE/sdk"
     for part in $PARTS; do
         [ ! -e "$STORE/$part" ] || mv "$STORE/$part" "$STORE/.previous/$part"
@@ -471,18 +485,28 @@ do_stop() {
 
 do_pair() {
     [ "$(id -u)" = 0 ] && [ -S "$RUN/channel-evui.remote/door.sock" ] && responds || die "需要已运行的远程服务和管理员 SSH"
-    local client from server to ticket
+    local client from server to ticket host_url
     read -r client from server to <<<"${SSH_CONNECTION:-}"
     for ip in "$client" "$server"; do
-        [[ "$ip" =~ ^100\.([0-9]+)\.[0-9]+\.[0-9]+$ ]] && (( BASH_REMATCH[1] >= 64 && BASH_REMATCH[1] <= 127 )) ||
-            die "请从自己的电脑通过 Tailscale 地址直接连接车机"
+        if [[ "$ip" =~ ^100\.([0-9]+)\.[0-9]+\.[0-9]+$ ]] && (( BASH_REMATCH[1] >= 64 && BASH_REMATCH[1] <= 127 )); then
+            continue
+        fi
+        if [[ "${ip,,}" =~ ^fd7a:115c:a1e0:[0-9a-f:]+$ ]]; then
+            continue
+        fi
+        die "请从自己的电脑通过 Tailscale 地址直接连接车机"
     done
     [ "$client" != "$server" ] || die "请从自己的电脑发起"
     umask 077
     ticket="$(mktemp "$RUN/.pair.XXXXXX")"
     printf '%s %s\n' "$client" "$server" >"$ticket"
     mv -f "$ticket" "$RUN/owner-pair"
-    echo "仅限本次 SSH 所在的电脑，请在 30 分钟内打开 http://$server:49601/settings#pair 并验证隐私密码。提交一次后失效。"
+    if [[ "$server" == *:* ]]; then
+        host_url="[$server]"
+    else
+        host_url="$server"
+    fi
+    echo "仅限本次 SSH 所在的电脑，请在 30 分钟内打开 http://$host_url:49601/settings#pair 并验证隐私密码。提交一次后失效。"
 }
 
 do_healthy() {
@@ -892,7 +916,7 @@ browser)
     ;;
 rollback)
     check_motion
-    confirm "设置和应用数据也会回到那次升级之前。继续？"
+    confirm "系统设置和已安装应用会回到那次升级之前（若当时空间充足，应用数据也会一并退回）。继续？"
     on_car roll_back
     ;;
 uninstall)

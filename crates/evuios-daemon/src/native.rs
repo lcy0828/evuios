@@ -90,6 +90,8 @@ struct Entry {
 #[derive(Default)]
 pub struct NativeApps {
     entries: Mutex<BTreeMap<String, Entry>>,
+    /// Companion `channel` PIDs (`app_id -> pid`) so maintenance/safe-mode/erase can stop them cleanly.
+    channels: Mutex<BTreeMap<String, i32>>,
     /// Copies are made and users are given out one at a time.
     preparing: Mutex<()>,
 }
@@ -166,6 +168,20 @@ impl NativeApps {
     fn note(&self, app_id: &str, pid: Option<i32>, reason: Option<String>, place: Option<Arc<Place>>) {
         if let Some(e) = self.entries.lock().unwrap().get_mut(app_id) {
             (e.pid, e.reason, e.place) = (pid, reason, place);
+        }
+    }
+
+    /// Terminates detached companion `channel` processes on maintenance mode, safe mode, or factory erase.
+    pub fn stop_channels(&self) {
+        let pids: Vec<i32> = std::mem::take(&mut *self.channels.lock().unwrap()).into_values().collect();
+        for pid in pids {
+            if pid > 1 {
+                // SAFETY: sending SIGTERM to our own spawned companion process group.
+                unsafe {
+                    let _ = libc::kill(-pid, libc::SIGTERM);
+                    let _ = libc::kill(pid, libc::SIGTERM);
+                }
+            }
         }
     }
 }
@@ -417,7 +433,13 @@ fn user_of(core: &Core, data: &Path) -> io::Result<u32> {
 pub fn environment(core: &Core, c: &mut Command, f: &Folders) {
     // A developer has other things installed, and elsewhere.
     let programs = std::env::var("PATH").ok().filter(|_| core.cfg.dev).unwrap_or_else(|| PROGRAMS.into());
-    c.env_clear().env("PATH", programs).env("LANG", "C.UTF-8").env("HOME", &f.data).env("EVUIOS_APP_DIR", &f.program).env("EVUIOS_DATA_DIR", &f.data);
+    c.env_clear()
+        .env("PATH", programs)
+        .env("LANG", "C.UTF-8")
+        .env("HOME", &f.data)
+        .env("EVUIOS_APP_DIR", &f.program)
+        .env("EVUIOS_DATA_DIR", &f.data)
+        .env("EVUIOS_RUN_ROOT", &core.cfg.run_root);
 }
 
 /// Only for those who are root: whoever draws on the screen can also read it and press its buttons.
@@ -506,12 +528,41 @@ fn spawn(core: &Arc<Core>, app_id: &str, job: &Job, turn: &File) -> io::Result<R
         let dir = core.cfg.run_root.join(format!("channel-{app_id}"));
         fs::create_dir_all(&dir)?;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        let ts_key_file = dir.join("tsnet.key");
+        let mut ts_opts = fs::OpenOptions::new();
+        ts_opts.write(true).create(true).truncate(true);
+        ts_opts.mode(0o600);
+        if let Ok(mut f) = ts_opts.open(&ts_key_file) {
+            let _ = io::Write::write_all(&mut f, core.keys.tsnet.as_bytes());
+            let _ = fs::set_permissions(&ts_key_file, fs::Permissions::from_mode(0o600));
+        }
         let mut channel = Command::new(f.program.join(&job.program));
         environment(core, &mut channel, &f);
         see_the_screen(&mut channel);
         channel.arg("channel").env("EVUIOS_REMOTE_RUN", &dir).current_dir(&dir).stdin(std::process::Stdio::null()).process_group(0);
+        // SAFETY: async-signal-safe rlimit restore between fork and exec.
+        unsafe {
+            channel.pre_exec(|| {
+                crate::procs::usual_files();
+                Ok(())
+            });
+        }
         let mut companion = channel.spawn()?;
-        tokio::spawn(async move { let _ = companion.wait().await; });
+        let spawned_pid = companion.id().map(|p| p as i32);
+        if let Some(pid) = spawned_pid {
+            core.native.channels.lock().unwrap().insert(app_id.to_owned(), pid);
+        }
+        let core_ch = core.clone();
+        let id_ch = app_id.to_owned();
+        tokio::spawn(async move {
+            let _ = companion.wait().await;
+            if let Some(pid) = spawned_pid {
+                let mut g = core_ch.native.channels.lock().unwrap();
+                if g.get(&id_ch).copied() == Some(pid) {
+                    g.remove(&id_ch);
+                }
+            }
+        });
         c.env("EVUIOS_REMOTE_RUN", &dir);
     }
     c.env(native_host::RUN_DIR, &run).envs(door.environment()).envs(job.told.iter().map(|(k, v)| (k, v)));

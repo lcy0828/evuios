@@ -122,6 +122,14 @@ impl Sessions {
         self.add_page(None, in_car).expect("needs nothing")
     }
 
+    /// True if at least one in-car EvuiOS desktop shell is currently connected and visible on screen.
+    pub fn has_visible_in_car_desk(&self) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.pages
+            .values()
+            .any(|p| p.desk.is_none() && p.in_car && p.visible && p.streams > 0)
+    }
+
     pub fn open_page(&self, desk: &str, app_id: &str, in_car: bool) -> Option<String> {
         self.add_page(Some((desk, app_id)), in_car)
     }

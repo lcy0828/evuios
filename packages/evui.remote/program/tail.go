@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,15 +29,17 @@ import (
 )
 
 type tailNet struct {
-	s       *store
-	j       *journal
-	b       *bell
-	accept  func(net.Conn, string, bool)
-	mu      sync.Mutex
-	run     *tailRun
-	serial  sync.Mutex // never start two nodes with the same state or UDP port
-	workers sync.WaitGroup
-	closed  bool
+	s            *store
+	j            *journal
+	b            *bell
+	accept       func(net.Conn, string, bool)
+	mu           sync.Mutex
+	run          *tailRun
+	serial       sync.Mutex // never start two nodes with the same state or UDP port
+	workers      sync.WaitGroup
+	closed       bool
+	lastViewer   string
+	lastViewerAt time.Time
 }
 
 type tailRun struct {
@@ -62,6 +65,56 @@ type tailLatency struct {
 
 func newTail(s *store, j *journal, b *bell, accept func(net.Conn, string, bool)) *tailNet {
 	return &tailNet{s: s, j: j, b: b, accept: accept}
+}
+
+func (t *tailNet) rememberViewer(name string) {
+	if name == "" {
+		return
+	}
+	t.mu.Lock()
+	t.lastViewer = name
+	t.lastViewerAt = time.Now()
+	t.mu.Unlock()
+}
+
+func (t *tailNet) viewerName(req *http.Request) string {
+	for _, h := range []string{"X-EvuiOS-Peer", "X-EvuiOS-Ts-Peer"} {
+		val := strings.TrimSpace(req.Header.Get(h))
+		if val == "" {
+			continue
+		}
+		ip, err := netip.ParseAddr(strings.Trim(val, "[]"))
+		if err != nil {
+			return val
+		}
+		if ip.IsLoopback() {
+			continue
+		}
+		t.mu.Lock()
+		r := t.run
+		var lc *local.Client
+		if r != nil && r.ctx != nil && r.ctx.Err() == nil {
+			lc = r.lc
+		}
+		t.mu.Unlock()
+		if lc != nil {
+			ctx, cancel := context.WithTimeout(req.Context(), time.Second)
+			who, e := lc.WhoIs(ctx, ip.Unmap().String())
+			cancel()
+			if e == nil {
+				if name := tailPeerName(who); name != "" {
+					return name
+				}
+			}
+		}
+		return ip.Unmap().String()
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lastViewer != "" && time.Since(t.lastViewerAt) < 15*time.Second {
+		return t.lastViewer
+	}
+	return "远程设备"
 }
 
 func (t *tailNet) syncConfig(authKey string) error {
@@ -97,7 +150,9 @@ func (t *tailNet) close() {
 	t.mu.Lock()
 	t.closed = true
 	if t.run != nil {
-		t.run.cancel()
+		if t.run.cancel != nil {
+			t.run.cancel()
+		}
 		t.run = nil
 	}
 	t.mu.Unlock()

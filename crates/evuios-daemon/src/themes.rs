@@ -100,7 +100,6 @@ pub fn builtin_style_specs() -> Vec<BuiltinStyleSpec> {
             extra_css: r#"
 html, body {
   background-image: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(59, 130, 246, 0.14), transparent 65%);
-  background-attachment: fixed;
 }
 .evui-card, .evui-list {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 22px rgba(2, 6, 23, 0.28);
@@ -116,8 +115,8 @@ html, body {
             tokens: ThemeTokens {
                 is_light: true,
                 bg: "#eaeef5".into(),
-                surface: "rgba(255, 255, 255, 0.82)".into(),
-                card: "rgba(255, 255, 255, 0.86)".into(),
+                surface: "rgba(255, 255, 255, 0.92)".into(),
+                card: "rgba(255, 255, 255, 0.95)".into(),
                 card_active: "#ffffff".into(),
                 border: "rgba(15, 23, 42, 0.06)".into(),
                 text: "#111827".into(),
@@ -129,11 +128,6 @@ html, body {
             extra_css: r#"
 html, body {
   background-image: linear-gradient(160deg, #e7edf6 0%, #f2f5fa 55%, #e9eef6 100%);
-  background-attachment: fixed;
-}
-.evui-card, .evui-list {
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
 }
 .evui-card, .evui-list {
   box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);
@@ -149,9 +143,9 @@ html, body {
             tokens: ThemeTokens {
                 is_light: false,
                 bg: "#141826".into(),
-                surface: "rgba(26, 30, 46, 0.78)".into(),
-                card: "rgba(36, 41, 62, 0.72)".into(),
-                card_active: "rgba(52, 58, 86, 0.85)".into(),
+                surface: "rgba(26, 30, 46, 0.90)".into(),
+                card: "rgba(36, 41, 62, 0.88)".into(),
+                card_active: "rgba(52, 58, 86, 0.94)".into(),
                 border: "rgba(255, 255, 255, 0.12)".into(),
                 text: "#f8fafc".into(),
                 muted: "rgba(226, 232, 240, 0.68)".into(),
@@ -165,11 +159,6 @@ html, body {
     radial-gradient(circle at 18% 15%, rgba(10, 132, 255, 0.16), transparent 52%),
     radial-gradient(circle at 82% 85%, rgba(99, 102, 241, 0.14), transparent 52%),
     linear-gradient(150deg, #131726 0%, #1a1e30 100%);
-  background-attachment: fixed;
-}
-.evui-card, .evui-list {
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
 }
 .evui-card, .evui-list {
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16), 0 10px 26px rgba(0, 0, 0, 0.24);
@@ -238,6 +227,15 @@ pub fn list(core: &Core) -> Vec<ThemeCatalogItem> {
     out
 }
 
+/// Returns the theme ID currently in effect (honoring user-chosen light themes during daytime).
+pub fn effective_id(core: &Core) -> String {
+    let (theme, follow) = core.settings.read(|s| (s.theme.clone(), s.theme_follows_day_night));
+    let car = core.vehicle.snapshot();
+    let day = car.is_fresh(Instant::now()) && car.day_mode == Some(true);
+    let (_, _, id) = pick_with_id(&theme, follow && day, |id| core.apps.manifest(id).and_then(|m| m.theme));
+    id
+}
+
 /// The colours to use right now, and extra rules that only built-in themes may have.
 pub fn effective(core: &Core) -> (ThemeTokens, &'static str) {
     let (theme, follow) = core.settings.read(|s| (s.theme.clone(), s.theme_follows_day_night));
@@ -247,15 +245,28 @@ pub fn effective(core: &Core) -> (ThemeTokens, &'static str) {
 }
 
 fn pick(theme: &str, day: bool, installed: impl Fn(&str) -> Option<ThemeTokens>) -> (ThemeTokens, &'static str) {
-    let id = if day { "theme.v12-daylight" } else { theme };
+    let (tokens, extra, _) = pick_with_id(theme, day, installed);
+    (tokens, extra)
+}
+
+fn pick_with_id(theme: &str, day: bool, installed: impl Fn(&str) -> Option<ThemeTokens>) -> (ThemeTokens, &'static str, String) {
+    let chosen_is_light = builtin_style_specs()
+        .iter()
+        .find(|s| s.id == theme)
+        .map(|s| s.tokens.is_light)
+        .or_else(|| installed(theme).filter(ThemeTokens::is_safe_css).map(|t| t.is_light))
+        .unwrap_or(false);
+    // Keep the owner's chosen light theme (e.g. HyperOS / Banyan Sand) during daytime instead of forcing V12 Daylight.
+    let id = if day && !chosen_is_light { "theme.v12-daylight" } else { theme };
     if let Some(s) = builtin_style_specs().into_iter().find(|s| s.id == id) {
-        return (s.tokens, s.extra_css);
+        return (s.tokens, s.extra_css, id.to_owned());
     }
     if let Some(t) = installed(id).filter(ThemeTokens::is_safe_css) {
-        return (t, "");
+        return (t, "", id.to_owned());
     }
     let first = builtin_style_specs().swap_remove(1);
-    (first.tokens, first.extra_css)
+    let fallback_id = first.id.to_owned();
+    (first.tokens, first.extra_css, fallback_id)
 }
 
 pub fn css(core: &Core) -> String {

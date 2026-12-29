@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn/ipnstate"
@@ -53,10 +54,14 @@ func TestTailHostAndPrivacy(t *testing.T) {
 	if !tailHost(st, "car.my.ts.net", true) || tailHost(st, "car", true) {
 		t.Fatal("TLS name")
 	}
+	var gotKey, gotPeer, gotExtra string
 	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "car" || r.URL.RequestURI() != "/app/k/api/live?quality=save" || r.Header.Get("Origin") != "null" || r.Header.Get("Cookie") != "evuios_priv_sess=abc" || r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Forwarded-Proto") != "http" {
 			t.Error("affected privacy headers")
 		}
+		gotKey = r.Header.Get("X-EvuiOS-Ts-Key")
+		gotPeer = r.Header.Get("X-EvuiOS-Ts-Peer")
+		gotExtra = r.Header.Get("X-EvuiOS-Ts-Extra")
 		w.WriteHeader(http.StatusUnauthorized)
 		io.WriteString(w, "locked")
 	}))
@@ -68,10 +73,25 @@ func TestTailHostAndPrivacy(t *testing.T) {
 	req.Header.Set("Origin", "null")
 	req.Header.Set("X-Forwarded-Host", "localhost")
 	req.Header.Set("X-Forwarded-For", "100.64.0.22")
+	req.Header.Set("X-EvuiOS-Ts-Key", "spoofed")
+	req.Header.Set("X-EvuiOS-Ts-Peer", "1.2.3.4")
+	req.Header.Set("X-EvuiOS-Ts-Extra", "bad")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
-	if w.Code != 401 || w.Body.String() != "locked" {
-		t.Fatal(w.Code, w.Body.String())
+	if w.Code != 401 || w.Body.String() != "locked" || gotKey != "" || gotPeer != "" || gotExtra != "" {
+		t.Fatal(w.Code, w.Body.String(), gotKey, gotPeer, gotExtra)
+	}
+
+	req2 := httptest.NewRequest("GET", "/app/k/api/live?quality=save", nil)
+	req2.Host = "car"
+	req2.Header.Set("Cookie", "evuios_priv_sess=abc")
+	req2.Header.Set("Origin", "null")
+	req2.Header.Set("X-EvuiOS-Ts-Key", "spoofed")
+	req2.Header.Set("X-EvuiOS-Ts-Extra", "bad")
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, withTsProxyAuth(req2, "trusted-key", "100.64.0.22"))
+	if w2.Code != 401 || gotKey != "trusted-key" || gotPeer != "100.64.0.22" || gotExtra != "" {
+		t.Fatal("trusted ts headers mismatch", gotKey, gotPeer, gotExtra)
 	}
 }
 
@@ -97,4 +117,29 @@ func TestTailOffAndInput(t *testing.T) {
 	if len(rows) == 0 || len(rows) != len(rows[0]) {
 		t.Fatal("QR geometry")
 	}
+
+	tn.run = &tailRun{
+		t: tn,
+		view: map[string]any{
+			"account": "owner@example.com",
+			"peers":   []map[string]any{{"name": "home-nas", "active": true}},
+		},
+	}
+	if got := tn.viewerName(httptest.NewRequest("GET", "/api/screen/live", nil)); got != "远程设备" {
+		t.Fatalf("non-Tailscale viewer misattributed to %q", got)
+	}
+	loopReq := httptest.NewRequest("GET", "/api/screen/live", nil)
+	loopReq.Header.Set("X-EvuiOS-Peer", "127.0.0.1")
+	if got := tn.viewerName(loopReq); got != "远程设备" {
+		t.Fatalf("loopback tunnel viewer misattributed to %q", got)
+	}
+	tn.rememberViewer("owner-iphone")
+	if got := tn.viewerName(httptest.NewRequest("GET", "/api/screen/live", nil)); got != "owner-iphone" {
+		t.Fatalf("recent Tailscale screen viewer = %q, want owner-iphone", got)
+	}
+	tn.lastViewerAt = time.Now().Add(-20 * time.Second)
+	if got := tn.viewerName(httptest.NewRequest("GET", "/api/screen/live", nil)); got != "远程设备" {
+		t.Fatalf("expired Tailscale viewer = %q, want 远程设备", got)
+	}
+	tn.run = nil
 }

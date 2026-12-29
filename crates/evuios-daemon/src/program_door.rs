@@ -135,10 +135,21 @@ async fn interface(s: &mut TcpStream, req: &mut Request, at: &Inside) {
     let what = req.path.strip_prefix('/').and_then(|p| p.split_once('/')).filter(|(k, _)| qr_pocket::verify_pocket_token(&at.key, k)).map(|(_, what)| what.to_owned());
     match (req.method.as_str(), what.as_deref()) {
         ("POST", Some("call")) => {
-            if req.unread > SMALL_BODY {
-                req.room = core.doors.room(req.unread).await;
+            if req.unread > http::MAX_BODY {
+                let why = ApiError::invalid("一次最多发送 33 MB");
+                http::send_json(s, 413, "", &reply("", Err(why))).await;
+                return;
             }
-            if !http::read_body(s, req).await {
+            let read_ok = tokio::time::timeout(Duration::from_secs(30), async {
+                if req.unread > SMALL_BODY {
+                    req.room = core.doors.room(req.unread).await;
+                }
+                http::read_body(s, req).await
+            })
+            .await
+            .unwrap_or(false);
+            if !read_ok {
+                req.unread = 0;
                 return;
             }
             let (id, r) = match req.json::<CallRequest>() {

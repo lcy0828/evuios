@@ -6,10 +6,61 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
+
+type privacySummary struct {
+	Known               bool `json:"known"`
+	HasPasscode         bool `json:"has_passcode"`
+	RemoteAccessEnabled bool `json:"remote_access_enabled"`
+	RemoteCamera        bool `json:"remote_camera"`
+}
+
+func runRoot() string {
+	if r := strings.TrimSpace(os.Getenv("EVUIOS_RUN_ROOT")); r != "" {
+		return filepath.Clean(r)
+	}
+	if rd := strings.TrimSpace(os.Getenv("EVUIOS_RUNTIME_DIR")); rd != "" {
+		clean := filepath.Clean(rd)
+		if strings.HasSuffix(clean, "/native/evui.remote/run") {
+			return filepath.Dir(filepath.Dir(filepath.Dir(clean)))
+		}
+	}
+	if os.Getenv("EVUIOS_REMOTE_RUN") != "" {
+		return filepath.Dir(filepath.Clean(base()))
+	}
+	return "/run/evuios"
+}
+
+func readPrivacySummary() privacySummary {
+	candidates := []string{
+		filepath.Join(runRoot(), "privacy-summary.json"),
+		"/run/evuios/privacy-summary.json",
+	}
+	for _, p := range candidates {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var raw struct {
+			HasPasscode         bool `json:"has_passcode"`
+			RemoteAccessEnabled bool `json:"remote_access_enabled"`
+			RemoteCamera        bool `json:"remote_camera"`
+		}
+		if json.Unmarshal(b, &raw) == nil {
+			return privacySummary{
+				Known:               true,
+				HasPasscode:         raw.HasPasscode,
+				RemoteAccessEnabled: raw.RemoteAccessEnabled,
+				RemoteCamera:        raw.RemoteCamera,
+			}
+		}
+	}
+	return privacySummary{Known: false}
+}
 
 type remoteService struct {
 	updates *bell
@@ -40,7 +91,9 @@ func startRemote(dir string) (*remoteService, error) {
 		sh.close()
 		return nil, err
 	}
-	return &remoteService{updates: b, journal: j, tail: t, ssh: sh, screen: newScreen(s, j)}, nil
+	sc := newScreen(s, j)
+	sc.who = t.viewerName
+	return &remoteService{updates: b, journal: j, tail: t, ssh: sh, screen: sc}, nil
 }
 
 func (a *remoteService) close() {
@@ -56,7 +109,15 @@ func (a *remoteService) state(car bool, display string) map[string]any {
 	if !car {
 		delete(t, "login")
 	}
-	return map[string]any{"version": version, "now": time.Now().UnixMilli(), "tailscale": t, "screen": a.screen.state(display), "ssh": a.ssh.state(), "log": a.journal.view()}
+	return map[string]any{
+		"version":   version,
+		"now":       time.Now().UnixMilli(),
+		"privacy":   readPrivacySummary(),
+		"tailscale": t,
+		"screen":    a.screen.state(display),
+		"ssh":       a.ssh.state(),
+		"log":       a.journal.view(),
+	}
 }
 
 func (a *remoteService) subscribe(w http.ResponseWriter, r *http.Request, car bool) {
@@ -70,6 +131,7 @@ func (a *remoteService) subscribe(w http.ResponseWriter, r *http.Request, car bo
 	for {
 		changed := a.updates.wait()
 		display := a.screen.display()
+		priv := readPrivacySummary()
 		_ = ctl.SetWriteDeadline(time.Now().Add(25 * time.Second))
 		if enc.Encode(a.state(car, display)) != nil || ctl.Flush() != nil {
 			return
@@ -85,7 +147,7 @@ func (a *remoteService) subscribe(w http.ResponseWriter, r *http.Request, car bo
 			case <-heartbeat.C:
 				break wait
 			case <-check.C:
-				if a.screen.display() != display {
+				if a.screen.display() != display || readPrivacySummary() != priv {
 					break wait
 				}
 			}

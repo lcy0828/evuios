@@ -33,24 +33,40 @@ struct Choices {
     connect: bool,
 }
 
-fn belongs(file: &Path, pair: &str) -> bool {
+fn belongs(file: &Path, peer: IpAddr, dest: IpAddr) -> bool {
     let Ok(m) = fs::symlink_metadata(file) else {
         return false;
     };
-    m.is_file()
+    if !(m.is_file()
         && m.uid() == 0
         && m.mode() & 0o077 == 0
-        && m.len() < 96
+        && m.len() < 128
         && m.modified()
             .ok()
             .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age < Duration::from_secs(1800))
-        && fs::read_to_string(file).is_ok_and(|s| s.trim() == pair)
+            .is_some_and(|age| age < Duration::from_secs(1800)))
+    {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(file) else {
+        return false;
+    };
+    let mut parts = raw.split_whitespace();
+    let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    a.parse::<IpAddr>().ok().map(|ip| ip.to_canonical()) == Some(peer.to_canonical())
+        && b.parse::<IpAddr>().ok().map(|ip| ip.to_canonical()) == Some(dest.to_canonical())
 }
 
-fn addresses(req: &Request, way: Way) -> Option<String> {
+fn addresses(req: &Request, way: Way) -> Option<(IpAddr, IpAddr)> {
     let Way::Remote(peer) = way else { return None };
-    let dest = req.host().parse::<IpAddr>().ok()?;
+    let host_raw = req.host();
+    let host_ip = host_raw
+        .strip_prefix('[')
+        .and_then(|s| s.split(']').next())
+        .unwrap_or(&host_raw);
+    let dest = host_ip.parse::<IpAddr>().ok()?;
     if !privacy::may_choose(way, &req.headers)
         || !privacy::may_knock(dest)
         || privacy::is_this_car(dest)
@@ -59,10 +75,11 @@ fn addresses(req: &Request, way: Way) -> Option<String> {
         return None;
     }
     let host = req.header("host")?;
-    if req.header("origin")? != format!("http://{host}") {
+    let origin = req.header("origin")?;
+    if origin != format!("http://{host}") && origin != format!("https://{host}") {
         return None;
     }
-    Some(format!("{peer} {dest}"))
+    Some((peer, dest))
 }
 
 pub async fn setup(
@@ -71,9 +88,9 @@ pub async fn setup(
     way: Way,
     params: Value,
 ) -> Result<Value, String> {
-    let pair = addresses(req, way).ok_or(EXPIRED)?;
+    let (peer, dest) = addresses(req, way).ok_or(EXPIRED)?;
     let path = core.cfg.run_root.join("owner-pair");
-    if !belongs(&path, &pair) {
+    if !belongs(&path, peer, dest) {
         return Err(EXPIRED.into());
     }
     if !core.preinstalled.upgrade_channel(REMOTE)
@@ -108,7 +125,7 @@ pub async fn setup(
         .run_root
         .join(format!("owner-pair-{}", random_hex::<12>()));
     fs::rename(&path, &claimed).map_err(|_| EXPIRED)?;
-    let allowed = belongs(&claimed, &pair);
+    let allowed = belongs(&claimed, peer, dest);
     let _ = fs::remove_file(claimed);
     if !allowed
         || core.privacy_cfg.read(|now| {
@@ -122,7 +139,7 @@ pub async fn setup(
         None,
         "system",
         &format!(
-            "使用一次性远程设置（{pair}），连接 {}，看屏幕 {}，摄像头 {}",
+            "使用一次性远程设置（{peer} {dest}），连接 {}，看屏幕 {}，摄像头 {}",
             opts.connect, opts.screen, opts.camera
         ),
     );
@@ -158,6 +175,7 @@ pub async fn setup(
         if !enabled {
             return Err("隐私设置已改变，未开启远程摄像头".into());
         }
+        privacy::write_summary(core);
     }
     crate::notices::show(
         core,

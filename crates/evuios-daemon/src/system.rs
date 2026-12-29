@@ -16,6 +16,11 @@ use crate::partners::{self, Right};
 use crate::privacy::{self, Way};
 use crate::{api, asks, automation, backup, car_system, dashcam, devices, home, launcher, market, modes, module, native, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
 
+fn bt_notify(core: &Arc<Core>) -> crate::bluetooth::NotifyFn {
+    let core = Arc::clone(core);
+    Arc::new(move || changed(&core))
+}
+
 /// Native car-side maintenance actions. Never falls back to PlaidBox's `tesla.toolbox`.
 async fn set_extra(core: &Arc<Core>, key: &str, on: bool) -> Result<String, String> {
     match key {
@@ -60,7 +65,7 @@ fn ota_block_reason(reason: evuios_api::FeatureReason) -> &'static str {
 /// One switch for the owner, backed solely by EvuiOS's own vehicle interface (no toolbox fallback).
 async fn hold_updates(core: &Arc<Core>, on: bool) -> Result<(), String> {
     if !on {
-        core.vehicle.release_all();
+        core.vehicle.release_key(api::OTA_KEY);
         let _ = core.settings.change(|s| s.oem_extras.remove(HOLD_UPDATES));
         changed(core);
         return Ok(());
@@ -169,6 +174,13 @@ fn overview(core: &Core, in_car: bool) -> Value {
     }
     let hotspot_installed = core.apps.get("evui.hotspot").is_some();
     let hotspot = car_system::read_evui_hotspot_state(&core.cfg.run_root, hotspot_installed);
+    let priv_cfg = core.privacy_cfg.get();
+    let privacy_summary = json!({
+        "has_passcode": priv_cfg.has_passcode(),
+        "remote_access_enabled": priv_cfg.remote_access_enabled,
+        "remote_camera": priv_cfg.remote_camera,
+        "policy": priv_cfg.policy,
+    });
     let places_used = core
         .apps
         .snapshot()
@@ -183,6 +195,7 @@ fn overview(core: &Core, in_car: bool) -> Value {
         "features": core.features(), "car": car_view(core),
         "modes_summary": core.modes.active_summary(core),
         "hotspot": hotspot,
+        "privacy": privacy_summary,
         "apps": core.apps.snapshot().apps.values().map(|a| app_card(core, a)).collect::<Vec<_>>(),
         "keep_awake": keep.map(|k| json!({"until": rfc3339(k.until), "app_id": k.app_id, "app_name": core.app_name(&k.app_id)})),
         "battery_known": power::battery(core).is_some(),
@@ -342,7 +355,10 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             store::stop_fetching(core, &app()?, None);
             ok()
         }
-        "store.install" => Ok(json!({"app_id": store::commit_held(core, &get::<String>(&p, "id")?).await?})),
+        "store.install" => {
+            only_in_car("确认安装应用")?;
+            Ok(json!({"app_id": store::commit_held(core, &get::<String>(&p, "id")?).await?}))
+        }
         "store.cancel" => {
             let id: String = get(&p, "id")?;
             store::let_go(core, |i, _| i == id);
@@ -361,6 +377,7 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             blocking(move || usage::view(&c)).await
         }
         "app.uninstall" => {
+            only_in_car("卸载应用")?;
             let left = store::uninstall(core, &app()?, p["delete_data"] == true).await?;
             Ok(json!({"left": left}))
         }
@@ -528,7 +545,9 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
 
         "theme.list" => {
             let (theme, follow) = core.settings.read(|s| (s.theme.clone(), s.theme_follows_day_night));
-            Ok(json!({"themes": themes::list(core), "active": theme, "follow": follow}))
+            let car = core.vehicle.snapshot();
+            let day = car.is_fresh(std::time::Instant::now()) && car.day_mode == Some(true);
+            Ok(json!({"themes": themes::list(core), "active": theme, "effective": themes::effective_id(core), "follow": follow, "day_active": follow && day}))
         }
         "theme.set" => {
             let id: String = get(&p, "theme_id")?;
@@ -568,10 +587,12 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             ok()
         }
         "mode.maintenance" => {
+            only_in_car("维护模式")?;
             let on = get(&p, "on")?;
             core.settings.change(|s| s.maintenance = on).map_err(saved)?;
             if on {
                 let _ = modes::exit_all(core).await;
+                core.native.stop_channels();
             }
             restart_background(core).await;
             ok()
@@ -579,6 +600,9 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         "mode.show_hidden_apps" => {
             let on = get(&p, "on")?;
             core.settings.change(|s| s.show_hidden_apps = on).map_err(saved)?;
+            if on {
+                store::install_bundled(core).await;
+            }
             core.audit("evuios", None, "system", if on { "重新显示已隐藏的自带应用" } else { "隐藏默认不常用的自带应用" });
             restart_background(core).await;
             ok()
@@ -620,6 +644,7 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             Ok(json!(res))
         }
         "mode.leave_safe" => {
+            only_in_car("恢复运行")?;
             *core.safe_mode.lock().unwrap() = None;
             let _ = core.settings.change(|s| (s.unfinished_starts, s.held_back) = (0, None));
             restart_background(core).await;
@@ -759,16 +784,338 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             restore_car(core).await?;
             ok()
         }
+        "hotspot.toggle" => {
+            let enabled: bool = get(&p, "enabled")?;
+            let data_dir = core.apps.data_dir("evui.hotspot");
+            let hs_installed = data_dir.is_some();
+            let use_sim = use_sim_resources(core);
+            if !hs_installed && !use_sim {
+                return Err("尚未安装独立车机热点应用（evui.hotspot）".into());
+            }
+            let cur = car_system::read_evui_hotspot_state(&core.cfg.run_root, hs_installed || use_sim);
+            if cur.state == "failed" && enabled {
+                return Err(if cur.message.is_empty() { "当前车机不支持独立热点".into() } else { cur.message });
+            }
+            let share_opt = p["share_cellular"].as_bool();
+            let share_cellular = share_opt.unwrap_or(cur.share_cellular || cur.share_cellular_active);
+
+            if !use_sim
+                && let Some(dir) = data_dir
+            {
+                if enabled && !cur.running && !core.native.is_running("evui.hotspot") {
+                    if core.is_kept_off("evui.hotspot") {
+                        return Err("车机热点后台运行已关闭，请先在应用设置中打开".into());
+                    }
+                    native::start(core, "evui.hotspot");
+                }
+                let mut req = json!({"do": "set_enabled", "enabled": enabled});
+                if let Some(sc) = share_opt {
+                    req["share_cellular"] = json!(sc);
+                }
+                blocking(move || car_system::send_evui_hotspot_request(&dir, &req)).await??;
+                for _ in 0..8 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    let now_hs = car_system::read_evui_hotspot_state(&core.cfg.run_root, true);
+                    let is_on = now_hs.enabled || matches!(now_hs.state.as_str(), "ready" | "starting");
+                    if is_on == enabled {
+                        break;
+                    }
+                }
+            } else if use_sim {
+                let hs_dir = core.cfg.run_root.join("hotspot");
+                let _ = std::fs::create_dir_all(&hs_dir);
+                let sim_state = json!({
+                    "state": if enabled { "ready" } else { "stopped" },
+                    "enabled": enabled,
+                    "share_cellular": share_cellular,
+                    "share_cellular_active": enabled && share_cellular,
+                    "ssid": if cur.ssid.is_empty() { "EVUI-Car-5G" } else { &cur.ssid },
+                    "channel": 149,
+                    "frequency_mhz": 5745,
+                    "client_count": 0,
+                    "message": if enabled { "5 GHz 热点运行中（模拟）" } else { "热点已关闭" },
+                });
+                let _ = std::fs::write(hs_dir.join("state.json"), serde_json::to_vec(&sim_state).unwrap_or_default());
+            }
+            core.audit(
+                "evuios",
+                None,
+                "system",
+                if enabled { "通过快捷开关开启了车机热点" } else { "通过快捷开关关闭了车机热点" },
+            );
+            core.statusbar.notify();
+            changed(core);
+            let next = car_system::read_evui_hotspot_state(&core.cfg.run_root, hs_installed || use_sim);
+            Ok(json!(next))
+        }
         "system.hotspot" => {
             let on = get(&p, "on")?;
             let sys_root = core.cfg.system_root.clone();
             match blocking(move || car_system::set_oem_hotspot(&sys_root, on)).await? {
                 (true, message) => {
                     core.audit("evuios", None, "system", &message);
+                    core.statusbar.notify();
+                    changed(core);
                     Ok(json!({"message": message}))
                 }
                 (false, message) => Err(message),
             }
+        }
+        "wifi.status" => {
+            let run_root = core.cfg.run_root.clone();
+            let sys_root = core.cfg.system_root.clone();
+            let hs_installed = core.apps.get("evui.hotspot").is_some();
+            let hs = blocking(move || car_system::read_evui_hotspot_state(&run_root, hs_installed)).await?;
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            if use_sim {
+                let mut sim = core.sim_resources.lock().unwrap();
+                sim.recompute_wifi_advice(hs.available.then_some(&hs));
+                return Ok(json!(sim.wifi));
+            }
+            let st = blocking(move || crate::sys_resources::query_wifi_status(&sys_root, hs.available.then_some(&hs))).await?;
+            Ok(json!(st))
+        }
+        "wifi.power" => {
+            let on: bool = get(&p, "on")?;
+            if !on {
+                only_in_car("关闭车机 Wi-Fi")?;
+            }
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().wifi_set_power(on)
+            } else {
+                let sys_root = core.cfg.system_root.clone();
+                blocking(move || crate::sys_resources::wifi_set_power(&sys_root, on)).await??
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "wifi.scan" => {
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                "已刷新模拟周边 Wi-Fi 列表".to_owned()
+            } else {
+                let sys_root = core.cfg.system_root.clone();
+                blocking(move || crate::sys_resources::wifi_scan(&sys_root)).await??
+            };
+            Ok(json!({"message": message}))
+        }
+        "wifi.connect" => {
+            let service_id = p["service_id"].as_str().map(str::to_owned);
+            let ssid = p["ssid"].as_str().map(str::to_owned);
+            let passphrase = p["passphrase"].as_str().map(str::to_owned);
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources
+                    .lock()
+                    .unwrap()
+                    .wifi_connect(service_id.as_deref(), ssid.as_deref(), passphrase.as_deref())?
+            } else {
+                let sys_root = core.cfg.system_root.clone();
+                blocking(move || {
+                    crate::sys_resources::wifi_connect(
+                        &sys_root,
+                        service_id.as_deref(),
+                        ssid.as_deref(),
+                        passphrase.as_deref(),
+                    )
+                })
+                .await??
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "wifi.disconnect" => {
+            only_in_car("断开车机 Wi-Fi")?;
+            let service_id = p["service_id"].as_str().map(str::to_owned);
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().wifi_disconnect()
+            } else {
+                let sys_root = core.cfg.system_root.clone();
+                blocking(move || crate::sys_resources::wifi_disconnect(&sys_root, service_id.as_deref())).await??
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "wifi.forget" => {
+            only_in_car("忘记已保存的车机 Wi-Fi")?;
+            let service_id: String = get(&p, "service_id")?;
+            let ssid = p["ssid"].as_str().map(str::to_owned);
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().wifi_forget(&service_id)?
+            } else {
+                let sys_root = core.cfg.system_root.clone();
+                blocking(move || crate::sys_resources::wifi_forget(&sys_root, &service_id, ssid.as_deref())).await??
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "bluetooth.status" => {
+            core.bluetooth.ensure_notify(bt_notify(core));
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            if use_sim {
+                let mut st = core.sim_resources.lock().unwrap().bt_status();
+                st.can_scan = st.controllable;
+                st.scan_blocked_reason = None;
+                return Ok(json!(st));
+            }
+            let (a2dp_state, a2dp_dev) = if core.vehicle.is_connected() {
+                let keys = vec!["BLUETOOTH_A2DPState".into(), "BLUETOOTH_A2DPSourceName".into()];
+                let mut map = std::collections::BTreeMap::new();
+                if let Ok(list) = core.vehicle.raw_read(&keys).await {
+                    for r in list {
+                        if let Some(v) = r.value.filter(|s| !s.is_empty() && s != "<invalid>") {
+                            map.insert(r.name, v);
+                        }
+                    }
+                }
+                (map.remove("BLUETOOTH_A2DPState"), map.remove("BLUETOOTH_A2DPSourceName"))
+            } else {
+                (None, None)
+            };
+            let st = core
+                .bluetooth
+                .status(&core.cfg.system_root, a2dp_state, a2dp_dev, None)
+                .await;
+            Ok(json!(st))
+        }
+        "bluetooth.power" => {
+            only_in_car("开关车机蓝牙")?;
+            core.bluetooth.ensure_notify(bt_notify(core));
+            let on: bool = get(&p, "on")?;
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().bt_set_power(on)
+            } else {
+                core.bluetooth.set_power(&core.cfg.system_root, on).await?
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "bluetooth.discoverable" => {
+            only_in_car("切换车机蓝牙可发现状态")?;
+            core.bluetooth.ensure_notify(bt_notify(core));
+            let on: bool = get(&p, "on")?;
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().bt_set_discoverable(on)
+            } else {
+                core.bluetooth.set_discoverable(&core.cfg.system_root, on).await?
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "bluetooth.scan" => {
+            only_in_car("扫描附近蓝牙设备")?;
+            let on: bool = get(&p, "on")?;
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().bt_scan(on)
+            } else {
+                core.bluetooth.set_scan(&core.cfg.system_root, on, bt_notify(core)).await?
+            };
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "bluetooth.device" => {
+            only_in_car("操作车机蓝牙设备")?;
+            let path: String = get(&p, "path")?;
+            let action: String = get(&p, "action")?;
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().bt_device(&path, &action)?
+            } else {
+                core.bluetooth
+                    .device_action(&core.cfg.system_root, &path, &action, bt_notify(core))
+                    .await?
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "bluetooth.confirm_passkey" => {
+            only_in_car("确认蓝牙配对码")?;
+            let accept: bool = get(&p, "accept")?;
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().bt_confirm_passkey(accept)?
+            } else {
+                core.bluetooth.confirm_passkey(accept).await?
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "resources.status" => {
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let mut media_dvs = std::collections::BTreeMap::new();
+            if core.vehicle.is_connected() {
+                let keys = vec![
+                    "GUI_mediaNowPlayingSource".into(),
+                    "MEDIA_audioSource".into(),
+                    "MEDIA_playbackState".into(),
+                    "MEDIA_volume".into(),
+                ];
+                if let Ok(list) = core.vehicle.raw_read(&keys).await {
+                    for r in list {
+                        if let Some(v) = r.value.filter(|s| !s.is_empty() && s != "<invalid>") {
+                            media_dvs.insert(r.name, v);
+                        }
+                    }
+                }
+            }
+            let snap = core.vehicle.snapshot();
+            let native_procs = core.native.processes();
+            let sim_audio = use_sim.then(|| core.sim_resources.lock().unwrap().audio.clone());
+            let sys_root = core.cfg.system_root.clone();
+            let res = blocking(move || {
+                crate::sys_resources::collect_system_resources(
+                    &sys_root,
+                    use_sim,
+                    sim_audio,
+                    &media_dvs,
+                    snap.display_on,
+                    snap.day_mode,
+                    native_procs,
+                )
+            })
+            .await?;
+            Ok(json!(res))
+        }
+        "audio.control" => {
+            let action: String = get(&p, "action")?;
+            let volume = p["volume"].as_u64().map(|v| v.min(100) as u8);
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().audio_control(&action, volume)?
+            } else {
+                let sys_root = core.cfg.system_root.clone();
+                blocking(move || crate::sys_resources::audio_control(&sys_root, &action, volume)).await??
+            };
+            core.audit("evuios", None, "system", &message);
+            Ok(json!({"message": message}))
         }
         "system.restart" => {
             only_in_car("重启车机")?;
@@ -858,11 +1205,17 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
     }
 }
 
+fn use_sim_resources(core: &Core) -> bool {
+    !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+        && (cfg!(not(target_os = "linux")) || core.cfg.dev || core.vehicle.is_connected())
+}
+
 /// Nothing but the store and the settings may run any more, until the owner says otherwise.
 pub async fn hold_back(core: &Arc<Core>, why: &str) {
     *core.safe_mode.lock().unwrap() = Some(why.into());
     let _ = core.settings.change(|s| s.held_back = Some(why.into()));
     let _ = modes::exit_all(core).await;
+    core.native.stop_channels();
     core.audit("evuios", None, "system", &format!("{why}，暂停了全部应用"));
     restart_background(core).await;
 }

@@ -136,7 +136,7 @@ impl SettingsStore {
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let tmp = self.path.with_extension("json.new");
+        let tmp = self.path.with_extension(format!("json.new.{}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);

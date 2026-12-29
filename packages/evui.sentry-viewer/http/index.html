@@ -14,14 +14,14 @@
 <div id="prefs-modal" class="modal-mask hidden">
   <div class="dialog-box">
     <strong style="font-size:18px;">哨兵记录仪 · 播放偏好</strong>
-    <div style="display:flex;justify-content:space-between;align-items:center;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <span style="font-size:14px;">打开应用默认进入</span>
       <div class="seg" id="pref-start">
         <button data-v="live" onclick="setPref('startTab','live')">实时画面</button>
         <button data-v="playback" onclick="setPref('startTab','playback')">事件回放</button>
       </div>
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <span style="font-size:14px;">车内默认实时布局</span>
       <div class="seg" id="pref-layout">
         <button data-v="1" onclick="setPref('defaultGrid','1')">单路</button>
@@ -30,7 +30,7 @@
         <button data-v="6" onclick="setPref('defaultGrid','6')">六路</button>
       </div>
     </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <span style="font-size:14px;">回放默认倍速</span>
       <div class="seg" id="pref-rate">
         <button data-v="1" onclick="setPref('playbackRate',1)">1.0x</button>
@@ -39,7 +39,7 @@
       </div>
     </div>
     <div style="display:flex;justify-content:flex-end;">
-      <button class="evui-btn evui-btn-primary" onclick="closePrefs()">完成</button>
+      <button class="evui-btn evui-btn-primary btn" onclick="closePrefs()">完成</button>
     </div>
   </div>
 </div>
@@ -47,7 +47,7 @@
 <div class="shell">
   <header class="topbar">
     <div style="display:flex;align-items:center;gap:14px;">
-      <strong style="font-size:17px;">哨兵记录仪</strong>
+      <strong class="app-brand" style="font-size:17px;">哨兵记录仪</strong>
       <div class="seg" id="top-tabs">
         <button data-tab="live" class="on" onclick="switchTopTab('live')">实时画面</button>
         <button data-tab="playback" onclick="switchTopTab('playback')">事件回放</button>
@@ -76,9 +76,9 @@
         </div>
       </div>
       <div id="live-grid" class="live-grid-4"></div>
-      <div id="sentry" class="note hidden">
-        <span id="sentry-status" role="status"></span>
-        <button class="evui-btn btn" id="sentry-start" onclick="startSentry()">打开哨兵</button>
+      <div id="sentry" class="note">
+        <span id="sentry-status" role="status">正在读取原车哨兵状态…</span>
+        <button class="evui-btn btn" id="sentry-start" onclick="toggleSentry()">开启哨兵</button>
       </div>
     </div>
   </section>
@@ -96,9 +96,10 @@
             <div id="event-sub" style="font-size:12.5px;color:var(--evui-muted);margin-top:2px;">自动定位至触发前 5 秒关键画面</div>
             <div id="drive-line" class="drive-line"></div>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <div class="cam-pills" id="pb-cam-tabs"></div>
             <button id="btn-pb-mode" class="evui-btn btn" onclick="togglePbViewMode()">四路同屏</button>
+            <button id="btn-pb-snap" class="evui-btn btn" onclick="capturePlaybackSnapshot()">抓拍当前画面</button>
             <button id="btn-export" class="evui-btn evui-btn-primary btn" onclick="openExport()">导出到手机</button>
           </div>
         </div>
@@ -109,9 +110,11 @@
           <button class="evui-btn btn" onclick="seekAll(-10)">-10s</button>
           <button class="evui-btn evui-btn-primary btn" onclick="togglePlayActive()">播放 / 暂停</button>
           <button class="evui-btn btn" onclick="seekAll(10)">+10s</button>
-          <button class="evui-btn btn" style="border-color:#f59e0b;color:#fbbf24;" onclick="jumpToTriggerMoment()">★ 触发点</button>
-          <span id="time-label" style="font-size:12.5px;font-family:monospace;min-width:92px;text-align:right;">00:00 / 01:00</span>
-          <input id="scrub-bar" type="range" min="0" max="60" step="0.2" value="0" oninput="onScrub(this.value)" />
+          <button class="evui-btn btn trigger-btn" onclick="jumpToTriggerMoment()">★ 触发点</button>
+          <span id="time-label" style="font-size:13px;font-family:monospace;min-width:94px;text-align:right;">00:00 / 01:00</span>
+          <div class="scrub-wrap">
+            <input id="scrub-bar" type="range" min="0" max="60" step="0.2" value="0" aria-label="播放进度" oninput="onScrub(this.value)" />
+          </div>
         </div>
       </div>
     </div>

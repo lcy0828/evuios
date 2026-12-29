@@ -1,14 +1,14 @@
 /* EvuiOS 自己的页面 */
 .bar {
   position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; min-height: 70px; padding: 10px 28px;
-  background: color-mix(in srgb, var(--evui-surface) 90%, transparent);
-  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  background: var(--evui-surface);
+  background: color-mix(in srgb, var(--evui-surface) 97%, var(--evui-bg));
   border-bottom: 1px solid var(--evui-border);
 }
 .bar .evui-title { font-size: 22px; letter-spacing: .1px; }
 .bar .evui-tag { white-space: nowrap; }
 .main { width: min(1320px, 100%); margin: 0 auto; padding: 24px 28px 40px; }
-.message { display: grid; place-content: center; justify-items: center; gap: 16px; min-height: 100vh; text-align: center; padding: 24px; }
+.message { display: grid; place-content: center; justify-items: center; gap: 16px; min-height: 100vh; min-height: 100dvh; text-align: center; padding: 24px; }
 .message h1 { font-size: 30px; }
 .icon { flex: none; width: 58px; height: 58px; border-radius: 15px; background: var(--evui-card-active); object-fit: cover; display: block; }
 .icon.big { width: 88px; height: 88px; border-radius: 22px; box-shadow: 0 8px 20px rgba(0, 0, 0, .16); }
@@ -17,12 +17,26 @@
 /* 桌面仪表概览卡 + 精致应用磁贴 */
 .dash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
 .dash-card {
-  display: flex; align-items: center; gap: 14px; padding: 16px 20px; width: 100%; text-align: left;
+  display: flex; align-items: stretch; width: 100%;
   border-radius: var(--evui-radius-card); background: var(--evui-card); border: 1px solid var(--evui-border);
-  color: inherit; cursor: pointer; transition: transform .1s ease, border-color .15s ease, background .15s ease;
+  color: inherit; overflow: hidden; transition: border-color .15s ease, background .15s ease;
 }
 .dash-card:hover { border-color: color-mix(in srgb, var(--evui-primary) 40%, var(--evui-border)); }
-.dash-card:active { transform: scale(.985); background: var(--evui-card-active); }
+.dash-main {
+  display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; padding: 16px 20px;
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: transform .1s ease, background .15s ease;
+}
+.dash-card:has(.dash-switch-zone) .dash-main { padding-right: 12px; }
+.dash-main:active { transform: scale(.985); background: var(--evui-card-active); }
+.dash-main:focus-visible { outline: 2px solid var(--evui-primary); outline-offset: -2px; border-radius: var(--evui-radius-card); }
+.dash-switch-zone {
+  min-width: 68px; min-height: 56px; padding: 0 16px 0 10px; flex: none;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  border-left: 1px solid color-mix(in srgb, var(--evui-border) 65%, transparent);
+  transition: background .15s ease;
+}
+.dash-switch-zone:active { background: var(--evui-card-active); }
 .dash-ico {
   width: 44px; height: 44px; border-radius: 13px; flex: none; display: grid; place-items: center;
   background: var(--evui-card-active); color: var(--evui-primary);
@@ -60,7 +74,9 @@
   --evui-border: color-mix(in srgb, transparent, var(--evui-text) 11%);
   --fill: color-mix(in srgb, transparent, var(--evui-text) 9%);
   position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; width: min(540px, 100%); max-height: calc(100vh - 40px); padding: 32px;
-  overflow-y: auto; overflow-wrap: anywhere; text-wrap: pretty; border-radius: 20px; background: light-dark(#fff, color-mix(in srgb, var(--evui-bg), #fff 12%));
+  overflow-y: auto; overflow-wrap: anywhere; text-wrap: pretty; border-radius: 20px;
+  background: var(--evui-card);
+  background: light-dark(#fff, color-mix(in srgb, var(--evui-bg), #fff 12%));
   animation: rise .16s ease-out;
 }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
@@ -103,7 +119,7 @@
 .places .car::before { content: ''; width: 30px; height: 30px; background: var(--evui-text); -webkit-mask: var(--car) center / contain no-repeat; mask: var(--car) center / contain no-repeat; --car: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5.500 5 3 11v8h3v-2h12v2h3v-8l-2.500-6Zm1.300 2h10.400l1.600 4H5.200ZM6.500 12.500a1.500 1.500 0 1 1 0 3 1.500 1.500 0 0 1 0-3Zm11 0a1.500 1.500 0 1 1 0 3 1.500 1.500 0 0 1 0-3Z'/%3E%3C/svg%3E"); }
 .places .phone::before { content: ''; width: 16px; height: 27px; border: 2.5px solid var(--evui-text); border-bottom-width: 5px; border-radius: 5px; }
 /* 要车主读过再决定的命令，长了就在框里滚动 */
-.script { max-height: 36vh; overflow: auto; padding: 14px 16px; border-radius: 10px; background: light-dark(rgba(0, 0, 0, .05), rgba(0, 0, 0, .28)); text-align: left; text-wrap: wrap; user-select: text; }
+.script { max-height: 36vh; overflow: auto; padding: 14px 16px; border-radius: 10px; background: var(--evui-card); background: light-dark(rgba(0, 0, 0, .05), rgba(0, 0, 0, .28)); text-align: left; text-wrap: wrap; user-select: text; }
 .caution { color: var(--evui-warning); }
 .dialog .caution { color: inherit; }
 .meter { height: 8px; border-radius: 4px; background: var(--evui-card-active); overflow: hidden; }

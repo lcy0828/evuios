@@ -727,6 +727,7 @@ pub fn can_erase() -> Result<(), String> {
 /// The rest happens at the next start, before anything is read. A power cut only delays it.
 pub fn erase(core: &Core) -> Result<(), String> {
     fs::write(core.cfg.store_root.join(MARK), "").map_err(|e| format!("没有开始清空：{e}"))?;
+    core.native.stop_channels();
     for id in core.apps.ids() {
         crate::launcher::remove_app(&id);
     }
@@ -756,8 +757,13 @@ pub fn finish_erasing(root: &Path, run_root: &Path) {
     clear(&root.join("apps"), RELEASE_APPS);
     // Which program is the car's browser says nothing about the owner, and without it the screen may stay locked.
     clear(root, &[RELEASE, &["state", MARK, crate::browser::FILE]].concat());
-    for d in ["browser-profiles", "native"] {
+    for d in ["browser-profiles", "native", "hotspot", "tsnet.key", "privacy-summary.json"] {
         gone(run_root.join(d));
+    }
+    for e in fs::read_dir(run_root).into_iter().flatten().flatten() {
+        if e.file_name().to_str().is_some_and(|n| n.starts_with("channel-")) {
+            gone(e.path());
+        }
     }
     let _ = fs::OpenOptions::new().write(true).truncate(true).open(run_root.join("evuios-daemon.log"));
     gone(mark);

@@ -77,7 +77,7 @@ impl Plugin for Trips {
             Event::Timer(id) if id == TICK && self.ready => {
                 let now = host.now_ms();
                 self.drive_on(now);
-                self.end_trip(host, now, None);
+                let _ = self.end_trip(host, now, None);
                 self.save_open(host);
                 self.tell(host);
             }
@@ -126,14 +126,16 @@ impl Trips {
         let parked = car.parked;
         let moving = gear != "park";
 
-        self.end_trip(host, now, soc);
+        let ended_trip = self.end_trip(host, now, soc);
         match &mut self.open {
             Some(e) if e.kind == Kind::Trip => {
                 e.soc_end = soc.or(e.soc_end);
                 e.soc_start = e.soc_start.or(soc);
                 e.top_speed = e.top_speed.max(self.speed.unwrap_or(0.0));
                 if moving {
-                    e.stopped = None;
+                    if e.stopped.take().is_some() {
+                        self.save_open(host);
+                    }
                 } else if parked && e.stopped.is_none() {
                     e.stopped = Some(now);
                     self.save_open(host);
@@ -143,6 +145,9 @@ impl Trips {
                 e.end = now;
                 e.soc_end = soc.or(e.soc_end);
                 e.soc_start = e.soc_start.or(soc);
+                if ended_trip {
+                    self.save_open(host);
+                }
             }
             _ => {
                 if let Some(mut park) = self.open.take() {
@@ -158,13 +163,14 @@ impl Trips {
     }
 
     /// 超过短暂停留的时间还没开走，行驶到停下那一刻为止，之后算停车。
-    fn end_trip(&mut self, host: &mut Host<Self>, now: i64, soc: Option<f64>) {
+    fn end_trip(&mut self, host: &mut Host<Self>, now: i64, soc: Option<f64>) -> bool {
         let over = self.open.as_ref().and_then(|e| e.stopped.filter(|s| e.kind == Kind::Trip && now - s >= SHORT_STOP));
-        let Some(at) = over else { return };
+        let Some(at) = over else { return false };
         let trip = self.open.take().unwrap_or_default();
         let parked_soc = trip.soc_end;
         self.close(host, Entry { end: at, stopped: None, ..trip });
         self.open = Some(Entry { kind: Kind::Park, start: at, end: now, soc_start: parked_soc, soc_end: soc.or(parked_soc), ..Entry::default() });
+        true
     }
 
     fn save_open(&mut self, host: &mut Host<Self>) {
@@ -348,5 +354,27 @@ mod tests {
         assert!(c.log().is_empty());
         assert_eq!(month_key(START), "log-2026-12");
         assert_eq!(month_key(951_782_400_000), "log-2000-02");
+    }
+
+    #[test]
+    fn saves_park_immediately_when_vehicle_event_ends_trip_before_next_tick() {
+        let mut c = Car::start(START);
+        c.after(0, "drive", 60.0, 80.0);
+        c.after(10, "park", 0.0, 78.0); // 10 km, stopped at START + 10m
+        // 5 minutes + 10 seconds pass without timer tick firing yet; vehicle reports parked SOC update.
+        testing::NOW.set(START + 15 * MINUTE + 10_000);
+        c.run.vehicle("park", 0.0, 78.0);
+        c.settle();
+        let saved_open: Entry = serde_json::from_value(c.store["open"].clone()).unwrap();
+        assert_eq!(saved_open.kind, Kind::Park);
+        assert_eq!(c.log().len(), 1);
+
+        // Restart plugin immediately; finished trip must not be double-counted.
+        let store = std::mem::take(&mut c.store);
+        let mut c2 = Car { run: Runner::default(), store };
+        c2.run.start();
+        c2.settle();
+        c2.after(1, "park", 0.0, 78.0);
+        assert_eq!(c2.log().len(), 1);
     }
 }

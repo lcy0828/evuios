@@ -6,7 +6,16 @@ import * as watch from './watch.js';
 
 const { evuios } = window;
 const inCar = evuios.app.inCar;
+const inShell = window.parent !== window;
+document.documentElement.classList.toggle('in-shell', inShell);
 const go = (to) => { location.hash = to; };
+function openSettings(section) {
+  if (window.parent !== window) {
+    window.parent.postMessage({ type: 'evuios:settings', section }, '*');
+  } else {
+    location.href = `/settings#${section}`;
+  }
+}
 
 // ---------------------------------------------------------------- 说法
 
@@ -223,6 +232,32 @@ function account() {
 const log = () => page('使用记录', null, now.log.length ? list(now.log.map((l) => line(l.text, ago(l.at)))) : h('p.lead', '谁连进来过、看过什么，都会记在这里，只存在车上。'));
 const wayPage = () => h('section.side.hero', { 'data-key': 'way' }, h('header.top', back()), route());
 
+function privacyBar() {
+  if (!inCar) return null;
+  const p = now.privacy;
+  const warnings = [];
+  if (p?.known && !p.has_passcode) {
+    warnings.push(h('div.priv-card.warn', { 'data-key': 'no-passcode' },
+      h('span.priv-dot.warn'),
+      h('p.evui-grow', '尚未设置隐私密码（手机连入同一 Tailscale 扫码将引导首次设密，也可先在车机设好）'),
+      h('button.evui-btn.evui-btn-primary.small', { onclick: () => openSettings('privacy') }, '设置隐私密码与远程权限')));
+  }
+  if (p?.known && !p.remote_access_enabled) {
+    warnings.push(h('div.priv-card.warn', { 'data-key': 'remote-off' },
+      h('span.priv-dot.warn'),
+      h('p.evui-grow', '系统“允许远程打开”总开关当前已关闭，外部设备无法打开车机页面'),
+      h('button.evui-btn.evui-btn-primary.small', { onclick: () => openSettings('privacy') }, '前往开启')));
+  }
+  if (warnings.length > 0) {
+    return h('section.priv-top', { 'data-key': 'priv-warn' }, warnings,
+      h('div.priv-ready-row', h('span'), h('button.priv-link', { onclick: () => openSettings('privacy') }, '隐私密码与权限设置 ›')));
+  }
+  return h('section.priv-top.ready', { 'data-key': 'priv-ready' },
+    h('div.priv-ready-row',
+      p?.known ? h('span.priv-status', h('span.priv-dot.ok'), '隐私密码与远程打开总开关已就绪') : h('span'),
+      h('button.priv-link', { onclick: () => openSettings('privacy') }, '隐私密码与权限设置 ›')));
+}
+
 // ---------------------------------------------------------------- 画出来
 
 const VIEWS = { ssh, relay, own, devices, account, log, way: wayPage };
@@ -235,7 +270,9 @@ function draw() {
   watch.close();
   const view = Object.hasOwn(VIEWS, at) && (inCar || at !== 'account') ? at : '';
   const left = inCar ? h('section.hero', route()) : h('section.hero.look', screen(), wayLine());
-  const next = h('main', { 'data-view': view }, left, view ? VIEWS[view]() : menu());
+  const next = h('div.remote-shell', { 'data-key': 'shell' },
+    privacyBar(),
+    h('main', { 'data-key': 'main', 'data-view': view }, left, view ? VIEWS[view]() : menu()));
   if (app.firstElementChild) morph(app.firstElementChild, next); else app.append(next);
 }
 addEventListener('hashchange', () => { tried = null; scrollTo(0, 0); draw(); });

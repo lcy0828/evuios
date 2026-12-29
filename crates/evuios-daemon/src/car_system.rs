@@ -64,6 +64,8 @@ pub struct EvuiHotspotState {
     #[serde(default)]
     pub running: bool,
     #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
     pub state: String,
     #[serde(default)]
     pub message: String,
@@ -73,6 +75,16 @@ pub struct EvuiHotspotState {
     pub channel: u8,
     #[serde(default)]
     pub frequency_mhz: u32,
+    #[serde(default)]
+    pub degraded_to_24g: bool,
+    #[serde(default)]
+    pub station_is_dfs: bool,
+    #[serde(default)]
+    pub station_channel: u8,
+    #[serde(default)]
+    pub concurrent_channels: u32,
+    #[serde(default)]
+    pub share_cellular: bool,
     #[serde(default)]
     pub share_cellular_active: bool,
     #[serde(default)]
@@ -172,27 +184,47 @@ pub fn read_evui_hotspot_state(run_root: &Path, installed: bool) -> EvuiHotspotS
     if !installed {
         return EvuiHotspotState::default();
     }
-    let candidates = [
-        run_root.join("hotspot/state.json"),
-        PathBuf::from("/run/evuios/hotspot/state.json"),
-    ];
+    let primary = run_root.join("hotspot/state.json");
+    let mut candidates = vec![primary.clone()];
+    if run_root == Path::new("/run/evuios") {
+        let fallback = PathBuf::from("/run/evuios/hotspot/state.json");
+        if fallback != primary {
+            candidates.push(fallback);
+        }
+    }
     for p in candidates {
         let Ok(raw) = fs::read_to_string(&p) else { continue };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
         let state = v["state"].as_str().unwrap_or("off").to_owned();
         let pid = v["pid"].as_u64().unwrap_or(0) as i32;
-        // Verify process liveness if pid > 0 and we are inspecting the real host runtime.
-        let pid_alive = pid <= 0 || unsafe { libc::kill(pid, 0) == 0 };
+        // Verify process liveness if pid > 0 (`EPERM` still means the process exists under another UID).
+        let pid_alive = pid <= 0 || {
+            let rc = unsafe { libc::kill(pid, 0) };
+            rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        };
         let running = pid_alive && !matches!(state.as_str(), "" | "stopped");
-        let client_count = v["leases"].as_array().map_or(0, Vec::len);
+        let enabled = running
+            && v["enabled"]
+                .as_bool()
+                .unwrap_or(matches!(state.as_str(), "ready" | "starting" | "waiting"));
+        let client_count = v["client_count"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or_else(|| v["leases"].as_array().map_or(0, Vec::len));
         return EvuiHotspotState {
             available: true,
             running,
+            enabled,
             state: if running { state } else { "off".into() },
             message: v["message"].as_str().unwrap_or("").to_owned(),
             ssid: v["ssid"].as_str().unwrap_or("").to_owned(),
             channel: v["channel"].as_u64().unwrap_or(0) as u8,
             frequency_mhz: v["frequency_mhz"].as_u64().unwrap_or(0) as u32,
+            degraded_to_24g: running && v["degraded_to_24g"] == true,
+            station_is_dfs: running && v["station_is_dfs"] == true,
+            station_channel: v["station_channel"].as_u64().unwrap_or(0) as u8,
+            concurrent_channels: v["concurrent_channels"].as_u64().unwrap_or(0) as u32,
+            share_cellular: v["share_cellular"].as_bool().unwrap_or(v["share_cellular_active"] == true),
             share_cellular_active: running && v["share_cellular_active"] == true,
             client_count: if running { client_count } else { 0 },
         };
@@ -349,22 +381,71 @@ fn read_mem_gb() -> (f64, f64) {
     (gb(total.saturating_sub(left)), gb(total))
 }
 
-fn read_uptime_hours() -> u64 {
-    fs::read_to_string("/proc/uptime")
+fn sys_path(system: &Path, rel: &str) -> PathBuf {
+    let rel = rel.trim_start_matches('/');
+    if system == Path::new("/") {
+        PathBuf::from(format!("/{rel}"))
+    } else {
+        system.join(rel)
+    }
+}
+
+fn run_cmd_timeout(mut cmd: Command, timeout: Duration) -> Option<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = out_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = err_pipe.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break None,
+        }
+    }?;
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    Some(std::process::Output { status, stdout, stderr })
+}
+
+fn read_uptime_hours(system: &Path) -> u64 {
+    fs::read_to_string(sys_path(system, "proc/uptime"))
         .ok()
         .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
         .map(|sec| (sec / 3600.0) as u64)
         .unwrap_or(0)
 }
 
-fn read_iface_ipv4(iface: &str) -> Option<String> {
-    if !Path::new("/sys/class/net").join(iface).exists() {
+fn read_iface_ipv4(system: &Path, iface: &str) -> Option<String> {
+    if !sys_path(system, &format!("sys/class/net/{iface}")).exists() {
         return None;
     }
-    let out = Command::new("ip")
-        .args(["-4", "-br", "addr", "show", "dev", iface])
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("ip");
+    cmd.args(["-4", "-br", "addr", "show", "dev", iface]);
+    let out = run_cmd_timeout(cmd, Duration::from_millis(1200))?;
     if !out.status.success() {
         return None;
     }
@@ -379,10 +460,10 @@ fn read_iface_ipv4(iface: &str) -> Option<String> {
     None
 }
 
-fn tcp_port_listening_hex(port: u16) -> bool {
+fn tcp_port_listening_hex(system: &Path, port: u16) -> bool {
     let needle = format!(":{port:04X} ");
-    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        if let Ok(txt) = fs::read_to_string(path)
+    for rel in ["proc/net/tcp", "proc/net/tcp6"] {
+        if let Ok(txt) = fs::read_to_string(sys_path(system, rel))
             && txt.lines().skip(1).any(|line| {
                 let mut cols = line.split_whitespace();
                 let _ = cols.next();
@@ -411,31 +492,35 @@ pub fn query_oem_hotspot_enabled(system: &Path) -> bool {
     let Some(gdbus) = gdbus_path(system) else {
         return false;
     };
-    let Ok(out) = Command::new(gdbus)
-        .args([
-            "call",
-            "--system",
-            "--dest",
-            "com.tesla.ConnmanDbus",
-            "--object-path",
-            "/ConnmanDbus",
-            "--method",
-            "org.freedesktop.DBus.Properties.Get",
-            "com.tesla.ConnmanDbus",
-            "SapEnabled",
-        ])
-        .output()
-    else {
+    let mut cmd = Command::new(gdbus);
+    cmd.args([
+        "call",
+        "--system",
+        "--dest",
+        "com.tesla.ConnmanDbus",
+        "--object-path",
+        "/ConnmanDbus",
+        "--method",
+        "org.freedesktop.DBus.Properties.Get",
+        "com.tesla.ConnmanDbus",
+        "SapEnabled",
+    ]);
+    let Some(out) = run_cmd_timeout(cmd, Duration::from_millis(1500)) else {
         return false;
     };
     out.status.success() && String::from_utf8_lossy(&out.stdout).contains("true")
 }
 
 pub fn collect_system_snapshot(store_root: &Path, system: &Path) -> RealSystemSnapshot {
+    collect_system_snapshot_with_options(store_root, system, true)
+}
+
+pub fn collect_system_snapshot_with_options(store_root: &Path, system: &Path, query_oem_hotspot: bool) -> RealSystemSnapshot {
     let (mem_used_gb, mem_total_gb) = read_mem_gb();
-    let usb_mounted_dir = Path::new("/mnt/usb/TeslaCam").is_dir();
+    let usb_root = sys_path(system, "mnt/usb");
+    let usb_mounted_dir = usb_root.join("TeslaCam").is_dir();
     let usb_disk = if usb_mounted_dir {
-        statvfs_usage(Path::new("/mnt/usb"))
+        statvfs_usage(&usb_root)
     } else {
         DiskUsageInfo {
             mounted: false,
@@ -449,14 +534,14 @@ pub fn collect_system_snapshot(store_root: &Path, system: &Path) -> RealSystemSn
         cpu_temp_c: read_cpu_temp_c(),
         mem_used_gb,
         mem_total_gb,
-        uptime_hours: read_uptime_hours(),
+        uptime_hours: read_uptime_hours(system),
         app_disk: statvfs_usage(store_root),
         usb_disk,
-        tailscale_ip: read_iface_ipv4("tailscale0"),
-        wlan_ip: read_iface_ipv4("wlan0"),
-        lte_online: read_iface_ipv4("eth0.2").is_some(),
-        ssh_online: tcp_port_listening_hex(22) || tcp_port_listening_hex(2222),
-        oem_hotspot_enabled: query_oem_hotspot_enabled(system),
+        tailscale_ip: read_iface_ipv4(system, "tailscale0"),
+        wlan_ip: read_iface_ipv4(system, "wlan0"),
+        lte_online: read_iface_ipv4(system, "eth0.2").is_some(),
+        ssh_online: tcp_port_listening_hex(system, 22) || tcp_port_listening_hex(system, 2222),
+        oem_hotspot_enabled: query_oem_hotspot && query_oem_hotspot_enabled(system),
     }
 }
 
@@ -947,7 +1032,22 @@ mod tests {
         )
         .unwrap();
         let st = read_evui_hotspot_state(&run, true);
-        assert!(st.available && st.running && st.state == "ready" && st.share_cellular_active && st.client_count == 2);
+        assert!(st.available && st.running && st.enabled && st.state == "ready" && st.share_cellular_active && st.client_count == 2);
+
+        // Waiting state with explicit enabled=true stays toggleable-off from status bar.
+        fs::write(
+            run.join("hotspot/state.json"),
+            serde_json::json!({
+                "pid": std::process::id(),
+                "enabled": true,
+                "state": "waiting",
+                "message": "车机 Wi-Fi 没有打开",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let waiting = read_evui_hotspot_state(&run, true);
+        assert!(waiting.running && waiting.enabled && waiting.state == "waiting");
 
         send_evui_hotspot_request(&data, &serde_json::json!({"do": "set_enabled", "enabled": false})).unwrap();
         let req = fs::read_to_string(data.join("files/request.json")).unwrap();

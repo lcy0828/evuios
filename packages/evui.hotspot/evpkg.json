@@ -2,7 +2,7 @@
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.hotspot",
   "name": "车机热点",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "EvuiOS",
   "summary": "开启 5 GHz 车机热点，支持共享车机蜂窝流量，并自动供投屏与 CarPlay 复用",
   "icon": "icon.svg",
@@ -17,6 +17,6 @@
   },
   "store": {
     "description": "在保留车机自身 Wi-Fi 的前提下开启独立 5 GHz 车机热点，给副驾手机、后排 iPad、电脑联网，同时也作为 EVUI 投屏、无线 CarPlay 与 CarLife 的局域网通道。\n\n可随时一键开启或关闭「共享车机流量」：开启后自动经原车蜂窝路由表（eth0.2）上网，并严格隔离车内私有网段与管理端口；关闭后切换为纯局域网投屏模式，30 秒内无感切换不断连。",
-    "changelog": "新增热点状态指示灯，优化连接二维码和设备列表的布局"
+    "changelog": "新增共享运行时控制通道（/run/evuios/hotspot/request.json），支持「EVUI 投屏」直接一键开启/关闭车机 5 GHz 热点"
   }
 }

@@ -58,10 +58,11 @@ function send(body, headers = {}, tries = 0) {
   x.open('POST', location.pathname);
   for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
   x.upload.onprogress = (e) => { $('bar').value = e.lengthComputable ? e.loaded / e.total : 0; };
-  x.onerror = () => {
+  const fail = () => {
     if (AGAIN_AFTER[tries]) { say('信号不好，正在重发…'); return void setTimeout(() => send(body, headers, tries + 1), AGAIN_AFTER[tries]); }
     busy(false); say('连不上车机，请确认手机和车机在同一个网络', true);
   };
+  x.onerror = x.onabort = x.ontimeout = fail;
   x.onload = () => {
     busy(false);
     if (x.status === 200) { $('text').hidden = $('file').hidden = true; return say('已发到车机，请看车上的屏幕。'); }
@@ -76,7 +77,7 @@ $('text').onsubmit = (e) => {
   let v = $('v').value.trim();
   if (!v) return say('请先填写内容', true);
   // 分享出来的往往是“标题 + 网址”，只要网址时取出来。
-  if (A.link && !A.text) { v = v.match(/https?:\/\/[^\s，。）】]+/)?.[0] ?? v; if (!/^https?:/i.test(v)) v = `https://${v}`; }
+  if (A.link && !A.text) { v = v.match(/https?:\/\/[^\s"'<>，；！。）】]+/i)?.[0] ?? v; if (!/^https?:/i.test(v)) v = `https://${v}`; }
   send(v, { 'Content-Type': 'text/plain;charset=utf-8' });
 };
 $('f').onchange = () => {

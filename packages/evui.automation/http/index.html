@@ -7,11 +7,15 @@
 <link rel="stylesheet" href="/sdk/v1/evuios.css">
 <style>
   main { max-width: 1100px; margin: 0 auto; }
+  .in-shell main { padding-top: 12px; }
+  .in-shell .home-head > .evui-title { display: none; }
+  .in-shell .home-head { justify-content: flex-end; }
+  .in-shell .top h1 { font-size: 20px; }
   .text { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; }
   .said { margin-top: 4px; }
   .bad { color: var(--evui-danger); }
   .missing { border-color: var(--evui-danger); outline: 1px solid var(--evui-danger); }
-  .top { position: sticky; top: 8px; z-index: 1; gap: 10px; padding: 12px 20px 12px 12px; margin-top: -12px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card); background: var(--evui-surface); }
+  .top { position: sticky; top: 8px; z-index: 1; gap: 10px; padding: 10px 18px 10px 12px; margin-top: -8px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card); background: var(--evui-surface); }
   .line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .word { width: 40px; }
   .last { display: flex; margin-left: auto; }
@@ -46,8 +50,8 @@
 </head>
 <body>
 <main class="evui-page">
-  <div id="home" class="evui-stack" style="gap:28px">
-    <header class="evui-row">
+  <div id="home" class="evui-stack" style="gap:22px">
+    <header class="evui-row home-head">
       <h1 class="evui-title evui-grow">自动化</h1>
       <button class="evui-btn evui-btn-primary" id="add">新建规则</button>
     </header>

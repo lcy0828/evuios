@@ -152,6 +152,9 @@ fn seed_raw_signals() -> BTreeMap<String, (String, String, String)> {
         ("Media", "MEDIA_volume", "double", "4.5"),
         ("Media", "MEDIA_callActive", "bool", "false"),
         ("Media", "MEDIA_audioSource", "string", "Bluetooth"),
+        ("Media", "GUI_mediaNowPlayingSource", "string", "Bluetooth"),
+        ("Media", "BLUETOOTH_A2DPState", "enum", "Connected"),
+        ("Media", "BLUETOOTH_A2DPSourceName", "string", "iPhone 16 Pro"),
         // Navigation
         ("Navigation", "LOC_estimatedLat", "double", "31.230416"),
         ("Navigation", "LOC_estimatedLon", "double", "121.473701"),
@@ -338,7 +341,7 @@ impl Car {
     fn hello(&self) -> Value {
         let can: Vec<&str> = evuios_api::BODY_ACTIONS.iter().map(|a| a.name).filter(|a| !self.limited || a.ends_with("windows")).collect();
         let signals: Vec<&str> = evpkg_spec::VEHICLE_SIGNALS.iter().map(|s| s.id).collect();
-        json!({"type": "hello", "table": 1, "source": "builtin", "missing": [], "actions": can, "signals": signals})
+        json!({"type": "hello", "table": 1, "source": "builtin", "missing": [], "actions": can, "signals": signals, "raw": true})
     }
 
     fn answer(&mut self, m: &Value) -> Value {

@@ -366,7 +366,7 @@ pub fn migrate_v1(root: &Path, official_key: Option<&str>) {
     let mut undo = |key: &str, value: &str| {
         if evuios_vehicle::ledger::is_writable(key, value) {
             let applied = String::new();
-            ledger.insert(key.to_owned(), evuios_vehicle::LedgerEntry { owner: "v1".into(), original: Some(value.into()), applied, restoring: true });
+            ledger.insert(key.to_owned(), evuios_vehicle::LedgerEntry { owner: "v1".into(), original: Some(value.into()), settled: true, applied, restoring: true });
         }
     };
     for e in v["vehicle_overrides"].as_array().into_iter().flatten() {

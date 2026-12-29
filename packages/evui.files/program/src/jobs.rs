@@ -163,26 +163,200 @@ impl From<io::Error> for End {
 
 pub type Step<T = ()> = Result<T, End>;
 
-/// These belong to the car or to EvuiOS, and it would not work without them. Whoever really means it has
-/// the terminal.
-pub fn guard(app: &App, all: &[Mount], p: &Path) -> Result<(), Fail> {
+const GUARDED_TREES: &[&str] = &[
+    "/usr/tesla",
+    "/boot",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/usr/bin",
+    "/usr/sbin",
+    "/usr/lib",
+    "/usr/lib64",
+    "/usr/libexec",
+    "/etc/systemd",
+    "/etc/init",
+    "/etc/init.d",
+    "/etc/passwd",
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/group",
+    "/etc/sudoers",
+    "/etc/sudoers.d",
+];
+
+const GUARDED_ROOTS: &[&str] = &[
+    "/",
+    "/usr",
+    "/etc",
+    "/var",
+    "/run",
+    "/home",
+    "/mnt",
+    "/opt",
+    "/tmp",
+    "/root",
+    "/opt/games",
+    "/opt/games/usr",
+    "/opt/games/var",
+    "/usr/local",
+];
+
+fn normalize_abs(p: &Path) -> PathBuf {
+    let mut out = PathBuf::from("/");
+    for c in p.components() {
+        match c {
+            std::path::Component::Normal(n) => out.push(n),
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn canonicalize_deepest(p: &Path) -> Option<PathBuf> {
+    let mut cur = p;
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(mut canon) = fs::canonicalize(cur) {
+            for part in tail.into_iter().rev() {
+                canon.push(part);
+            }
+            return Some(canon);
+        }
+        tail.push(cur.file_name()?);
+        cur = cur.parent()?;
+    }
+}
+
+fn guard_candidates(p: &Path, follow_leaf: bool) -> Vec<PathBuf> {
+    let norm = normalize_abs(p);
+    let mut list = Vec::new();
+    let mut push_with_alias = |cand: PathBuf| {
+        #[cfg(target_os = "macos")]
+        if let Ok(stripped) = cand.strip_prefix("/private") {
+            let alias = Path::new("/").join(stripped);
+            if !list.contains(&alias) {
+                list.push(alias);
+            }
+        }
+        if !list.contains(&cand) {
+            list.push(cand);
+        }
+    };
+    push_with_alias(norm.clone());
+
+    let is_link = fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+        || fs::symlink_metadata(&norm).is_ok_and(|m| m.file_type().is_symlink());
+
+    if let (Some(parent), Some(name)) = (norm.parent(), norm.file_name())
+        && let Some(canon_parent) = canonicalize_deepest(parent)
+    {
+        push_with_alias(canon_parent.join(name));
+    }
+
+    if follow_leaf || !is_link {
+        if let Ok(canon) = fs::canonicalize(p) {
+            push_with_alias(canon);
+        } else if follow_leaf {
+            let mut cur = norm;
+            for _ in 0..16 {
+                let probe = if fs::symlink_metadata(&cur).is_ok() {
+                    cur.clone()
+                } else if let (Some(parent), Some(name)) = (cur.parent(), cur.file_name())
+                    && let Some(cp) = canonicalize_deepest(parent)
+                {
+                    cp.join(name)
+                } else {
+                    cur.clone()
+                };
+                let Ok(target) = fs::read_link(&probe) else {
+                    if let Some(deep) = canonicalize_deepest(&probe) {
+                        push_with_alias(deep);
+                    }
+                    break;
+                };
+                cur = if target.is_absolute() {
+                    normalize_abs(&target)
+                } else {
+                    normalize_abs(&probe.parent().unwrap_or(Path::new("/")).join(target))
+                };
+                push_with_alias(cur.clone());
+                if let Ok(canon) = fs::canonicalize(&cur) {
+                    push_with_alias(canon);
+                    break;
+                }
+            }
+        } else if let Some(deep) = canonicalize_deepest(&norm) {
+            push_with_alias(deep);
+        }
+    }
+    list
+}
+
+/// Blocks destructive delete/move/overwrite on critical car and OS paths at any depth.
+/// Whoever really means it has the terminal.
+fn guard_with(p: &Path, follow_leaf: bool) -> Result<(), Fail> {
     let no = |why: &str| Err(Fail::new(403, "guarded", format!("“{}”{why}", to_text(p.file_name().unwrap_or(p.as_os_str())))));
-    if p.components().count() <= 2 || ["/opt/games/usr", "/opt/games/var"].iter().any(|k| p == Path::new(k)) {
-        return no("是系统的文件夹，删掉或搬走车机会出问题。真要这样做，请在终端里操作");
+    let cands = guard_candidates(p, follow_leaf);
+    for cand in &cands {
+        if cand.components().count() <= 2 || GUARDED_ROOTS.iter().any(|k| cand == Path::new(k)) {
+            return no("是系统的关键目录，修改、删掉或搬走车机会出问题。真要这样做，请在终端里操作");
+        }
+        if GUARDED_TREES.iter().any(|prefix| cand.starts_with(prefix)) {
+            return no("属于车机或系统核心文件，不能在这里覆盖、删掉或搬走。真要这样做，请在终端里操作");
+        }
     }
-    if mounts::is_one(all, p) {
-        return no("是一个磁盘，不能当成文件夹删掉或搬走");
-    }
-    if mounts::has_others(all, p) {
-        return no("里面还挂着别的磁盘，不能整个删掉或搬走");
-    }
-    if [&app.data, &app.package].iter().any(|own| own.starts_with(p)) {
-        return no("是 EvuiOS 正在用的，删掉或搬走它就打不开了。真要这样做，请在终端里操作");
-    }
-    if is_running(p) {
-        return no(if p.is_dir() { "里有正在运行的程序，删掉或搬走会出问题。真要这样做，请先停掉它，或者在终端里操作" } else { "正在运行，删掉或搬走会出问题。真要这样做，请先停掉它，或者在终端里操作" });
+    let is_link = !follow_leaf
+        && (fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+            || fs::symlink_metadata(normalize_abs(p)).is_ok_and(|m| m.file_type().is_symlink()));
+    if !is_link && cands.iter().any(|cand| is_running(cand)) {
+        return no(if p.is_dir() { "里有正在运行的程序，修改、删掉或搬走会出问题。真要这样做，请先停掉它，或者在终端里操作" } else { "正在运行，修改、删掉或搬走会出问题。真要这样做，请先停掉它，或者在终端里操作" });
     }
     Ok(())
+}
+
+/// Guards a directory entry / symlink itself (Delete, Trash, Move source, Rename source) without
+/// rejecting user symlinks whose target points into a guarded tree.
+#[cfg(test)]
+pub(crate) fn guard_entry(p: &Path) -> Result<(), Fail> {
+    guard_with(p, false)
+}
+
+/// Guards the resolved target path (following symlinks) for writes, creations, chmod, uploads, and
+/// Move / Copy / Rename destinations.
+pub(crate) fn guard_target(p: &Path) -> Result<(), Fail> {
+    guard_with(p, true)
+}
+
+fn guard_in_with(app: &App, all: &[Mount], p: &Path, follow_leaf: bool) -> Result<(), Fail> {
+    guard_with(p, follow_leaf)?;
+    let cands = guard_candidates(p, follow_leaf);
+    let no = |why: &str| Err(Fail::new(403, "guarded", format!("“{}”{why}", to_text(p.file_name().unwrap_or(p.as_os_str())))));
+    if cands.iter().any(|c| mounts::is_one(all, c)) {
+        return no("是一个磁盘，不能当成文件夹删掉或搬走");
+    }
+    if cands.iter().any(|c| mounts::has_others(all, c)) {
+        return no("里面还挂着别的磁盘，不能整个删掉或搬走");
+    }
+    if cands.iter().any(|c| [&app.data, &app.package].iter().any(|own| own.starts_with(c))) {
+        return no("是 EvuiOS 正在用的，删掉或搬走它就打不开了。真要这样做，请在终端里操作");
+    }
+    Ok(())
+}
+
+pub(crate) fn guard_entry_in(app: &App, all: &[Mount], p: &Path) -> Result<(), Fail> {
+    guard_in_with(app, all, p, false)
+}
+
+pub(crate) fn guard_target_in(app: &App, all: &[Mount], p: &Path) -> Result<(), Fail> {
+    guard_in_with(app, all, p, true)
 }
 
 /// Whether a program that runs right now is in there. What keeps the owner's way into the car open, for one,
@@ -197,7 +371,7 @@ pub fn begin(app: &Arc<App>, o: Order) -> Result<u64, Fail> {
     let Some(first) = paths.first() else { return Err(Fail::bad("没有选择文件")) };
     let all = mounts::all();
     if matches!(o.kind, Kind::Delete | Kind::Trash | Kind::Move) {
-        paths.iter().filter(|p| !trash::is_kept(p)).try_for_each(|p| guard(app, &all, p))?;
+        paths.iter().filter(|p| !trash::is_kept(p)).try_for_each(|p| guard_entry_in(app, &all, p))?;
     }
     if o.kind == Kind::Restore && !paths.iter().all(|p| trash::is_kept(p)) {
         return Err(Fail::new(404, "not_found", "已经不在回收站里了"));
@@ -205,6 +379,31 @@ pub fn begin(app: &Arc<App>, o: Order) -> Result<u64, Fail> {
     if let Some(to) = &to {
         if !to.is_dir() {
             return Err(Fail::new(404, "not_found", "要放到的文件夹已经不在了"));
+        }
+        match o.kind {
+            Kind::Copy | Kind::Move => {
+                guard_target(&to.join(".evuios-guard-probe"))?;
+                for p in &paths {
+                    let Some(name) = p.file_name() else { continue };
+                    let own = to.join(name);
+                    if o.clash == Clash::Skip && names::is_taken(&own) {
+                        continue;
+                    }
+                    if o.clash == Clash::Replace {
+                        guard_target_in(app, &all, &own)?;
+                    } else {
+                        let is_dir = fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+                        guard_target_in(app, &all, &names::free(to, name, is_dir))?;
+                    }
+                }
+            }
+            Kind::Zip => {
+                guard_target_in(app, &all, &names::free(to, &zip_name(&paths), false))?;
+            }
+            Kind::Unpack => {
+                guard_target(&to.join(".evuios-guard-probe"))?;
+            }
+            _ => {}
         }
         if let Some(e) = mounts::cannot_write(to) {
             return Err(e.into());
@@ -603,8 +802,15 @@ impl Work<'_> {
             let target = match clash {
                 Clash::Skip if names::is_taken(&own) => continue,
                 // Onto itself nothing would be left of it.
-                Clash::Replace if !at_home => own,
-                _ => names::free(to, name, is_dir),
+                Clash::Replace if !at_home => {
+                    guard_target_in(self.app, &self.mounts, &own).map_err(|f| End::Failed(f.message))?;
+                    own
+                }
+                _ => {
+                    let free = names::free(to, name, is_dir);
+                    guard_target_in(self.app, &self.mounts, &free).map_err(|f| End::Failed(f.message))?;
+                    free
+                }
             };
             let fine = lock(&self.job.view).0.trouble_count;
             if moving { self.shift(p, &target)? } else { self.copy(p, &target, false)? }
@@ -760,6 +966,7 @@ impl Work<'_> {
         let (dir, name) = (from.parent().unwrap_or(&from), from.file_name().unwrap_or(OsStr::new("恢复的文件")));
         fs::create_dir_all(dir)?;
         let back = names::free(dir, name, it.is_dir());
+        guard_target(&back).map_err(|f| io::Error::new(io::ErrorKind::PermissionDenied, f.message))?;
         // Seen from here it can be on another drive only when that has been mounted elsewhere since.
         fs::rename(&it, &back)?;
         fs::remove_dir_all(kept)?;
@@ -926,4 +1133,76 @@ pub fn size(n: u64) -> String {
     }
     let digits = usize::from(unit > 0 && v < 100.0);
     format!("{v:.digits$} {}", ["B", "KB", "MB", "GB", "TB"][unit])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guards_critical_car_and_os_trees() {
+        for bad in [
+            "/",
+            "/usr",
+            "/etc",
+            "/var",
+            "/run",
+            "/home",
+            "/mnt",
+            "/usr/tesla",
+            "/usr/tesla/UI/QtCar",
+            "/usr/tesla/deep/sub/config.json",
+            "/boot/grub/grub.cfg",
+            "/proc/1/cmdline",
+            "/sys/class/net/eth0",
+            "/dev/null",
+            "/bin/sh",
+            "/sbin/init",
+            "/lib/x86_64-linux-gnu/libc.so.6",
+            "/lib64/ld-linux-x86-64.so.2",
+            "/usr/bin/env",
+            "/usr/sbin/sshd",
+            "/usr/lib/systemd/systemd",
+            "/usr/libexec/openssh/sftp-server",
+            "/etc/systemd/system/multi-user.target",
+            "/etc/init/rc.conf",
+            "/etc/passwd",
+            "/etc/shadow",
+            "/etc/sudoers",
+        ] {
+            let err = guard_target(Path::new(bad)).unwrap_err();
+            assert_eq!((err.status, err.code), (403, "guarded"), "{bad}");
+            let entry_err = guard_entry(Path::new(bad)).unwrap_err();
+            assert_eq!((entry_err.status, entry_err.code), (403, "guarded"), "{bad}");
+        }
+
+        let tmp = std::env::temp_dir().join(format!("evui-guard-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let ok_file = tmp.join("notes.txt");
+        fs::write(&ok_file, "ok").unwrap();
+        assert!(guard_entry(&ok_file).is_ok());
+        assert!(guard_target(&ok_file).is_ok());
+        assert!(guard_entry(Path::new("/home/tesla/Downloads/demo.txt")).is_ok());
+        assert!(guard_target(Path::new("/home/tesla/Downloads/demo.txt")).is_ok());
+        assert!(guard_entry(Path::new("/mnt/usb/TeslaCam/clip.mp4")).is_ok());
+        assert!(guard_target(Path::new("/mnt/usb/TeslaCam/clip.mp4")).is_ok());
+
+        let link_passwd = tmp.join("link_passwd");
+        symlink("/etc/passwd", &link_passwd).unwrap();
+        assert!(guard_entry(&link_passwd).is_ok());
+        let err = guard_target(&link_passwd).unwrap_err();
+        assert_eq!((err.status, err.code), (403, "guarded"));
+
+        let link_tesla = tmp.join("link_tesla");
+        symlink("/usr/tesla", &link_tesla).unwrap();
+        assert!(guard_entry(&link_tesla).is_ok());
+        let err = guard_target(&link_tesla).unwrap_err();
+        assert_eq!((err.status, err.code), (403, "guarded"));
+
+        assert_eq!(guard_entry(Path::new("/usr/tesla/foo")).unwrap_err().code, "guarded");
+        assert_eq!(guard_target(Path::new("/usr/tesla/foo")).unwrap_err().code, "guarded");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

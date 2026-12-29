@@ -50,6 +50,9 @@ pub struct Keys {
     pub owner: String,
     pub pocket: String,
     pub ext: String,
+    /// Shared only with signed built-in `channel` companions via `0600` runtime file so verified
+    /// owner Tailscale requests can pass per-peer identity across local proxy hops.
+    pub tsnet: String,
 }
 
 #[derive(Default)]
@@ -130,6 +133,10 @@ pub struct Core {
     pub statusbar: crate::statusbar::StatusBar,
     pub updates: crate::updates::Updates,
     pub usage: crate::usage::Usage,
+    /// Persistent BlueZ session, DisplayYesNo passkey agent, and Tesla dual-stack coordinator.
+    pub bluetooth: crate::bluetooth::BluetoothManager,
+    /// Interactive simulated Wi-Fi / Bluetooth / Audio state used only in dev/simulator mode.
+    pub sim_resources: Mutex<crate::sys_resources::SimResources>,
     /// App -> snapshot_id -> (signal_name -> baseline value) for `vehicle.raw.diff`.
     pub raw_snapshots: Mutex<RawDiffSnapshots>,
     pub runtime: Mutex<Runtime>,
@@ -159,7 +166,25 @@ impl Core {
         migrate_v1(root, official_key.as_deref());
         let state = |n: &str| root.join("state").join(n);
         let now = now_s();
-        let keys = Keys { owner: random_hex::<24>(), pocket: random_hex::<24>(), ext: random_hex::<24>() };
+        let tsnet_path = cfg.run_root.join("tsnet.key");
+        let tsnet = std::fs::read_to_string(&tsnet_path)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| s.len() >= 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap_or_else(|| {
+                let k = random_hex::<24>();
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+                if let Ok(mut f) = opts.open(&tsnet_path) {
+                    use std::io::Write;
+                    let _ = f.write_all(k.as_bytes());
+                    let _ = std::fs::set_permissions(&tsnet_path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+                }
+                k
+            });
+        let keys = Keys { owner: random_hex::<24>(), pocket: random_hex::<24>(), ext: random_hex::<24>(), tsnet };
         let settings: Saved<Settings> = Saved::open(state("settings.json"));
         if cfg.dev {
             let _ = settings.change(|s| s.developer_mode = true);
@@ -214,6 +239,8 @@ impl Core {
             statusbar: crate::statusbar::StatusBar::default(),
             updates: crate::updates::Updates::default(),
             usage: crate::usage::Usage::default(),
+            bluetooth: crate::bluetooth::BluetoothManager::new(),
+            sim_resources: Mutex::default(),
             raw_snapshots: Mutex::default(),
             runtime: Mutex::default(),
             safe_mode: Mutex::new(settings.read(|s| s.held_back.clone().or_else(|| safe_mode_reason(s.unfinished_starts.max(crashes()))))),
@@ -223,7 +250,9 @@ impl Core {
             keys,
             cfg,
         };
-        Arc::new(core)
+        let core = Arc::new(core);
+        crate::privacy::write_summary(&core);
+        core
     }
 
     pub fn now(&self) -> u64 {

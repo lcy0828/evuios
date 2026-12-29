@@ -8,9 +8,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::{BufMut, Bytes, BytesMut};
 use serde::Serialize;
@@ -27,6 +27,8 @@ const DNS_PRIMARY: Ipv4Addr = Ipv4Addr::new(223, 5, 5, 5);
 const DNS_SECONDARY: Ipv4Addr = Ipv4Addr::new(119, 29, 29, 29);
 
 const DHCP_LEASE_SECONDS: u32 = 180;
+const DHCP_LEASE_EXPIRE_MS: u64 = (DHCP_LEASE_SECONDS as u64) * 1000;
+const DHCP_PRUNE_INTERVAL: Duration = Duration::from_secs(15);
 const DHCP_RENEW_T1_SECONDS: u32 = 30;
 const DHCP_REBIND_T2_SECONDS: u32 = 150;
 const DHCP_MAGIC_COOKIE: [u8; 4] = [99, 130, 83, 99];
@@ -47,6 +49,20 @@ pub struct ClientLease {
     pub mac: String,
     pub hostname: String,
     pub last_seen_ms: u64,
+}
+
+#[derive(Debug)]
+pub struct DhcpReply {
+    pub leased_ip: Ipv4Addr,
+    pub bytes: Bytes,
+    pub allow_unicast: bool,
+    pub is_ack: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct DhcpOutcome {
+    pub reply: Option<DhcpReply>,
+    pub leases_changed: bool,
 }
 
 fn now_epoch_ms() -> u64 {
@@ -76,29 +92,47 @@ pub async fn serve(
     sock: UdpSocket,
     pool: Arc<Mutex<DhcpPool>>,
     share_cellular: Arc<AtomicBool>,
+    cellular_mtu: Arc<AtomicU16>,
     clients_tx: watch::Sender<Vec<ClientLease>>,
 ) -> std::io::Result<()> {
     let everyone = SocketAddrV4::new(Ipv4Addr::BROADCAST, 68);
     let mut buf = [0u8; 1500];
+    let mut prune_tick = tokio::time::interval(DHCP_PRUNE_INTERVAL);
+    prune_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let (n, peer) = sock.recv_from(&mut buf).await?;
-        let cellular = share_cellular.load(Ordering::Acquire);
-        let (reply, snapshot) = {
-            let mut guard = pool.lock().unwrap();
-            let reply = guard.handle_packet(&buf[..n], cellular);
-            let snap = if reply.is_some() { Some(guard.snapshot()) } else { None };
-            (reply, snap)
-        };
-        if let Some((leased_ip, bytes, unicast)) = reply {
-            let dest = if unicast && peer.port() == 68 {
-                peer
-            } else {
-                std::net::SocketAddr::V4(everyone)
-            };
-            let _ = sock.send_to(&bytes, dest).await;
-            if bytes.len() > 243 && bytes[242] == DHCP_ACK {
-                tracing::info!(%leased_ip, cellular, "hotspot DHCP ACK issued");
+        tokio::select! {
+            recv = sock.recv_from(&mut buf) => {
+                let (n, peer) = recv?;
+                let cellular = share_cellular.load(Ordering::Acquire);
+                let mtu = cellular_mtu.load(Ordering::Acquire);
+                let (outcome, snapshot) = {
+                    let mut guard = pool.lock().unwrap();
+                    let pruned = guard.prune_expired();
+                    let outcome = guard.handle_packet(&buf[..n], cellular, mtu);
+                    let snap = (outcome.leases_changed || pruned).then(|| guard.snapshot());
+                    (outcome, snap)
+                };
+                if let Some(reply) = outcome.reply {
+                    let dest = if reply.allow_unicast && peer.port() == 68 {
+                        peer
+                    } else {
+                        std::net::SocketAddr::V4(everyone)
+                    };
+                    let _ = sock.send_to(&reply.bytes, dest).await;
+                    if reply.is_ack {
+                        tracing::info!(leased_ip = %reply.leased_ip, cellular, mtu, "hotspot DHCP ACK issued");
+                    }
+                }
                 if let Some(list) = snapshot {
+                    clients_tx.send_replace(list);
+                }
+            }
+            _ = prune_tick.tick() => {
+                let maybe_snap = {
+                    let mut guard = pool.lock().unwrap();
+                    guard.prune_expired().then(|| guard.snapshot())
+                };
+                if let Some(list) = maybe_snap {
                     clients_tx.send_replace(list);
                 }
             }
@@ -125,10 +159,27 @@ impl DhcpPool {
         Self::default()
     }
 
+    pub fn clear(&mut self) {
+        self.leases_by_mac.clear();
+    }
+
+    pub fn prune_expired(&mut self) -> bool {
+        self.prune_expired_at(now_epoch_ms())
+    }
+
+    pub fn prune_expired_at(&mut self, now_ms: u64) -> bool {
+        let before = self.leases_by_mac.len();
+        self.leases_by_mac
+            .retain(|_, slot| now_ms.saturating_sub(slot.last_seen_ms) <= DHCP_LEASE_EXPIRE_MS);
+        self.leases_by_mac.len() != before
+    }
+
     pub fn snapshot(&self) -> Vec<ClientLease> {
+        let now = now_epoch_ms();
         let mut list: Vec<ClientLease> = self
             .leases_by_mac
             .iter()
+            .filter(|(_, slot)| now.saturating_sub(slot.last_seen_ms) <= DHCP_LEASE_EXPIRE_MS)
             .map(|(mac, slot)| ClientLease {
                 ip: slot.ip,
                 mac: format_mac(*mac),
@@ -183,13 +234,13 @@ impl DhcpPool {
         ip
     }
 
-    /// Process one BOOTP/DHCPv4 request (`:67`) and return `(leased_ip, reply_bytes, allow_unicast)`.
-    pub fn handle_packet(&mut self, pkt: &[u8], share_cellular: bool) -> Option<(Ipv4Addr, Bytes, bool)> {
+    /// Process one BOOTP/DHCPv4 request (`:67`).
+    pub fn handle_packet(&mut self, pkt: &[u8], share_cellular: bool, cellular_mtu: u16) -> DhcpOutcome {
         if pkt.len() < 240 || pkt[0] != 1 || pkt[1] != 1 || pkt[2] != 6 {
-            return None;
+            return DhcpOutcome::default();
         }
         if pkt[236..240] != DHCP_MAGIC_COOKIE {
-            return None;
+            return DhcpOutcome::default();
         }
         let xid = &pkt[4..8];
         let flags = &pkt[10..12];
@@ -211,11 +262,11 @@ impl DhcpPool {
                 continue;
             }
             if opts.len() < 2 {
-                return None;
+                return DhcpOutcome::default();
             }
             let len = usize::from(opts[1]);
             if opts.len() < 2 + len {
-                return None;
+                return DhcpOutcome::default();
             }
             match code {
                 53 if len == 1 => msg_type = Some(opts[2]),
@@ -236,20 +287,25 @@ impl DhcpPool {
             opts = &opts[2 + len..];
         }
 
-        let msg_type = msg_type?;
+        let Some(msg_type) = msg_type else {
+            return DhcpOutcome::default();
+        };
         if server_id.is_some_and(|s| s != SOFTAP_IPV4) {
-            return None;
+            return DhcpOutcome::default();
         }
         if matches!(msg_type, DHCP_RELEASE | DHCP_DECLINE) {
-            self.leases_by_mac.remove(&chaddr);
-            return None;
+            let removed = self.leases_by_mac.remove(&chaddr).is_some();
+            return DhcpOutcome {
+                reply: None,
+                leases_changed: removed,
+            };
         }
 
         let ciaddr = Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]);
         let wanted = requested.or((!ciaddr.is_unspecified()).then_some(ciaddr));
         let leased_ip = match msg_type {
             DHCP_DISCOVER | DHCP_REQUEST => self.allocate_for_mac(chaddr, wanted, hostname),
-            _ => return None,
+            _ => return DhcpOutcome::default(),
         };
         let reply_type = match msg_type {
             DHCP_DISCOVER => DHCP_OFFER,
@@ -265,7 +321,9 @@ impl DhcpPool {
         resp.put_slice(xid);
         resp.put_u16(0); // SECS
         resp.put_slice(flags);
-        resp.put_u32(0); // CIADDR
+        // RFC 2131: echo client's ciaddr on DHCPACK (e.g. unicast RENEW); 0 on OFFER/NAK.
+        let reply_ciaddr = if reply_type == DHCP_ACK { ciaddr } else { Ipv4Addr::UNSPECIFIED };
+        resp.put_slice(&reply_ciaddr.octets());
         let yiaddr = if reply_type == DHCP_NAK { Ipv4Addr::UNSPECIFIED } else { leased_ip };
         resp.put_slice(&yiaddr.octets());
         resp.put_slice(&SOFTAP_IPV4.octets());
@@ -302,12 +360,26 @@ impl DhcpPool {
                 resp.put_slice(&[6, 8]);
                 resp.put_slice(&DNS_PRIMARY.octets());
                 resp.put_slice(&DNS_SECONDARY.octets());
+                // Option 26: Interface MTU (matches Tesla cellular uplink e.g. 1430 to prevent PMTUD blackholes)
+                if (576..1500).contains(&cellular_mtu) {
+                    resp.put_slice(&[26, 2]);
+                    resp.put_u16(cellular_mtu);
+                }
             }
         }
         resp.put_u8(255);
 
-        let allow_unicast = !ciaddr.is_unspecified() && (flags[0] & 0x80) == 0 && reply_type == DHCP_ACK;
-        Some((leased_ip, resp.freeze(), allow_unicast))
+        let is_ack = reply_type == DHCP_ACK;
+        let allow_unicast = !ciaddr.is_unspecified() && (flags[0] & 0x80) == 0 && is_ack;
+        DhcpOutcome {
+            reply: Some(DhcpReply {
+                leased_ip,
+                bytes: resp.freeze(),
+                allow_unicast,
+                is_ack,
+            }),
+            leases_changed: is_ack,
+        }
     }
 }
 
@@ -339,25 +411,55 @@ mod tests {
     }
 
     #[test]
-    fn local_mode_omits_router_and_dns_while_cellular_mode_includes_them_with_30s_t1() {
+    fn local_mode_omits_router_and_dns_while_cellular_mode_includes_them_with_30s_t1_and_mtu() {
         let mut pool = DhcpPool::new();
         let req = make_req(1, DHCP_DISCOVER, &[12, 6, b'i', b'P', b'h', b'o', b'n', b'e']);
 
-        let (ip_local, offer_local, _) = pool.handle_packet(&req, false).unwrap();
-        assert_eq!(ip_local, Ipv4Addr::new(192, 168, 49, 10));
-        let codes_local = option_codes(&offer_local);
+        let local = pool.handle_packet(&req, false, 1430);
+        let offer_local = local.reply.unwrap();
+        assert_eq!(offer_local.leased_ip, Ipv4Addr::new(192, 168, 49, 10));
+        let codes_local = option_codes(&offer_local.bytes);
         assert!(codes_local.contains(&58), "T1 renewal must be set");
         assert!(!codes_local.contains(&3));
         assert!(!codes_local.contains(&6));
+        assert!(!codes_local.contains(&26));
 
-        let (ip_cell, offer_cell, _) = pool.handle_packet(&req, true).unwrap();
-        assert_eq!(ip_cell, ip_local);
-        let codes_cell = option_codes(&offer_cell);
+        let cell = pool.handle_packet(&req, true, 1430);
+        let offer_cell = cell.reply.unwrap();
+        assert_eq!(offer_cell.leased_ip, offer_local.leased_ip);
+        let codes_cell = option_codes(&offer_cell.bytes);
         assert!(codes_cell.contains(&3), "Cellular mode must include Option 3 Router");
         assert!(codes_cell.contains(&6), "Cellular mode must include Option 6 DNS");
+        assert!(codes_cell.contains(&26), "Cellular mode with MTU < 1500 must include Option 26 MTU");
 
         let snap = pool.snapshot();
         assert_eq!(snap.len(), 1);
         assert_eq!(snap[0].hostname, "iPhone");
+    }
+
+    #[test]
+    fn unicast_renew_echoes_ciaddr_and_release_or_expiry_removes_client() {
+        let mut pool = DhcpPool::new();
+        let mut renew = make_req(2, DHCP_REQUEST, &[]);
+        renew[12..16].copy_from_slice(&[192, 168, 49, 10]);
+        let ack = pool.handle_packet(&renew, true, 1430);
+        assert!(ack.leases_changed);
+        let reply = ack.reply.unwrap();
+        assert!(reply.is_ack && reply.allow_unicast);
+        assert_eq!(&reply.bytes[12..16], &[192, 168, 49, 10], "RFC 2131 requires echoing ciaddr on ACK");
+
+        // Expiry removes inactive lease.
+        let future = now_epoch_ms() + DHCP_LEASE_EXPIRE_MS + 1000;
+        assert!(pool.prune_expired_at(future));
+        assert!(pool.snapshot().is_empty());
+
+        // Re-lease then DHCP_RELEASE immediately marks leases_changed.
+        let _ = pool.handle_packet(&renew, false, 0);
+        assert_eq!(pool.snapshot().len(), 1);
+        let rel = make_req(2, DHCP_RELEASE, &[]);
+        let out = pool.handle_packet(&rel, false, 0);
+        assert!(out.reply.is_none());
+        assert!(out.leases_changed);
+        assert!(pool.snapshot().is_empty());
     }
 }

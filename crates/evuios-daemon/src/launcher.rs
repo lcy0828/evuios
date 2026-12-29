@@ -443,6 +443,8 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
     };
 
     // 1. Main EvuiOS launcher entry (`evuios.hub`), when bundled under `store_root/apps/evuios.hub`.
+    let port = core.port();
+    let mut expected_ours = std::collections::BTreeSet::new();
     let hub_src = core.cfg.store_root.join("apps/evuios.hub");
     if hub_src.is_dir() {
         report.expected += 1;
@@ -451,9 +453,24 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
             let mut all_ok = true;
             for root in &writable {
                 let dst = root.join("evuios.hub");
-                if !icon_files_intact(&dst, false) {
-                    if copy_tree(&hub_src, &dst).is_ok() && icon_files_intact(&dst, false) {
-                        repaired_here = true;
+                let port_needle = format!("127.0.0.1:{port}");
+                let port_ok = port == 49600
+                    || fs::read_to_string(dst.join("webapp.json")).is_ok_and(|s| s.contains(&port_needle));
+                if !icon_files_intact(&dst, false) || !port_ok {
+                    if copy_tree(&hub_src, &dst).is_ok() {
+                        if port != 49600 {
+                            for rel in ["config", "webapp.json", "http/index.html"] {
+                                let p = dst.join(rel);
+                                if let Ok(txt) = fs::read_to_string(&p) {
+                                    let _ = fs::write(&p, txt.replace("127.0.0.1:49600", &port_needle));
+                                }
+                            }
+                        }
+                        if icon_files_intact(&dst, false) {
+                            repaired_here = true;
+                        } else {
+                            all_ok = false;
+                        }
                     } else {
                         all_ok = false;
                     }
@@ -469,7 +486,6 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
     }
 
     // 2. Installed UI apps (respecting per-app launcher icon preferences & hidden apps).
-    let port = core.port();
     let installed = core.apps.snapshot();
     for app in installed.apps.values() {
         let m = app.manifest();
@@ -484,6 +500,7 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
             continue;
         }
         let Some(app_dir) = core.apps.dir(&m.app_id) else { continue };
+        expected_ours.insert(icon_id.clone());
         report.expected += 1;
         if writable.is_empty() {
             continue;
@@ -519,6 +536,7 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
     for (app_id, list) in &shortcuts {
         for s in list {
             let icon_id = shortcut_icon(app_id, &s.id);
+            expected_ours.insert(icon_id.clone());
             report.expected += 1;
             if writable.is_empty() {
                 continue;
@@ -548,6 +566,11 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
                 report.intact += 1;
             }
         }
+    }
+
+    // 4. Prune orphaned `OURS`-marked icon directories whose apps/shortcuts are no longer installed.
+    if !writable.is_empty() {
+        remove_in(&writable, |name| name != "evuios.hub" && !expected_ours.contains(name));
     }
 
     core.launcher.record(&report);

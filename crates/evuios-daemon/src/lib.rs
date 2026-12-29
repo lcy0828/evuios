@@ -6,6 +6,7 @@
 pub mod api;
 pub mod automation;
 pub mod backup;
+pub mod bluetooth;
 pub mod browser;
 pub mod browser_nets;
 pub mod bus;
@@ -69,6 +70,7 @@ pub mod state;
 pub mod statusbar;
 pub mod statusbar_x11;
 pub mod store;
+pub mod sys_resources;
 pub mod system;
 pub mod themes;
 pub mod to_phone;
