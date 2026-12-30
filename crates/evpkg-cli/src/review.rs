@@ -105,15 +105,33 @@ fn abilities(p: &Package) -> Vec<(String, String)> {
         out.push((format!("原生程序 {}", n.service), if n.root { "以最高权限运行" } else { "以单独的普通用户运行" }.into()));
     }
     if let Some(x) = &m.module {
-        let when = [(&x.prepare, "启用前"), (&x.start, "启用后"), (&x.stop, "停用后")];
+        let when = [
+            (&x.prepare, "启用前"),
+            (&x.start, "启用后"),
+            (&x.pre_stop, "卸载挂载前"),
+            (&x.stop, "停用后"),
+        ];
         out.extend(when.into_iter().filter_map(|(p, when)| Some((format!("以最高权限运行 {}", p.as_ref()?), format!("修改车机系统，{when}运行一次")))));
         let within = |f: &str| Some(format!("/{}", f.strip_prefix(x.files.as_deref()?)?.strip_prefix('/')?));
         let on = if x.firmware.is_empty() { "任何系统版本".into() } else { format!("系统版本 {}", x.firmware.join("、")) };
         out.extend(p.files.iter().filter_map(|f| Some((format!("替换或增加系统文件 {}", within(&f.path)?), on.clone()))));
+        if !x.expect_sha256.is_empty() {
+            out.push(("原车文件 SHA-256 预检".into(), format!("启用前核对 {} 个原始文件摘要", x.expect_sha256.len())));
+        }
+        if x.exclusive {
+            out.push(("独占目标文件锁".into(), "与覆盖相同路径的其他模块互斥".into()));
+        }
+        if x.guards_ui {
+            out.push(("原车界面崩溃看门狗".into(), "QtCar 连续异常重启时自动卸载回退".into()));
+        }
         if let Some(path) = &x.car_table {
             let cars = CarTable::read(&p.dir().join(path)).map_or_else(|e| e, |t| t.firmware().collect::<Vec<_>>().join("、"));
             out.push((format!("换掉车辆对照表 {path}"), format!("系统版本 {cars}")));
         }
+    }
+    if let Some(app) = &m.appearance {
+        let tags = app.tags(m.theme.is_some());
+        out.push(("声明式免 Root 外观资产".into(), format!("包含：{}", tags.join("、"))));
     }
     if let Some(c) = &m.cleanup {
         out.push((format!("收尾程序 {c}"), "卸载前运行一次".into()));

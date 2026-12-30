@@ -2689,3 +2689,196 @@ async fn engineering_modes_wake_maintain_screenshot_and_icon_controls() {
     let icon_on = w.system("launcher.set_icon", json!({"app_id": DEMO, "show": true})).await;
     assert_eq!(icon_on["ok"], true, "{icon_on}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn appearance_workshop_uploads_oem_car_models_reload_policies_and_stealth_clean_mode() {
+    use base64::Engine as _;
+    let w = World::dev("appearance-e2e").await;
+    w.install(&demo("1.0.0", &["vehicle.state"]), 1).await;
+    w.car(json!({"gear": "park", "speed_kph": 0, "soc": 82, "display_on": true})).await;
+    w.until("parked", |w| w.core.vehicle.is_parked()).await;
+
+    // 1. Default workshop view defaults to confirm_immediate reload policy and lists OEM 3D car variants.
+    let v0 = w.system("appearance.view", json!({})).await;
+    assert_eq!(v0["ok"], true, "{v0}");
+    assert_eq!(v0["result"]["config"]["reload_policy"], "confirm_immediate");
+    assert!(
+        v0["result"]["oem_variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == "cybertruck" && x["source"] == "oem:cybertruck")
+    );
+
+    // 2. Configure grid, dashboard cards, screensaver, and non-safety UI tweaks (verifying safety views are blocked!).
+    let cfg_res = w
+        .system(
+            "appearance.configure",
+            json!({
+                "grid_columns": 6,
+                "accent_override": "#e11d48",
+                "card_opacity_percent": 82,
+                "radius_preset": "pill",
+                "dashboard_cards": ["tires", "car", "hotspot", "climate"],
+                "screensaver": { "enabled": true, "style": "energy_gauge", "auto_idle_minutes": 5, "auto_when_charging": true },
+                "launcher_titles": { DEMO: "我的极客工具" },
+                "ui_tweaks": {
+                    "MapAttributionWatermark": true,
+                    "SpeedometerView": true,
+                    "AutopilotTakeOverAlert": true
+                }
+            }),
+        )
+        .await;
+    assert_eq!(cfg_res["ok"], true, "{cfg_res}");
+    let tweaks = &cfg_res["result"]["config"]["ui_tweaks"];
+    assert_eq!(tweaks["MapAttributionWatermark"]["hidden"], true);
+    assert!(tweaks.get("SpeedometerView").is_none(), "safety view must never be tweakable");
+    assert!(tweaks.get("AutopilotTakeOverAlert").is_none(), "alert view must never be tweakable");
+
+    // 3. Upload custom PNG wallpaper and WAV lock chime; invalid bytes are rejected.
+    let bad_up = w
+        .system(
+            "appearance.upload",
+            json!({"slot": "lock_chime", "base64": base64::engine::general_purpose::STANDARD.encode(b"not-a-wav")}),
+        )
+        .await;
+    assert_eq!(bad_up["ok"], false, "{bad_up}");
+
+    // Valid minimal 32x32 PNG header + payload.
+    let mut png = Vec::from(&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..]);
+    png.extend_from_slice(&32u32.to_be_bytes());
+    png.extend_from_slice(&32u32.to_be_bytes());
+    png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    let wp_up = w
+        .system(
+            "appearance.upload",
+            json!({"slot": "wallpaper", "base64": base64::engine::general_purpose::STANDARD.encode(&png)}),
+        )
+        .await;
+    assert_eq!(wp_up["ok"], true, "{wp_up}");
+    assert_eq!(wp_up["result"]["requires_reload"], false);
+
+    let ov1 = w.system("overview", json!({})).await["result"].clone();
+    assert_eq!(ov1["appearance"]["has_wallpaper"], true);
+
+    // 4. Switching OEM 3D car model in simulator/dev does not require spurious reload, whereas uploading a global font does!
+    let model_res = w
+        .system("appearance.apply_package", json!({"app_id": "oem:model_3_highland_perf", "parts": ["car_model"]}))
+        .await;
+    assert_eq!(model_res["ok"], true, "{model_res}");
+    assert_eq!(model_res["result"]["requires_reload"], false, "{model_res}");
+
+    let mut min_ttf = Vec::with_capacity(4200);
+    min_ttf.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+    min_ttf.extend_from_slice(&4u16.to_be_bytes());
+    min_ttf.extend_from_slice(&64u16.to_be_bytes());
+    min_ttf.extend_from_slice(&2u16.to_be_bytes());
+    min_ttf.extend_from_slice(&0u16.to_be_bytes());
+    let base_off = 12 + 4 * 16;
+    for (i, tag) in [b"cmap", b"glyf", b"head", b"maxp"].into_iter().enumerate() {
+        min_ttf.extend_from_slice(tag);
+        min_ttf.extend_from_slice(&0u32.to_be_bytes());
+        min_ttf.extend_from_slice(&((base_off + i * 64) as u32).to_be_bytes());
+        min_ttf.extend_from_slice(&64u32.to_be_bytes());
+    }
+    min_ttf.resize(4200, 0);
+    let font_up = w
+        .system(
+            "appearance.upload",
+            json!({"slot": "font", "base64": base64::engine::general_purpose::STANDARD.encode(&min_ttf)}),
+        )
+        .await;
+    assert_eq!(font_up["ok"], true, "{font_up}");
+    assert_eq!(font_up["result"]["requires_reload"], true, "{font_up}");
+    let v_font = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_font["skin_status"]["reload_needed"], true, "{v_font}");
+
+    let defer = w.system("appearance.reload_ui", json!({"mode": "defer_sleep"})).await;
+    assert_eq!(defer["ok"], true, "{defer}");
+    assert_eq!(defer["result"]["deferred"], true);
+    let v_def = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_def["config"]["pending_sleep_reload"], true);
+
+    let imm = w.system("appearance.reload_ui", json!({"mode": "immediate"})).await;
+    assert_eq!(imm["ok"], true, "{imm}");
+    assert_eq!(imm["result"]["reloaded"], true);
+    let v_imm = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_imm["config"]["pending_sleep_reload"], false);
+    assert_eq!(v_imm["skin_status"]["reload_needed"], false, "{v_imm}");
+
+    // Re-uploading a different custom font ("custom" -> "custom") detects SHA-256 content change and sets reload_needed = true!
+    let mut min_ttf_b = min_ttf.clone();
+    min_ttf_b[4100] = 0x5A;
+    let font_up_b = w
+        .system(
+            "appearance.upload",
+            json!({"slot": "font", "base64": base64::engine::general_purpose::STANDARD.encode(&min_ttf_b)}),
+        )
+        .await;
+    assert_eq!(font_up_b["ok"], true, "{font_up_b}");
+    assert_eq!(font_up_b["result"]["requires_reload"], true, "{font_up_b}");
+    assert_eq!(
+        w.system("appearance.view", json!({})).await["result"]["skin_status"]["reload_needed"],
+        true
+    );
+    assert_eq!(w.system("appearance.reload_ui", json!({"mode": "immediate"})).await["ok"], true);
+
+    // 5. Stealth Clean Mode hides statusbar, power bar, widgets, and wallpaper without losing saved config.
+    let st_on = w.system("appearance.configure", json!({"stealth_clean_mode": true})).await;
+    assert_eq!(st_on["ok"], true, "{st_on}");
+    assert_eq!(st_on["result"]["statusbar"]["visible"], false);
+    assert_eq!(st_on["result"]["statusbar"]["hidden_reason"], "stealth_clean");
+    let ov_stealth = w.system("overview", json!({})).await["result"].clone();
+    assert_eq!(ov_stealth["appearance"]["has_wallpaper"], false);
+
+    let st_off = w.system("appearance.configure", json!({"stealth_clean_mode": false})).await;
+    assert_eq!(st_off["ok"], true, "{st_off}");
+    assert_eq!(st_off["result"]["config"]["car_model_source"], "oem:model_3_highland_perf");
+    let ov_back = w.system("overview", json!({})).await["result"].clone();
+    assert_eq!(ov_back["appearance"]["has_wallpaper"], true);
+
+    // 6. C5 Mobile DIY upload policy: generic QR / locked screen stages pending_phone; 15-min workshop diy_token applies immediately across DIY slots when unlocked & parked.
+    let staged = evuios_daemon::car_skin::handle_phone_upload(&w.core, "car_wrap", None, true, png.clone()).unwrap();
+    assert_eq!(staged["applied"], false, "{staged}");
+    assert_eq!(staged["staged"], true, "{staged}");
+    let v_pending = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_pending["pending_phone"]["slot"], "car_wrap", "{v_pending}");
+    assert_eq!(v_pending["active_assets"]["car_wrap"], false);
+
+    let accepted = w.system("appearance.accept_phone", json!({})).await;
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let v_accepted = w.system("appearance.view", json!({})).await["result"].clone();
+    assert!(v_accepted["pending_phone"].is_null(), "{v_accepted}");
+    assert_eq!(v_accepted["active_assets"]["car_wrap"], true);
+
+    assert_eq!(w.system("appearance.reset_slot", json!({"slot": "car_wrap"})).await["ok"], true);
+    let diy = w.system("appearance.diy_link", json!({"slot": "car_wrap"})).await["result"].clone();
+    let diy_url = diy["url"].as_str().unwrap();
+    let diy_tok = diy_url.split("diy_token=").nth(1).unwrap().split('&').next().unwrap();
+    let direct = evuios_daemon::car_skin::handle_phone_upload(&w.core, "car_wrap", Some(diy_tok), true, png.clone()).unwrap();
+    assert_eq!(direct["applied"], true, "{direct}");
+    assert_eq!(direct["staged"], false, "{direct}");
+    // Switching slot pill on phone.html (e.g. car_wrap -> car_plate) within the same 15-min workshop session also auto-applies cleanly!
+    let direct_plate = evuios_daemon::car_skin::handle_phone_upload(&w.core, "car_plate", Some(diy_tok), true, png.clone()).unwrap();
+    assert_eq!(direct_plate["applied"], true, "{direct_plate}");
+    let v_direct = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_direct["active_assets"]["car_wrap"], true);
+    assert_eq!(v_direct["active_assets"]["car_plate"], true);
+
+    // 7. C3 Tesla app-drawer icon reconcile idempotence (second reconcile repairs 0 items with custom launcher_titles).
+    let drawer_root = w.root.join("car/run/appstore/merged-webapps");
+    std::fs::create_dir_all(&drawer_root).unwrap();
+    let rec1 = evuios_daemon::launcher::reconcile_in(&w.core, &[drawer_root.as_path()]);
+    assert_eq!(rec1.writable_roots, 1, "{rec1:?}");
+    assert_eq!(rec1.expected, 1, "{rec1:?}");
+    assert_eq!(rec1.repaired.len(), 1, "{rec1:?}");
+    assert_eq!(rec1.intact, 1, "{rec1:?}");
+    let webapp_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(drawer_root.join(DEMO).join("webapp.json")).unwrap()).unwrap();
+    assert_eq!(webapp_json[DEMO]["title"], "我的极客工具");
+
+    let rec2 = evuios_daemon::launcher::reconcile_in(&w.core, &[drawer_root.as_path()]);
+    assert!(rec2.repaired.is_empty(), "second reconcile must not loop: {rec2:?}");
+    assert_eq!(rec2.intact, rec2.expected, "{rec2:?}");
+}

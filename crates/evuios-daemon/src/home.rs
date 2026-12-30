@@ -98,9 +98,18 @@ pub fn list(core: &Core, icon: impl Fn(&str, &str) -> Option<String>) -> Value {
     let playing = core.sessions.playing();
     let app = |a: &evuios_apps::InstalledApp| {
         let m = a.manifest();
-        json!({"app_id": m.app_id, "name": m.name, "version": m.version, "summary": m.summary, "category": m.category, "icon": icon(&m.app_id, &m.version),
-            "has_ui": m.ui.is_some(), "theme_only": m.theme.is_some() && m.ui.is_none(), "update": core.sources.update_for(a).map(|o| o.entry.manifest.version),
-            "playing": playing.contains(&m.app_id), "removable": store::why_it_stays(core, &m.app_id).is_none()})
+        let tags = m
+            .appearance
+            .as_ref()
+            .map_or_else(|| if m.theme.is_some() { vec!["theme"] } else { vec![] }, |ap| ap.tags(m.theme.is_some()));
+        let mut v = json!({"app_id": m.app_id, "name": m.name, "version": m.version, "summary": m.summary, "category": m.category, "icon": icon(&m.app_id, &m.version),
+            "has_ui": m.ui.is_some(), "theme_only": m.is_theme_only(),
+            "update": core.sources.update_for(a).map(|o| o.entry.manifest.version),
+            "playing": playing.contains(&m.app_id), "removable": store::why_it_stays(core, &m.app_id).is_none()});
+        if !tags.is_empty() {
+            v["appearance_tags"] = json!(tags);
+        }
+        v
     };
     let apps: Vec<Value> = core
         .apps

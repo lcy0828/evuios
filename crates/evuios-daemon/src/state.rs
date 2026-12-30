@@ -94,14 +94,60 @@ pub enum StatusBarAnchor {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct PowerBarConfig {
+    /// Classic 2–4px top-edge dynamic Power & Regen energy bar (touch-transparent via XShape).
+    pub enabled: bool,
+    pub height_px: u8,
+    /// `"top_edge"` (`y = 0`) or `"below_bar"` (`y = 42`).
+    pub position: String,
+    /// Show subtle breathing green progress bar along the top edge while parked and charging.
+    pub show_charge_pulse: bool,
+}
+
+impl Default for PowerBarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            height_px: 3,
+            position: "top_edge".into(),
+            show_charge_pulse: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HudWidgetConfig {
+    /// `"tires"`, `"power_battery"`, or `"climate_nav"`.
+    pub id: String,
+    pub enabled: bool,
+    /// Safe symbiotic dock anchor: `"bottom_right"`, `"top_right"`, or `"bottom_left"`.
+    /// Never allowed inside the speed/gear/telltale safety keep-out zone.
+    pub anchor: String,
+}
+
+pub fn default_hud_widgets() -> Vec<HudWidgetConfig> {
+    vec![
+        HudWidgetConfig { id: "tires".into(), enabled: false, anchor: "bottom_left".into() },
+        HudWidgetConfig { id: "power_battery".into(), enabled: false, anchor: "bottom_right".into() },
+        HudWidgetConfig { id: "climate_nav".into(), enabled: false, anchor: "top_right".into() },
+    ]
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StatusBarConfig {
     pub enabled: bool,
     /// One-tap privacy hide without stopping background apps or services.
     pub hidden: bool,
+    /// One-tap Service/Valet clean mode: hides all L1 overlays & temporarily suspends L3/L4 visual mounts
+    /// while keeping all owner customization configs intact.
+    pub stealth_clean_mode: bool,
     pub style: StatusBarStyle,
     pub position: StatusBarAnchor,
     /// Horizontal fine-tuning in pixels (`-360..=360`).
     pub offset_x: i16,
+    /// Compact capsule spacing for higher HUD density.
+    pub compact: bool,
     /// Probe OEM top-bar occupancy and shift clear of dynamic OEM icons.
     pub auto_avoid: bool,
     /// Auto-hide when fullscreen media/games or `screen.fill(true)` is active.
@@ -116,6 +162,12 @@ pub struct StatusBarConfig {
     pub long_press_action: String,
     /// Individual item or app IDs hidden from the top bar for privacy.
     pub hidden_items: BTreeSet<String>,
+    /// Owner-defined capsule ordering (unlisted items append in canonical order).
+    pub item_order: Vec<String>,
+    /// Classic dynamic Power & Regen bar configuration.
+    pub power_bar: PowerBarConfig,
+    /// Symbiotic floating HUD micro-cards on the native car screen.
+    pub widgets: Vec<HudWidgetConfig>,
 }
 
 impl Default for StatusBarConfig {
@@ -123,9 +175,11 @@ impl Default for StatusBarConfig {
         Self {
             enabled: true,
             hidden: false,
+            stealth_clean_mode: false,
             style: StatusBarStyle::Native,
             position: StatusBarAnchor::Auto,
             offset_x: 0,
+            compact: false,
             auto_avoid: true,
             hide_in_fullscreen: true,
             hide_when_locked: true,
@@ -133,6 +187,109 @@ impl Default for StatusBarConfig {
             show_hud_sys: false,
             long_press_action: "open_home".into(),
             hidden_items: BTreeSet::new(),
+            item_order: Vec::new(),
+            power_bar: PowerBarConfig::default(),
+            widgets: default_hud_widgets(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreensaverConfig {
+    pub enabled: bool,
+    /// `"minimal_clock"`, `"energy_gauge"`, or `"car_stage"`.
+    pub style: String,
+    /// Idle minutes in Park before auto-entering screensaver (`0` = manual / charging only).
+    pub auto_idle_minutes: u8,
+    /// Automatically enter screensaver when parked and actively charging (after 1 min idle).
+    pub auto_when_charging: bool,
+}
+
+impl Default for ScreensaverConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: "car_stage".into(),
+            auto_idle_minutes: 0,
+            auto_when_charging: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiViewTweak {
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub offset_x: i16,
+    #[serde(default)]
+    pub offset_y: i16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    /// `"theme"` (default), `"custom"` (uploaded wallpaper), or `"package:<app_id>"`.
+    pub wallpaper_source: String,
+    /// Darkening / contrast overlay over custom wallpaper (`0..=90`).
+    pub dim_percent: u8,
+    /// Optional custom primary accent hex (`#RRGGBB`).
+    pub accent_override: Option<String>,
+    /// Card background opacity (`55..=100`).
+    pub card_opacity_percent: u8,
+    /// `"theme"`, `"sharp"`, `"tesla"`, or `"pill"`.
+    pub radius_preset: String,
+    /// Home app grid density (`4`, `5`, or `6` columns).
+    pub grid_columns: u8,
+    /// Ordered dashboard status cards shown on EvuiOS Home (`hotspot`, `car`, `tires`, `sentry`, `lv_system`, `climate`).
+    pub dashboard_cards: Vec<String>,
+    /// Standby / charging full-screen screensaver preferences.
+    pub screensaver: ScreensaverConfig,
+    /// Owner preference when applying skins that require `QtCar` UI reload:
+    /// `"confirm_immediate"` (default: prompt owner & reload immediately ~3-5s black screen)
+    /// or `"defer_until_sleep"` (apply silently in background during next locked sleep).
+    pub reload_policy: String,
+    /// True when mounted font/model changes are queued for silent reload upon locked sleep.
+    pub pending_sleep_reload: bool,
+    /// Mix-and-match active source (`None` = OEM default, `Some("custom")` = uploaded, `Some("<app_id>")` = store package).
+    pub car_wrap_source: Option<String>,
+    pub car_plate_source: Option<String>,
+    /// `None` = OEM default, `Some("oem:<variant>")` = OEM variant swap, `Some("<app_id>")` = store 3D car model pack.
+    pub car_model_source: Option<String>,
+    pub font_source: Option<String>,
+    pub lock_chime_source: Option<String>,
+    /// Custom 3D stage base paint hex (`#RRGGBB`) & wheel style when no wrap overrides it.
+    pub preview_paint_hex: String,
+    pub preview_wheel_style: String,
+    /// Per-app custom display title in the car's app drawer (`app_id -> custom_title`).
+    pub launcher_titles: BTreeMap<String, String>,
+    /// Non-safety `QtCar` `DisplayView` layout tweaks (`view_name -> tweak`).
+    pub ui_tweaks: BTreeMap<String, UiViewTweak>,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            wallpaper_source: "theme".into(),
+            dim_percent: 45,
+            accent_override: None,
+            card_opacity_percent: 100,
+            radius_preset: "theme".into(),
+            grid_columns: 5,
+            dashboard_cards: vec!["hotspot".into(), "car".into(), "tires".into(), "sentry".into()],
+            screensaver: ScreensaverConfig::default(),
+            reload_policy: "confirm_immediate".into(),
+            pending_sleep_reload: false,
+            car_wrap_source: None,
+            car_plate_source: None,
+            car_model_source: None,
+            font_source: None,
+            lock_chime_source: None,
+            preview_paint_hex: "#e2e8f0".into(),
+            preview_wheel_style: "uberturbine".into(),
+            launcher_titles: BTreeMap::new(),
+            ui_tweaks: BTreeMap::new(),
         }
     }
 }
@@ -166,6 +323,7 @@ pub struct Settings {
     pub theme: String,
     pub theme_follows_day_night: bool,
     pub statusbar: StatusBarConfig,
+    pub appearance: AppearanceConfig,
     pub developer_mode: bool,
     /// Unlock writing `Critical` raw vehicle signals (steering, brakes, gear, autopilot, auth)
     /// on the car screen while parked, with mandatory per-write red confirmation.
@@ -206,6 +364,7 @@ impl Default for Settings {
             theme: "theme.evui-projection".into(),
             theme_follows_day_night: false,
             statusbar: StatusBarConfig::default(),
+            appearance: AppearanceConfig::default(),
             developer_mode: false,
             allow_critical_raw_write: false,
             maintenance: false,
@@ -249,6 +408,22 @@ impl Settings {
         self.withdrawn.remove(app_id);
         self.denied_vehicle_signals.remove(app_id);
         self.launcher_icons.remove(app_id);
+        self.appearance.launcher_titles.remove(app_id);
+        if self.appearance.wallpaper_source == format!("package:{app_id}") || self.appearance.wallpaper_source == app_id {
+            self.appearance.wallpaper_source = "theme".into();
+        }
+        for slot in [
+            &mut self.appearance.car_wrap_source,
+            &mut self.appearance.car_plate_source,
+            &mut self.appearance.car_model_source,
+            &mut self.appearance.font_source,
+            &mut self.appearance.lock_chime_source,
+        ] {
+            slot.take_if(|s| s == app_id || s == &format!("package:{app_id}"));
+        }
+        if self.theme == app_id {
+            self.theme = "theme.evui-projection".into();
+        }
         self.statusbar.hidden_items.remove(app_id);
         self.statusbar.hidden_items.remove(&format!("app:{app_id}"));
         self.home.take_if(|h| h == app_id);

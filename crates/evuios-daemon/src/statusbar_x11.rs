@@ -15,12 +15,14 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::statusbar::{BarItemView, PanelApp, PanelControl};
+use crate::statusbar::{BarItemView, HudWidgetView, PanelApp, PanelControl, PowerBarView};
 
 const BAR_Y: i16 = 8;
 const BAR_H: u16 = 44;
 const PANEL_Y: i16 = 60;
 const PANEL_W: u16 = 344;
+const WIDGET_W: u16 = 232;
+const WIDGET_H: u16 = 68;
 const LONG_PRESS: Duration = Duration::from_millis(600);
 
 // ---------------------------------------------------------------- protocol types from daemon
@@ -32,7 +34,11 @@ struct Snapshot {
     #[serde(default)]
     light: bool,
     #[serde(default)]
+    right_hand_drive: bool,
+    #[serde(default)]
     style: String,
+    #[serde(default)]
+    compact: bool,
     #[serde(default)]
     anchor: String,
     #[serde(default)]
@@ -43,6 +49,12 @@ struct Snapshot {
     long_press_action: String,
     #[serde(default)]
     bar_items: Vec<BarItemView>,
+    #[serde(default)]
+    power_bar: PowerBarView,
+    #[serde(default)]
+    widgets_visible: bool,
+    #[serde(default)]
+    widgets: Vec<HudWidgetView>,
     #[serde(default)]
     panel: PanelState,
 }
@@ -124,6 +136,63 @@ pub fn avoid_oem_icons(strip_bgra: &[u8], screen_w: u16, preferred_x: i16, bar_w
     preferred_x
 }
 
+/// Hardcoded driving safety keep-out zone protecting Tesla's primary speedometer, PRND gear rail,
+/// and warning telltale cluster (`0..580 x 0..240` on LHD, mirrored to top-right on RHD).
+pub fn safety_keepout_rect(screen_w: u16, right_hand_drive: bool) -> (i32, i32, i32, i32) {
+    let sw = i32::from(screen_w);
+    let kw = 580.min(sw / 2);
+    let kh = 240;
+    if right_hand_drive {
+        ((sw - kw).max(0), 0, kw, kh)
+    } else {
+        (0, 0, kw, kh)
+    }
+}
+
+pub fn overlaps_safety_keepout(x: i16, y: i16, w: u16, h: u16, screen_w: u16, right_hand_drive: bool) -> bool {
+    let (kx, ky, kw, kh) = safety_keepout_rect(screen_w, right_hand_drive);
+    let (x0, y0, x1, y1) = (i32::from(x), i32::from(y), i32::from(x) + i32::from(w), i32::from(y) + i32::from(h));
+    x0 < kx + kw && x1 > kx && y0 < ky + kh && y1 > ky
+}
+
+/// Compute safe symbiotic dock coordinates for floating HUD micro-cards, automatically mirroring
+/// between LHD and RHD vehicles, respecting Tesla's bottom Dock/HVAC bar (`104px`), and strictly
+/// avoiding [`safety_keepout_rect`].
+pub fn compute_widget_pos(
+    screen_w: u16,
+    screen_h: u16,
+    w: u16,
+    h: u16,
+    anchor: &str,
+    right_hand_drive: bool,
+    stack_idx: usize,
+) -> (i16, i16) {
+    let sw = i32::from(screen_w.max(800));
+    let sh = i32::from(screen_h.max(600));
+    let ww = i32::from(w);
+    let wh = i32::from(h);
+    let margin_x = 24;
+    let top_margin = 66;
+    let bottom_dock_margin = 108;
+    let step_y = wh + 12;
+
+    // Map side is right on LHD, left on RHD; SR visualization side is left on LHD, right on RHD.
+    let map_x = if right_hand_drive { margin_x } else { (sw - ww - margin_x).max(margin_x) };
+    let sr_x = if right_hand_drive { (sw - ww - margin_x).max(margin_x) } else { margin_x };
+
+    let (mut x, mut y) = match anchor {
+        "top_right" => (map_x, top_margin + (stack_idx as i32) * step_y),
+        "bottom_left" => (sr_x, sh - bottom_dock_margin - wh - (stack_idx as i32) * step_y),
+        _ => (map_x, sh - bottom_dock_margin - wh - (stack_idx as i32) * step_y),
+    };
+    x = x.clamp(12, (sw - ww - 12).max(12));
+    y = y.clamp(top_margin, (sh - bottom_dock_margin - wh).max(top_margin));
+    if overlaps_safety_keepout(x as i16, y as i16, w, h, screen_w, right_hand_drive) {
+        y = (248 + (stack_idx as i32) * step_y).min((sh - bottom_dock_margin - wh).max(248));
+    }
+    (x as i16, y as i16)
+}
+
 // ---------------------------------------------------------------- pure-Rust X11 wire client
 
 fn parse_display() -> (String, u32) {
@@ -197,10 +266,12 @@ struct X11Conn {
     next_id: u32,
     root: u32,
     screen_w: u16,
+    screen_h: u16,
     depth: u8,
     visual: u32,
     colormap: u32,
     has_alpha: bool,
+    shape_opcode: Option<u8>,
     max_req_bytes: usize,
     seq: u16,
     rx_buf: Vec<u8>,
@@ -208,7 +279,7 @@ struct X11Conn {
 }
 
 enum XPacket {
-    Reply { seq: u16, data: Vec<u8> },
+    Reply { seq: u16, head: [u8; 32], data: Vec<u8> },
     Error { seq: u16 },
     Event(XEvent),
     Other,
@@ -263,6 +334,7 @@ impl X11Conn {
         let root = u32_at(off);
         let default_cmap = u32_at(off + 4);
         let screen_w = u16_at(off + 20);
+        let screen_h = u16_at(off + 22);
         let root_visual = u32_at(off + 32);
         let root_depth = body[off + 38];
         let num_depths = usize::from(body[off + 39]);
@@ -297,11 +369,13 @@ impl X11Conn {
             next_id: 1,
             root,
             screen_w,
+            screen_h,
             depth: if argb_visual.is_some() { 32 } else { root_depth },
             visual: argb_visual.unwrap_or(root_visual),
             colormap: default_cmap,
             has_alpha: argb_visual.is_some(),
-            max_req_bytes: (max_req_len.max(1024) * 4).min(262_144),
+            shape_opcode: None,
+            max_req_bytes: (max_req_len.max(1024) * 4).min(262_140),
             seq: 0,
             rx_buf: Vec::with_capacity(16384),
             pending_events: std::collections::VecDeque::new(),
@@ -311,7 +385,54 @@ impl X11Conn {
             conn.create_colormap(cmap, conn.root, conn.visual)?;
             conn.colormap = cmap;
         }
+        conn.shape_opcode = conn.query_shape_extension();
         Ok(conn)
+    }
+
+    /// Query X11 `SHAPE` extension opcode so passive HUD overlays can declare an empty `ShapeInput`
+    /// region (100% touch-transparent to `QtCar` underneath).
+    fn query_shape_extension(&mut self) -> Option<u8> {
+        let mut req = [0u8; 16];
+        req[0] = 98; // QueryExtension
+        req[2..4].copy_from_slice(&4u16.to_le_bytes());
+        req[4..6].copy_from_slice(&5u16.to_le_bytes());
+        req[8..13].copy_from_slice(b"SHAPE");
+        self.send(&req).ok()?;
+        let target_seq = self.seq;
+        let _ = self.sock.set_nonblocking(false);
+        let _ = self.sock.set_read_timeout(Some(Duration::from_millis(80)));
+        let deadline = Instant::now() + Duration::from_millis(80);
+        let mut out = None;
+        let mut done = false;
+        let mut scratch = [0u8; 1024];
+        loop {
+            while let Some(pkt) = self.parse_next_packet() {
+                match pkt {
+                    XPacket::Reply { seq, head, .. } if seq == target_seq => {
+                        if head[8] != 0 {
+                            out = Some(head[9]);
+                        }
+                        done = true;
+                        break;
+                    }
+                    XPacket::Error { seq } if seq == target_seq => {
+                        done = true;
+                        break;
+                    }
+                    XPacket::Event(ev) => self.pending_events.push_back(ev),
+                    _ => {}
+                }
+            }
+            if done || Instant::now() >= deadline {
+                break;
+            }
+            match self.sock.read(&mut scratch) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => self.rx_buf.extend_from_slice(&scratch[..n]),
+            }
+        }
+        let _ = self.sock.set_read_timeout(None);
+        out
     }
 
     fn alloc_id(&mut self) -> u32 {
@@ -361,6 +482,47 @@ impl X11Conn {
         b.extend_from_slice(&event_mask.to_le_bytes());
         b.extend_from_slice(&self.colormap.to_le_bytes());
         self.send(&b)?;
+        Ok(wid)
+    }
+
+    /// Create a touch-transparent (`ShapeInput = empty`) `override_redirect` HUD overlay window.
+    fn create_passive_window(&mut self, x: i16, y: i16, w: u16, h: u16) -> std::io::Result<u32> {
+        let wid = self.alloc_id();
+        let mask: u32 = 0x0002 | 0x0008 | 0x0200 | 0x0800 | 0x2000;
+        let event_mask: u32 = 0x0000_8000; // Exposure only — never grab pointer/touch input
+        let mut b = Vec::with_capacity(52);
+        b.push(1); // CreateWindow
+        b.push(self.depth);
+        b.extend_from_slice(&13u16.to_le_bytes());
+        b.extend_from_slice(&wid.to_le_bytes());
+        b.extend_from_slice(&self.root.to_le_bytes());
+        b.extend_from_slice(&x.to_le_bytes());
+        b.extend_from_slice(&y.to_le_bytes());
+        b.extend_from_slice(&w.max(1).to_le_bytes());
+        b.extend_from_slice(&h.max(1).to_le_bytes());
+        b.extend_from_slice(&0u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&self.visual.to_le_bytes());
+        b.extend_from_slice(&mask.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&event_mask.to_le_bytes());
+        b.extend_from_slice(&self.colormap.to_le_bytes());
+        self.send(&b)?;
+        if let Some(op) = self.shape_opcode {
+            // ShapeRectangles (minor=1): ShapeSet(0) on ShapeInput(2) with 0 rectangles = full touch passthrough.
+            let mut sb = [0u8; 16];
+            sb[0] = op;
+            sb[1] = 1; // ShapeRectangles minor opcode
+            sb[2..4].copy_from_slice(&4u16.to_le_bytes());
+            sb[4] = 0; // ShapeSet
+            sb[5] = 2; // ShapeInput
+            sb[6] = 0; // Unsorted
+            sb[7] = 0;
+            sb[8..12].copy_from_slice(&wid.to_le_bytes());
+            let _ = self.send(&sb);
+        }
         Ok(wid)
     }
 
@@ -449,9 +611,11 @@ impl X11Conn {
                 return None;
             }
             let seq = u16::from_le_bytes([self.rx_buf[2], self.rx_buf[3]]);
+            let mut head = [0u8; 32];
+            head.copy_from_slice(&self.rx_buf[..32]);
             let data = if kind == 1 { self.rx_buf[32..total].to_vec() } else { Vec::new() };
             self.rx_buf.drain(..total);
-            return Some(if kind == 1 { XPacket::Reply { seq, data } } else { XPacket::Other });
+            return Some(if kind == 1 { XPacket::Reply { seq, head, data } } else { XPacket::Other });
         }
         let mut pkt = [0u8; 32];
         pkt.copy_from_slice(&self.rx_buf[..32]);
@@ -500,7 +664,7 @@ impl X11Conn {
         loop {
             while let Some(pkt) = self.parse_next_packet() {
                 match pkt {
-                    XPacket::Reply { seq, data } if seq == target_seq => {
+                    XPacket::Reply { seq, data, .. } if seq == target_seq => {
                         out = Some(data);
                         done = true;
                         break;
@@ -712,6 +876,8 @@ fn ascii_glyph(ch: char) -> [u8; 7] {
         ':' => [0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000],
         '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
         '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        '·' => [0b00000, 0b00000, 0b00000, 0b01100, 0b01100, 0b00000, 0b00000],
         '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
         '°' => [0b01100, 0b10010, 0b01100, 0b00000, 0b00000, 0b00000, 0b00000],
         'A' | 'a' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
@@ -723,12 +889,14 @@ fn ascii_glyph(ch: char) -> [u8; 7] {
         'G' | 'g' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
         'H' | 'h' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
         'I' | 'i' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' | 'j' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
         'K' | 'k' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
         'L' | 'l' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
         'M' | 'm' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
         'N' | 'n' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
         'O' | 'o' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
         'P' | 'p' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' | 'q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
         'R' | 'r' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
         'S' | 's' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
         'T' | 't' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
@@ -737,6 +905,7 @@ fn ascii_glyph(ch: char) -> [u8; 7] {
         'W' | 'w' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
         'X' | 'x' => [0b10001, 0b01010, 0b00100, 0b00100, 0b01010, 0b10001, 0b10001],
         'Y' | 'y' => [0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' | 'z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
         _ => [0; 7],
     }
 }
@@ -858,7 +1027,7 @@ impl TtfFace {
                     let start = be32(&self.data, g)?;
                     let end = be32(&self.data, g + 4)?;
                     if cp >= start && cp <= end {
-                        let gid = be32(&self.data, g + 8)? + (cp - start);
+                        let gid = be32(&self.data, g + 8)?.checked_add(cp - start)?;
                         return u16::try_from(gid).ok();
                     }
                 }
@@ -923,9 +1092,13 @@ impl TtfFace {
         let nc = ncontours as usize;
         let mut ends = Vec::with_capacity(nc);
         for i in 0..nc {
-            ends.push(usize::from(be16(&self.data, off + 10 + i * 2)?));
+            let e = usize::from(be16(&self.data, off + 10 + i * 2)?);
+            if ends.last().is_some_and(|&prev| e <= prev) {
+                return None;
+            }
+            ends.push(e);
         }
-        let npts = ends.last().copied()? + 1;
+        let npts = ends.last().copied()?.checked_add(1)?;
         let ins_len = usize::from(be16(&self.data, off + 10 + nc * 2)?);
         let mut p = off + 12 + nc * 2 + ins_len;
         let mut flags = Vec::with_capacity(npts);
@@ -1066,7 +1239,9 @@ impl FontEngine {
                 x += i32::from(px_size) / 3;
                 continue;
             }
-            if !tabular
+            let mask = ascii_glyph(ch);
+            let use_ttf = !tabular || mask == [0; 7];
+            if use_ttf
                 && let Some(ttf) = &mut self.ttf
                 && let Some(g) = ttf.rasterize(ch, px_size)
             {
@@ -1086,7 +1261,6 @@ impl FontEngine {
             // Crisp built-in 5x7 tabular bitmap fallback (guaranteed fixed advance for digits).
             let scale = (i32::from(px_size) / 8).clamp(1, 3);
             let top = baseline_y - scale * 7;
-            let mask = ascii_glyph(ch);
             for (row, bits) in mask.iter().enumerate() {
                 for col in 0..5 {
                     if bits & (1 << (4 - col)) != 0 {
@@ -1117,8 +1291,8 @@ fn tone_color(tone: &str, light: bool) -> Rgba {
 
 fn render_bar(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<(i16, i16, String)>) {
     let mut hits = Vec::new();
-    let gap = 6u16;
-    let pad = 6u16;
+    let gap = if snap.compact { 3u16 } else { 6u16 };
+    let pad = if snap.compact { 4u16 } else { 6u16 };
     let total_w: u16 = snap.bar_items.iter().map(|i| i.min_width_px).sum::<u16>()
         + gap * snap.bar_items.len().saturating_sub(1) as u16
         + pad * 2;
@@ -1177,6 +1351,71 @@ fn render_bar(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<(i16, i16
         x += w + i32::from(gap);
     }
     (c, hits)
+}
+
+/// Render Tesla-classic top-edge dynamic Power & Regen bar (bidirectional sqrt-response curve).
+fn render_power_bar(screen_w: u16, height_px: u8, kw: f32, charging: bool, soc_percent: u8, light: bool) -> Canvas {
+    let w = screen_w.max(320);
+    let h = u16::from(height_px.clamp(2, 6));
+    let mut c = Canvas::new(w, h);
+    let track = if light { Rgba(15, 23, 42, 30) } else { Rgba(255, 255, 255, 26) };
+    c.fill_round_rect(0.0, 0.0, f32::from(w), f32::from(h), 0.0, track);
+
+    let mid = i32::from(w) / 2;
+    let half = (i32::from(w) / 2 - 4).max(1) as f32;
+
+    if kw.abs() <= 0.35 && charging {
+        let fill_w = (f32::from(w) * (f32::from(soc_percent.min(100)) / 100.0)).round().max(4.0);
+        c.fill_round_rect(0.0, 0.0, fill_w, f32::from(h), 0.0, Rgba(16, 185, 129, 225));
+        return c;
+    }
+
+    if kw > 0.35 {
+        let frac = (kw / 180.0).clamp(0.0, 1.0).sqrt();
+        let bar_len = (half * frac).round().max(2.0);
+        let base = if light { Rgba(37, 99, 235, 240) } else { Rgba(96, 165, 250, 245) };
+        c.fill_round_rect(mid as f32, 0.0, bar_len, f32::from(h), 0.0, base);
+        if bar_len > 10.0 {
+            let tip = if light { Rgba(29, 78, 216, 255) } else { Rgba(219, 234, 254, 255) };
+            c.fill_round_rect(mid as f32 + bar_len - 8.0, 0.0, 8.0, f32::from(h), 0.0, tip);
+        }
+    } else if kw < -0.35 {
+        let frac = ((-kw) / 75.0).clamp(0.0, 1.0).sqrt();
+        let bar_len = (half * frac).round().max(2.0);
+        let x0 = (mid as f32 - bar_len).max(0.0);
+        c.fill_round_rect(x0, 0.0, bar_len, f32::from(h), 0.0, Rgba(16, 185, 129, 245));
+        if bar_len > 10.0 {
+            c.fill_round_rect(x0, 0.0, 8.0, f32::from(h), 0.0, Rgba(110, 231, 183, 255));
+        }
+    }
+
+    // Center origin tick.
+    let tick = if light { Rgba(15, 23, 42, 120) } else { Rgba(255, 255, 255, 140) };
+    c.fill_round_rect((mid - 1) as f32, 0.0, 2.0, f32::from(h), 0.0, tick);
+    c
+}
+
+/// Render one symbiotic floating HUD micro-card aligned to Tesla V12 day/night palette.
+fn render_hud_widget(w: &HudWidgetView, light: bool, fonts: &mut FontEngine) -> Canvas {
+    let mut c = Canvas::new(WIDGET_W, WIDGET_H);
+    let bg = if light { Rgba(248, 250, 253, 226) } else { Rgba(20, 24, 31, 218) };
+    let bd = if light { Rgba(15, 23, 42, 26) } else { Rgba(255, 255, 255, 32) };
+    let fg = if light { Rgba(15, 23, 42, 245) } else { Rgba(241, 245, 249, 245) };
+    let muted = if light { Rgba(100, 116, 139, 240) } else { Rgba(148, 163, 184, 235) };
+
+    c.fill_round_rect(1.0, 1.0, f32::from(WIDGET_W - 2), f32::from(WIDGET_H - 2), 14.0, bg);
+    c.stroke_round_rect([1.0, 1.0, f32::from(WIDGET_W - 2), f32::from(WIDGET_H - 2)], 14.0, 1.0, bd);
+
+    let dot_col = tone_color(&w.tone, light);
+    c.fill_circle(14.0, 16.0, 3.5, dot_col);
+    fonts.draw_text(&mut c, &w.title, (23, 20), 11, false, muted);
+
+    for (idx, [k, v]) in w.lines.iter().take(2).enumerate() {
+        let by = 39 + (idx as i32) * 18;
+        fonts.draw_text(&mut c, k, (12, by), 11, false, muted);
+        fonts.draw_text(&mut c, v, (98, by), 12, true, fg);
+    }
+    c
 }
 
 #[derive(Clone, Debug)]
@@ -1286,15 +1525,32 @@ pub fn run(args: &[String]) -> i32 {
 
     let Ok(bar_win) = x11.create_overlay_window(1000, BAR_Y, 120, BAR_H) else { return 1 };
     let Ok(panel_win) = x11.create_overlay_window(900, PANEL_Y, PANEL_W, 200) else { return 1 };
+    let Ok(pbar_win) = x11.create_passive_window(0, 0, x11.screen_w, 3) else { return 1 };
+    let mut widget_wins: [u32; 3] = [0; 3];
+    for slot in &mut widget_wins {
+        let Ok(wid) = x11.create_passive_window(1600, 900, WIDGET_W, WIDGET_H) else { return 1 };
+        *slot = wid;
+    }
     let Ok(bar_gc) = x11.create_gc(bar_win) else { return 1 };
     let Ok(panel_gc) = x11.create_gc(panel_win) else { return 1 };
+    let Ok(pbar_gc) = x11.create_gc(pbar_win) else { return 1 };
+    let Ok(widget_gc) = x11.create_gc(widget_wins[0]) else { return 1 };
 
     let mut fonts = FontEngine::new();
     let mut snap = Snapshot::default();
     let mut bar_mapped = false;
+    let mut pbar_mapped = false;
+    let mut widget_mapped = [false; 3];
     let mut panel_open = false;
     let mut panel_touched = Instant::now();
     let mut bar_canvas = Canvas::new(120, BAR_H);
+    let mut pbar_canvas = Canvas::new(x11.screen_w.max(320), 3);
+    let mut widget_canvases = [
+        Canvas::new(WIDGET_W, WIDGET_H),
+        Canvas::new(WIDGET_W, WIDGET_H),
+        Canvas::new(WIDGET_W, WIDGET_H),
+    ];
+    let mut displayed_kw: f32 = 0.0;
     let mut bar_hits: Vec<(i16, i16, String)> = Vec::new();
     let mut panel_canvas = Canvas::new(PANEL_W, 120);
     let mut panel_hits: Vec<PanelHit> = Vec::new();
@@ -1303,23 +1559,25 @@ pub fn run(args: &[String]) -> i32 {
     let mut line_buf = String::new();
 
     let send_action = |wr: &mut UnixStream, action: &str, arg: Option<&str>| {
-        let msg = match arg {
-            Some(a) => format!("{{\"action\":\"{action}\",\"arg\":\"{a}\"}}\n"),
-            None => format!("{{\"action\":\"{action}\"}}\n"),
+        let mut msg = match arg {
+            Some(a) => serde_json::to_vec(&serde_json::json!({"action": action, "arg": a})).unwrap_or_default(),
+            None => serde_json::to_vec(&serde_json::json!({"action": action})).unwrap_or_default(),
         };
-        let _ = wr.write_all(msg.as_bytes());
+        msg.push(b'\n');
+        let _ = wr.write_all(&msg);
     };
 
     loop {
         // Compute tight poll timeout (infinite when idle, exact ms when holding long-press or driving panel auto-close).
-        let mut timeout_ms: i32 = -1;
+        let power_animating = snap.power_bar.visible && (snap.power_bar.power_kw - displayed_kw).abs() > 0.35;
+        let mut timeout_ms: i32 = if power_animating { 40 } else { -1 };
         if let Some((at, _)) = press {
             let rem = LONG_PRESS.saturating_sub(at.elapsed()).as_millis() as i32;
-            timeout_ms = rem.max(10);
+            timeout_ms = if timeout_ms < 0 { rem.max(10) } else { timeout_ms.min(rem.max(10)) };
         } else if panel_open && snap.panel.driving && snap.panel.auto_close_s > 0 {
             let lim = Duration::from_secs(snap.panel.auto_close_s);
             let rem = lim.saturating_sub(panel_touched.elapsed()).as_millis() as i32;
-            timeout_ms = rem.max(50);
+            timeout_ms = if timeout_ms < 0 { rem.max(50) } else { timeout_ms.min(rem.max(50)) };
         }
 
         let mut fds = [
@@ -1431,6 +1689,73 @@ pub fn run(args: &[String]) -> i32 {
                     let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
                 }
             }
+
+            // Update symbiotic floating HUD micro-cards.
+            let active_widgets = if snap.widgets_visible { snap.widgets.len().min(3) } else { 0 };
+            let mut anchor_counts: HashMap<&str, usize> = HashMap::new();
+            for i in 0..3 {
+                if i < active_widgets {
+                    let w = &snap.widgets[i];
+                    let stack = *anchor_counts.entry(w.anchor.as_str()).and_modify(|n| *n += 1).or_insert(0);
+                    widget_canvases[i] = render_hud_widget(w, snap.light, &mut fonts);
+                    let (wx, wy) = compute_widget_pos(
+                        x11.screen_w,
+                        x11.screen_h,
+                        WIDGET_W,
+                        WIDGET_H,
+                        &w.anchor,
+                        snap.right_hand_drive,
+                        stack,
+                    );
+                    let _ = x11.configure(widget_wins[i], wx, wy, WIDGET_W, WIDGET_H);
+                    if !widget_mapped[i] {
+                        let _ = x11.map(widget_wins[i]);
+                        widget_mapped[i] = true;
+                    }
+                    let _ = x11.put_image(widget_wins[i], widget_gc, &widget_canvases[i]);
+                } else if widget_mapped[i] {
+                    widget_mapped[i] = false;
+                    let _ = x11.unmap(widget_wins[i]);
+                }
+            }
+        }
+
+        // Smooth 25fps EMA interpolation for the top-edge Power & Regen bar (returns to 0% CPU poll(-1) once settled).
+        if !snap.power_bar.visible {
+            displayed_kw = 0.0;
+            if pbar_mapped {
+                pbar_mapped = false;
+                let _ = x11.unmap(pbar_win);
+            }
+        } else {
+            let delta = snap.power_bar.power_kw - displayed_kw;
+            let step_needed = redraw || delta.abs() > 0.35;
+            if delta.abs() > 0.35 {
+                displayed_kw += delta * 0.34;
+                if (snap.power_bar.power_kw - displayed_kw).abs() <= 0.35 {
+                    displayed_kw = snap.power_bar.power_kw;
+                }
+            } else {
+                displayed_kw = snap.power_bar.power_kw;
+            }
+            if step_needed {
+                let py = if matches!(snap.power_bar.position.as_str(), "below_bar" | "below_topbar") { 46i16 } else { 0i16 };
+                let ph = u16::from(snap.power_bar.height_px.clamp(2, 6));
+                pbar_canvas = render_power_bar(
+                    x11.screen_w,
+                    snap.power_bar.height_px,
+                    displayed_kw,
+                    snap.power_bar.charging,
+                    snap.power_bar.soc_percent,
+                    snap.light,
+                );
+                let _ = x11.configure(pbar_win, 0, py, pbar_canvas.w, ph);
+                if !pbar_mapped {
+                    let _ = x11.map(pbar_win);
+                    pbar_mapped = true;
+                }
+                let _ = x11.put_image(pbar_win, pbar_gc, &pbar_canvas);
+            }
         }
 
         // 2. Process X11 events.
@@ -1448,6 +1773,16 @@ pub fn run(args: &[String]) -> i32 {
                     }
                     XEvent::Expose(w) if w == panel_win && panel_open => {
                         let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                    }
+                    XEvent::Expose(w) if w == pbar_win && pbar_mapped => {
+                        let _ = x11.put_image(pbar_win, pbar_gc, &pbar_canvas);
+                    }
+                    XEvent::Expose(w) if widget_wins.contains(&w) => {
+                        if let Some(idx) = widget_wins.iter().position(|&id| id == w)
+                            && widget_mapped[idx]
+                        {
+                            let _ = x11.put_image(widget_wins[idx], widget_gc, &widget_canvases[idx]);
+                        }
                     }
                     XEvent::ButtonPress { win, x } if win == bar_win => {
                         press = Some((Instant::now(), x));
@@ -1592,5 +1927,94 @@ mod tests {
         let (panel, phits) = render_panel(&snap, &mut fonts);
         assert_eq!(phits.len(), 2);
         assert!(panel.px.iter().any(|&b| b > 0));
+
+        // Verify Power & Regen bar and symbiotic HUD widget rasterization + mandatory safety keep-out zone.
+        let pbar_out = render_power_bar(1920, 3, 64.0, false, 72, false);
+        let pbar_regen = render_power_bar(1920, 3, -38.0, false, 72, false);
+        assert!(pbar_out.px.iter().any(|&b| b > 180));
+        assert!(pbar_regen.px.iter().any(|&b| b > 180));
+
+        let w_card = render_hud_widget(
+            &HudWidgetView {
+                id: "tires".into(),
+                title: "四轮胎压 (bar)".into(),
+                anchor: "bottom_left".into(),
+                tone: "ok".into(),
+                lines: vec![["左前 / 右前".into(), "2.90 · 2.90".into()]],
+            },
+            false,
+            &mut fonts,
+        );
+        assert!(w_card.px.iter().any(|&b| b > 0));
+
+        for rhd in [false, true] {
+            for anchor in ["bottom_right", "top_right", "bottom_left"] {
+                for stack in 0..3 {
+                    let (wx, wy) = compute_widget_pos(1920, 1200, WIDGET_W, WIDGET_H, anchor, rhd, stack);
+                    assert!(
+                        !overlaps_safety_keepout(wx, wy, WIDGET_W, WIDGET_H, 1920, rhd),
+                        "widget ({wx}, {wy}) overlapped safety keepout for anchor={anchor} rhd={rhd} stack={stack}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ttf_face_rejects_non_monotonic_contours_and_glyph_id_overflow_without_panic() {
+        // Construct a minimal 6-table sfnt (`head`, `hhea`, `loca`, `glyf`, `hmtx`, `cmap`) where:
+        // - glyph 'A' (0x41 -> gid 1) has non-monotonic endPtsOfContours = [500, 10]
+        // - glyph 'B' (0x42) maps to Format 12 startGlyphID = u32::MAX
+        let mut data = vec![0u8; 1024];
+        data[0..4].copy_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+        data[4..6].copy_from_slice(&6u16.to_be_bytes());
+        let tables: [(&[u8; 4], usize, usize); 6] = [
+            (b"cmap", 128, 80),
+            (b"glyf", 224, 128),
+            (b"head", 368, 64),
+            (b"hhea", 448, 40),
+            (b"hmtx", 512, 16),
+            (b"loca", 544, 16),
+        ];
+        for (i, (tag, off, len)) in tables.iter().enumerate() {
+            let r = 12 + i * 16;
+            data[r..r + 4].copy_from_slice(*tag);
+            data[r + 8..r + 12].copy_from_slice(&(*off as u32).to_be_bytes());
+            data[r + 12..r + 16].copy_from_slice(&(*len as u32).to_be_bytes());
+        }
+        // head: unitsPerEm = 1000 at +18, indexToLocFormat = 1 (long) at +50
+        data[368 + 18..368 + 20].copy_from_slice(&1000u16.to_be_bytes());
+        data[368 + 50..368 + 52].copy_from_slice(&1u16.to_be_bytes());
+        // hhea: numberOfHMetrics = 2 at +34
+        data[448 + 34..448 + 36].copy_from_slice(&2u16.to_be_bytes());
+        // hmtx: advanceWidth = 600 for gid 0 & 1
+        data[512..514].copy_from_slice(&600u16.to_be_bytes());
+        data[516..518].copy_from_slice(&600u16.to_be_bytes());
+        // loca (long): gid 0 -> [0..0], gid 1 -> [0..64]
+        data[544 + 4..544 + 8].copy_from_slice(&0u32.to_be_bytes());
+        data[544 + 8..544 + 12].copy_from_slice(&64u32.to_be_bytes());
+        // cmap at 128: Format 12 with 2 groups: (0x41..=0x41 -> gid 1) and (0x42..=0x45 -> u32::MAX)
+        data[128 + 2..128 + 4].copy_from_slice(&1u16.to_be_bytes());
+        data[128 + 4..128 + 6].copy_from_slice(&3u16.to_be_bytes());
+        data[128 + 6..128 + 8].copy_from_slice(&10u16.to_be_bytes());
+        data[128 + 8..128 + 12].copy_from_slice(&12u32.to_be_bytes());
+        let sub = 128 + 12;
+        data[sub..sub + 2].copy_from_slice(&12u16.to_be_bytes());
+        data[sub + 4..sub + 8].copy_from_slice(&40u32.to_be_bytes());
+        data[sub + 12..sub + 16].copy_from_slice(&2u32.to_be_bytes()); // ngroups = 2
+        data[sub + 16..sub + 20].copy_from_slice(&0x41u32.to_be_bytes());
+        data[sub + 20..sub + 24].copy_from_slice(&0x41u32.to_be_bytes());
+        data[sub + 24..sub + 28].copy_from_slice(&1u32.to_be_bytes());
+        data[sub + 28..sub + 32].copy_from_slice(&0x42u32.to_be_bytes());
+        data[sub + 32..sub + 36].copy_from_slice(&0x45u32.to_be_bytes());
+        data[sub + 36..sub + 40].copy_from_slice(&u32::MAX.to_be_bytes());
+        // glyf gid 1 at 224: numberOfContours = 2, endPtsOfContours = [500, 10] (non-monotonic!)
+        data[224..226].copy_from_slice(&2i16.to_be_bytes());
+        data[224 + 10..224 + 12].copy_from_slice(&500u16.to_be_bytes());
+        data[224 + 12..224 + 14].copy_from_slice(&10u16.to_be_bytes());
+
+        let mut face = TtfFace::parse(data).expect("valid top-level tables");
+        assert!(face.rasterize('A', 18).is_none(), "non-monotonic contour endpoints must return None safely");
+        assert!(face.glyph_id('C').is_none(), "u32::MAX + (cp - start) overflow must return None safely");
     }
 }

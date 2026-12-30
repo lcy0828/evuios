@@ -30,7 +30,10 @@ pub use crypto::{
 pub use manifest::{DrivingRule, MANIFEST_SCHEMA, Manifest, Module, PLUGIN_EVENTS, Setting, icon_png_path};
 pub use net::{APP_SITE_ZH, Site, Zone, app_site, as_http, is_like_app, is_public_dns_name, site_of, zone_of};
 pub use repo::{ICON_MAX, PlatformRelease, REPO_SCHEMA, RepoCatalog, RepoPackageEntry, Withdrawn};
-pub use theme::ThemeTokens;
+pub use theme::{
+    ALLOWED_OEM_VARIANTS, AppearanceSpec, CarFontSpec, CarModelSpec, CarSoundSpec, CarWrapSpec,
+    HudPresetSpec, MAX_CAR_MODEL_TRIANGLES, ThemeTokens,
+};
 
 /// The interface version this build of the platform offers. Only grows when something is removed or
 /// changes meaning; additions keep the number.

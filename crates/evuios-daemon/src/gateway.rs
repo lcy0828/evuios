@@ -466,6 +466,33 @@ async fn system_origin(s: &mut TcpStream, req: &Request, core: &Arc<Core>, way: 
         // On the car's own port, a phone needs no more than the link for this.
         return to_phone::serve(s, req, core).await;
     }
+    if req.is_get()
+        && let Some(slot) = path.strip_prefix("/appearance/asset/")
+    {
+        let c = core.clone();
+        let slot_owned = slot.to_owned();
+        let cache = if req.param("v").is_some() {
+            "Cache-Control: private, max-age=120\r\n"
+        } else {
+            "Cache-Control: private, no-cache\r\n"
+        };
+        if let Ok(Some((mime, bytes))) = tokio::task::spawn_blocking(move || crate::car_skin::read_active_asset(&c, &slot_owned)).await {
+            return http::send(s, "200 OK", &mime, cache, &bytes).await;
+        }
+        return not_found(s).await;
+    }
+    if req.is_get()
+        && let Some(rest) = path.strip_prefix("/appearance/pkg/")
+        && let Some((app_id, rel)) = rest.split_once('/')
+    {
+        let c = core.clone();
+        let app_owned = app_id.to_owned();
+        let rel_owned = rel.to_owned();
+        if let Ok(Some((mime, bytes))) = tokio::task::spawn_blocking(move || crate::car_skin::read_package_asset(&c, &app_owned, &rel_owned)).await {
+            return http::send(s, "200 OK", mime, "Cache-Control: max-age=60\r\n", &bytes).await;
+        }
+        return not_found(s).await;
+    }
     if !req.is_get() {
         return not_found(s).await;
     }
@@ -531,6 +558,17 @@ async fn owner(s: &mut TcpStream, req: &Request, core: &Arc<Core>, way: Way, ope
             let direct = req.header("x-evuios-direct").is_some() && (way == Way::Screen || core.cfg.dev);
             once(s, req, core, "upload", upload(req, core, direct)).await;
         }
+        ("POST", "/api/v2/system/appearance/upload") => {
+            let slot = req.param("slot").unwrap_or_default();
+            let body = req.body.clone();
+            let c = core.clone();
+            let (status, ans) = match tokio::task::spawn_blocking(move || crate::car_skin::save_uploaded_asset(&c, &slot, &body)).await {
+                Ok(Ok(r)) => (200, json!({"ok": true, "result": r})),
+                Ok(Err(m)) => (422, json!({"ok": false, "error": {"message": m}})),
+                Err(_) => (500, json!({"ok": false, "error": {"message": "内部错误"}})),
+            };
+            http::send_json(s, status, "", &ans).await;
+        }
         _ => not_found(s).await,
     }
 }
@@ -575,7 +613,7 @@ async fn upload(req: &Request, core: &Arc<Core>, direct: bool) -> (u16, Value) {
 
 // ---------------------------------------------------------------- phone and extension
 
-pub const PHONE_PAGE: &str = "X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\n";
+pub const PHONE_PAGE: &str = "X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; frame-ancestors 'none'\r\n";
 
 /// One thing an app asked for. The owner scanned this code for exactly that, and it works once.
 async fn phone_ask(s: &mut TcpStream, req: &Request, core: &Arc<Core>, key: &str) {
@@ -640,6 +678,28 @@ async fn link(s: &mut TcpStream, req: &Request, core: &Arc<Core>) {
     }
     if req.path == "/api/v2/phone/package" {
         return once(s, req, core, "package", upload(req, core, false)).await;
+    }
+    if req.path == "/api/v2/phone/appearance" {
+        let slot = req.param("slot").unwrap_or_default();
+        if !matches!(slot.as_str(), "wallpaper" | "car_wrap" | "car_plate" | "lock_chime" | "font") {
+            return http::send_json(s, 422, "", &json!({"error": {"message": "不支持从手机上传该类型资产"}})).await;
+        }
+        let diy_token = req.header("x-evuios-diy").map(str::to_owned);
+        let unlocked = screen_is_open(core);
+        let body = req.body.clone();
+        let c = core.clone();
+        let work = async move {
+            match tokio::task::spawn_blocking(move || {
+                crate::car_skin::handle_phone_upload(&c, &slot, diy_token.as_deref(), unlocked, body)
+            })
+            .await
+            {
+                Ok(Ok(r)) => (200, json!({"ok": true, "result": r})),
+                Ok(Err(m)) => (422, json!({"error": {"message": m}})),
+                Err(_) => (500, json!({"error": {"message": "内部错误"}})),
+            }
+        };
+        return once(s, req, core, "phone_appearance", work).await;
     }
     if req.path != "/api/v2/phone/send" {
         return not_found(s).await;

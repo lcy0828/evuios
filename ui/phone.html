@@ -4,42 +4,79 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>发送到车机</title>
+<title>发送到车机 · 外观 DIY 工作台</title>
 <style>
   :root { color-scheme: light dark; --bg: #f3f5f8; --card: #fff; --text: #0f172a; --muted: #64748b; --line: rgba(15,23,42,.1); --primary: #2563eb; }
   @media (prefers-color-scheme: dark) { :root { --bg: #111215; --card: #1e2128; --text: #f3f4f6; --muted: #9aa1ad; --line: rgba(255,255,255,.1); --primary: #3e6ae1; } }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 22px 16px 40px; background: var(--bg); color: var(--text); font: 16px/1.5 -apple-system, "PingFang SC", sans-serif; }
-  main { max-width: 520px; margin: auto; display: grid; gap: 16px; }
-  h1 { font-size: 24px; margin: 0; } h2 { font-size: 17px; margin: 0; } p { margin: 0; color: var(--muted); font-size: 14px; }
-  form { display: grid; gap: 12px; padding: 18px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); }
-  input { width: 100%; min-height: 48px; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: inherit; font: inherit; }
-  button { min-height: 48px; border: 0; border-radius: 10px; background: var(--primary); color: #fff; font: 600 16px sans-serif; }
+  body { margin: 0; padding: 20px 16px 44px; background: var(--bg); color: var(--text); font: 16px/1.5 -apple-system, "PingFang SC", sans-serif; }
+  main { max-width: 540px; margin: auto; display: grid; gap: 16px; }
+  h1 { font-size: 22px; margin: 0; } h2 { font-size: 17px; margin: 0; } p { margin: 0; color: var(--muted); font-size: 14px; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 4px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+  .tab { min-height: 42px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: 600 15px sans-serif; cursor: pointer; }
+  .tab[aria-selected="true"] { background: var(--primary); color: #fff; }
+  form, .card { display: grid; gap: 12px; padding: 18px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); }
+  input, select { width: 100%; min-height: 46px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: inherit; font: inherit; }
+  input[type="range"] { min-height: 32px; padding: 0; }
+  button.primary { min-height: 48px; border: 0; border-radius: 10px; background: var(--primary); color: #fff; font: 600 16px sans-serif; cursor: pointer; }
   button:disabled { opacity: .5; }
-  output { display: block; font-size: 14px; }
+  output { display: block; font-size: 14px; font-weight: 500; }
+  .crop-wrap { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: #0b0e14; border: 1px solid var(--line); touch-action: none; }
+  .crop-wrap canvas { display: block; width: 100%; height: 100%; }
+  .slots { display: flex; flex-wrap: wrap; gap: 6px; }
+  .slot-btn { padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: inherit; font: 600 13px sans-serif; cursor: pointer; }
+  .slot-btn[aria-pressed="true"] { background: var(--primary); color: #fff; border-color: var(--primary); }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
-  <h1>发送到车机</h1>
-  <p>发送后需要在车机屏幕上确认才会生效。</p>
-  <form data-kind="url"><h2>打开网址</h2><input name="v" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴分享文字或 https:// 网址" required><button>发送</button><output></output></form>
-  <form data-kind="source"><h2>添加软件源</h2><input name="v" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…/repo.json" required><button>发送</button><output></output></form>
-  <form data-kind="package"><h2>安装应用包</h2><input name="f" type="file" accept=".evpkg,application/octet-stream,*/*" required><p>签名文件（.sig.json），开发者模式下可以不选</p><input name="s" type="file" accept=".json,application/json,*/*"><button>上传</button><output></output></form>
+  <h1>EvuiOS 手机助手</h1>
+  <div class="tabs" role="tablist">
+    <button class="tab" id="tab-send" type="button" aria-selected="true">网址与应用包</button>
+    <button class="tab" id="tab-diy" type="button" aria-selected="false">外观 DIY 工坊</button>
+  </div>
+
+  <section id="pane-send" style="display:grid;gap:16px">
+    <p>发送网址、软件源或应用包后，在车机屏幕上确认即可生效。</p>
+    <form data-kind="url"><h2>打开网址</h2><input name="v" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴分享文字或 https:// 网址" required><button class="primary">发送</button><output></output></form>
+    <form data-kind="source"><h2>添加软件源</h2><input name="v" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://…/repo.json" required><button class="primary">发送</button><output></output></form>
+    <form data-kind="package"><h2>安装应用包</h2><input name="f" type="file" accept=".evpkg,application/octet-stream,*/*" required><p>签名文件（.sig.json），开发者模式下可以不选</p><input name="s" type="file" accept=".json,application/json,*/*"><button class="primary">上传</button><output></output></form>
+  </section>
+
+  <section id="pane-diy" hidden style="display:grid;gap:16px">
+    <div class="card">
+      <h2>选择要定制并传回车机的部件</h2>
+      <div class="slots" id="diy-slots">
+        <button type="button" class="slot-btn" data-slot="wallpaper" aria-pressed="true">16:10 桌面壁纸</button>
+        <button type="button" class="slot-btn" data-slot="car_wrap" aria-pressed="false">3D 车衣贴图</button>
+        <button type="button" class="slot-btn" data-slot="car_plate" aria-pressed="false">个性车牌贴图</button>
+        <button type="button" class="slot-btn" data-slot="lock_chime" aria-pressed="false">锁车音效 (.wav)</button>
+        <button type="button" class="slot-btn" data-slot="font" aria-pressed="false">全局字体 (.ttf/.otf)</button>
+      </div>
+      <p id="diy-desc">选择手机相册照片，手指拖动与缩放裁切为车机原生 16:10 比例（1920×1200），一键免损直传车机。</p>
+      <input id="diy-file" type="file" accept="image/*">
+      <div id="crop-box" hidden style="display:grid;gap:10px">
+        <div class="crop-wrap" id="crop-wrap"><canvas id="crop-cv" width="960" height="600"></canvas></div>
+        <label style="font-size:13px;color:var(--muted)">缩放裁切范围 <input id="crop-zoom" type="range" min="100" max="300" value="100"></label>
+      </div>
+      <audio id="diy-audio" controls hidden style="width:100%"></audio>
+      <button type="button" class="primary" id="diy-upload" disabled>上传并应用到车机</button>
+      <output id="diy-out"></output>
+    </div>
+  </section>
 </main>
 <script>
 const KEY = '__PHONE_KEY__';
-/** 应用包可能很大，写明发到哪里了。 */
 const send = (path, headers, body, say) => new Promise((ok, no) => {
   const x = new XMLHttpRequest();
   x.open('POST', path);
   for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
-  x.upload.onprogress = (e) => say(e.loaded < e.total ? `正在发送 ${Math.floor((100 * e.loaded) / e.total)}%` : '已发送，等车机回答…');
+  x.upload.onprogress = (e) => say(e.loaded < e.total ? `正在发送 ${Math.floor((100 * e.loaded) / e.total)}%` : '已发送，等车机校验…');
   x.onload = () => ok([x.status === 200, x.responseText]);
   x.onerror = x.onabort = x.ontimeout = no;
   x.send(body);
 });
-// 信号断了就自动再发。编号不变，车机知道是同一次，不会收两遍。
 const NAME = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
 let sent = 0;
 async function post(path, headers, body, say) {
@@ -53,6 +90,189 @@ async function post(path, headers, body, say) {
   }
 }
 const base64 = (b) => btoa(Array.from(new Uint8Array(b), (c) => String.fromCharCode(c)).join(''));
+
+// Tab switching & ?diy=<slot> deep-link
+const tabSend = document.getElementById('tab-send');
+const tabDiy = document.getElementById('tab-diy');
+const paneSend = document.getElementById('pane-send');
+const paneDiy = document.getElementById('pane-diy');
+function showPane(which) {
+  const isDiy = which === 'diy';
+  tabSend.setAttribute('aria-selected', String(!isDiy));
+  tabDiy.setAttribute('aria-selected', String(isDiy));
+  paneSend.hidden = isDiy;
+  paneDiy.hidden = !isDiy;
+}
+tabSend.onclick = () => showPane('send');
+tabDiy.onclick = () => showPane('diy');
+
+const SLOT_META = {
+  wallpaper: { accept: 'image/*', aspect: [1920, 1200], mime: 'image/jpeg', desc: '选择手机相册照片，手指拖动与缩放裁切为车机 16:10 高清壁纸（1920×1200），上传后立即生效。' },
+  car_wrap: { accept: 'image/png,image/*', aspect: [1024, 1024], mime: 'image/png', desc: '选择 1:1 车衣 UV 展开贴图（自动标准化为 1024×1024 PNG），同步到车机 3D 预览台与特斯拉玩具箱车衣目录。' },
+  car_plate: { accept: 'image/png,image/*', aspect: [512, 128], mime: 'image/png', desc: '选择个性车牌图案（自动裁切为 4:1 标准 PNG 贴图），零黑屏即时生效。' },
+  lock_chime: { accept: '.wav,audio/wav,audio/*', aspect: null, mime: 'audio/wav', desc: '选择 12 秒以内的标准 PCM .wav 音频（≤ 2 MB），可在下方先试听再传回车机作为锁车音效。' },
+  font: { accept: '.ttf,.otf,.ttc,font/*', aspect: null, mime: 'application/octet-stream', desc: '选择 .ttf / .otf / .ttc 字体文件（≤ 32 MB），车机端会执行 OpenType 表完整性校验后安全挂载。' },
+};
+
+let activeSlot = 'wallpaper';
+let loadedImg = null;
+let rawFile = null;
+let audioBlobUrl = null;
+let panX = 0, panY = 0, zoom = 1;
+const urlParams = new URLSearchParams(location.search);
+const DIY_TOKEN = urlParams.get('diy_token') || '';
+const diyFile = document.getElementById('diy-file');
+const diyDesc = document.getElementById('diy-desc');
+const cropBox = document.getElementById('crop-box');
+const cropWrap = document.getElementById('crop-wrap');
+const cropCv = document.getElementById('crop-cv');
+const cropZoom = document.getElementById('crop-zoom');
+const diyAudio = document.getElementById('diy-audio');
+const diyUpload = document.getElementById('diy-upload');
+const diyOut = document.getElementById('diy-out');
+
+function selectSlot(slot) {
+  if (!SLOT_META[slot]) slot = 'wallpaper';
+  activeSlot = slot;
+  for (const b of document.querySelectorAll('#diy-slots .slot-btn')) {
+    b.setAttribute('aria-pressed', String(b.dataset.slot === slot));
+  }
+  const m = SLOT_META[slot];
+  diyDesc.textContent = m.desc;
+  diyFile.accept = m.accept;
+  diyFile.value = '';
+  loadedImg = null;
+  rawFile = null;
+  cropBox.hidden = true;
+  if (audioBlobUrl) { URL.revokeObjectURL(audioBlobUrl); audioBlobUrl = null; }
+  diyAudio.hidden = true;
+  diyAudio.removeAttribute('src');
+  diyUpload.disabled = true;
+  diyOut.textContent = '';
+  if (m.aspect) {
+    cropWrap.style.aspectRatio = `${m.aspect[0]} / ${m.aspect[1]}`;
+    cropCv.width = Math.min(960, m.aspect[0]);
+    cropCv.height = Math.round(cropCv.width * (m.aspect[1] / m.aspect[0]));
+  }
+}
+for (const b of document.querySelectorAll('#diy-slots .slot-btn')) {
+  b.onclick = () => selectSlot(b.dataset.slot);
+}
+
+function drawCrop() {
+  if (!loadedImg) return;
+  const ctx = cropCv.getContext('2d');
+  const cw = cropCv.width, ch = cropCv.height;
+  ctx.clearRect(0, 0, cw, ch);
+  const baseScale = Math.max(cw / loadedImg.width, ch / loadedImg.height);
+  const s = baseScale * zoom;
+  const dw = loadedImg.width * s, dh = loadedImg.height * s;
+  const maxPanX = Math.max(0, (dw - cw) / 2), maxPanY = Math.max(0, (dh - ch) / 2);
+  panX = Math.max(-maxPanX, Math.min(maxPanX, panX));
+  panY = Math.max(-maxPanY, Math.min(maxPanY, panY));
+  ctx.drawImage(loadedImg, (cw - dw) / 2 + panX, (ch - dh) / 2 + panY, dw, dh);
+}
+
+let dragStart = null;
+cropWrap.addEventListener('pointerdown', (e) => {
+  if (!loadedImg || dragStart || !e.isPrimary) return;
+  cropWrap.setPointerCapture(e.pointerId);
+  dragStart = { id: e.pointerId, x: e.clientX, y: e.clientY, px: panX, py: panY };
+});
+cropWrap.addEventListener('pointermove', (e) => {
+  if (!dragStart || e.pointerId !== dragStart.id || !loadedImg) return;
+  const rect = cropWrap.getBoundingClientRect();
+  const ratio = cropCv.width / Math.max(1, rect.width);
+  panX = dragStart.px + (e.clientX - dragStart.x) * ratio;
+  panY = dragStart.py + (e.clientY - dragStart.y) * ratio;
+  drawCrop();
+});
+cropWrap.addEventListener('pointerup', (e) => { if (dragStart && e.pointerId === dragStart.id) dragStart = null; });
+cropWrap.addEventListener('pointercancel', (e) => { if (dragStart && e.pointerId === dragStart.id) dragStart = null; });
+cropZoom.oninput = () => { zoom = Number(cropZoom.value) / 100; drawCrop(); };
+
+diyFile.onchange = () => {
+  const f = diyFile.files?.[0];
+  if (!f) return;
+  const m = SLOT_META[activeSlot];
+  diyOut.textContent = '';
+  if (m.aspect) {
+    const url = URL.createObjectURL(f);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      loadedImg = img;
+      panX = 0; panY = 0; zoom = 1;
+      cropZoom.value = '100';
+      cropBox.hidden = false;
+      drawCrop();
+      diyUpload.disabled = false;
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); diyOut.textContent = '无法读取该图片，请换一张'; };
+    img.src = url;
+  } else {
+    rawFile = f;
+    if (audioBlobUrl) { URL.revokeObjectURL(audioBlobUrl); audioBlobUrl = null; }
+    if (activeSlot === 'lock_chime') {
+      audioBlobUrl = URL.createObjectURL(f);
+      diyAudio.src = audioBlobUrl;
+      diyAudio.hidden = false;
+    }
+    diyUpload.disabled = false;
+  }
+};
+
+diyUpload.onclick = async () => {
+  const m = SLOT_META[activeSlot];
+  const say = (t) => { diyOut.textContent = t; };
+  diyUpload.disabled = true;
+  say('正在处理文件…');
+  try {
+    let payload;
+    if (m.aspect && loadedImg) {
+      const outCv = document.createElement('canvas');
+      outCv.width = m.aspect[0];
+      outCv.height = m.aspect[1];
+      const ctx = outCv.getContext('2d');
+      const ratio = outCv.width / cropCv.width;
+      const baseScale = Math.max(outCv.width / loadedImg.width, outCv.height / loadedImg.height);
+      const s = baseScale * zoom;
+      const dw = loadedImg.width * s, dh = loadedImg.height * s;
+      ctx.drawImage(loadedImg, (outCv.width - dw) / 2 + panX * ratio, (outCv.height - dh) / 2 + panY * ratio, dw, dh);
+      payload = await new Promise((res) => outCv.toBlob(res, m.mime, 0.92));
+      if (!payload) { say('图片裁切编码失败，请换一张尺寸较小的图片重试'); diyUpload.disabled = false; return; }
+    } else if (rawFile) {
+      payload = rawFile;
+    }
+    if (!payload) { say('请先选择文件'); diyUpload.disabled = false; return; }
+    const reqHeaders = { 'X-EvuiOS-Phone': KEY };
+    if (DIY_TOKEN) reqHeaders['X-EvuiOS-Diy'] = DIY_TOKEN;
+    const [ok, text] = await post(`/api/v2/phone/appearance?slot=${encodeURIComponent(activeSlot)}`, reqHeaders, payload, say);
+    let v = {};
+    try { v = JSON.parse(text); } catch {}
+    if (ok) {
+      if (v.result?.staged) {
+        say(v.result.message || '已发送到车机，请在车机屏幕上确认后生效。');
+      } else {
+        say(v.result?.requires_reload
+          ? '已上传成功！请在车机屏幕弹窗中选择「立即黑屏生效」或「下次锁车静默生效」。'
+          : '已上传并在车机实时生效！');
+      }
+    } else {
+      say(v.error?.message || '上传未通过校验，请检查文件格式与大小');
+    }
+  } catch {
+    say('连不上车机，请确认手机与车机在同一 Wi-Fi 或车机热点下');
+  }
+  diyUpload.disabled = false;
+};
+
+const initDiy = urlParams.get('diy');
+if (initDiy) {
+  showPane('diy');
+  selectSlot(initDiy);
+}
+
 for (const f of document.forms) f.onsubmit = async (e) => {
   e.preventDefault();
   const kind = f.dataset.kind, out = f.querySelector('output'), button = f.querySelector('button');
@@ -76,7 +296,7 @@ for (const f of document.forms) f.onsubmit = async (e) => {
     }
     const [ok, text] = await post(`/api/v2/phone/${path}`, headers, body, say);
     let v = {};
-    try { v = JSON.parse(text); } catch { /* 下面统一说明 */ }
+    try { v = JSON.parse(text); } catch {}
     say(ok ? v.message ?? '已上传，请在车机屏幕上确认安装' : v.error?.message ?? '链接已失效，请重新扫码');
   } catch { say('连不上车机，请确认手机和车机在同一个网络'); }
   button.disabled = false;

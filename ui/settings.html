@@ -78,6 +78,82 @@
   .sb-dot.neutral { background: currentColor; opacity: .5; }
   .sb-panel { margin-top: 8px; max-width: 390px; margin-left: auto; border-radius: 16px; border: 1px solid var(--evui-border); background: var(--evui-card); padding: 12px; display: grid; gap: 8px; }
 
+  /* 16:10 特斯拉中控屏可视化交互沙盘 & 360° 3D 车模展台 */
+  .sandbox-wrap { display: grid; gap: 10px; }
+  .sandbox-screen {
+    position: relative; width: 100%; aspect-ratio: 16 / 9.2; min-height: 270px; max-height: 410px;
+    max-width: calc(410px * 16 / 9.2); margin: 0 auto;
+    border-radius: 18px; border: 2px solid color-mix(in srgb, var(--evui-text) 16%, var(--evui-border));
+    overflow: hidden; display: grid; grid-template-rows: auto minmax(0, 1fr) 44px;
+    font-variant-numeric: tabular-nums; box-shadow: 0 14px 36px rgba(0, 0, 0, .28);
+  }
+  .sandbox-screen.dark { background: #10131a; color: #eef2f8; }
+  .sandbox-screen.light { background: #eef1f6; color: #161a23; }
+  .sandbox-pbar { position: absolute; left: 0; right: 0; height: 4px; z-index: 6; pointer-events: none; background: rgba(128,138,158,.14); }
+  .sandbox-pbar.top { top: 0; }
+  .sandbox-pbar.below { top: 40px; }
+  .sandbox-pbar i { position: absolute; top: 0; bottom: 0; border-radius: 2px; transition: width .25s ease, left .25s ease; }
+  .sandbox-top {
+    position: relative; z-index: 4; height: 40px; padding: 0 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: rgba(0, 0, 0, .14); border-bottom: 1px solid rgba(148, 163, 184, .12);
+  }
+  .sandbox-screen.light .sandbox-top { background: rgba(255, 255, 255, .55); }
+  .sandbox-body { position: relative; display: grid; grid-template-columns: 38% 62%; min-height: 0; }
+  .sandbox-body.rhd { grid-template-columns: 62% 38%; }
+  .sandbox-sr {
+    position: relative; display: grid; place-items: center; padding: 14px; cursor: pointer;
+    background: linear-gradient(180deg, rgba(148,163,184,.06) 0%, rgba(15,23,42,.18) 100%);
+    border-right: 1px solid rgba(148, 163, 184, .14); transition: background .15s;
+  }
+  .sandbox-body.rhd .sandbox-sr { order: 2; border-right: 0; border-left: 1px solid rgba(148, 163, 184, .14); }
+  .sandbox-sr:hover { background: color-mix(in srgb, var(--evui-primary) 10%, transparent); }
+  .sandbox-keepout {
+    position: absolute; top: 8px; left: 8px; right: 8px; height: 68px; border-radius: 10px;
+    border: 1px dashed rgba(239, 68, 68, .55);
+    background: repeating-linear-gradient(-45deg, rgba(239,68,68,.09) 0 8px, rgba(239,68,68,.02) 8px 16px);
+    padding: 6px 10px; display: flex; align-items: center; justify-content: space-between; pointer-events: none;
+  }
+  .sandbox-speed { font-size: 28px; font-weight: 800; line-height: 1; letter-spacing: -.5px; }
+  .sandbox-map {
+    position: relative; overflow: hidden; cursor: pointer;
+    background:
+      radial-gradient(circle at 65% 42%, rgba(59, 130, 246, .16), transparent 52%),
+      linear-gradient(135deg, rgba(30, 41, 59, .32) 25%, transparent 25%) -10px 0/28px 28px,
+      linear-gradient(225deg, rgba(30, 41, 59, .22) 25%, transparent 25%) -10px 0/28px 28px;
+  }
+  .sandbox-screen.light .sandbox-map {
+    background:
+      radial-gradient(circle at 65% 42%, rgba(37, 99, 235, .12), transparent 52%),
+      linear-gradient(135deg, rgba(148, 163, 184, .18) 25%, transparent 25%) -10px 0/28px 28px;
+  }
+  .sandbox-route { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: .7; }
+  .sandbox-hud-stack { position: absolute; display: grid; gap: 6px; z-index: 3; max-width: 215px; }
+  .sandbox-hud-stack.top_right { top: 10px; right: 10px; }
+  .sandbox-hud-stack.bottom_right { bottom: 10px; right: 10px; }
+  .sandbox-hud-stack.bottom_left { bottom: 10px; left: 10px; }
+  .sandbox-hud-card {
+    padding: 7px 10px; border-radius: 11px; text-align: left; cursor: pointer;
+    background: rgba(17, 21, 30, .84); color: #f1f5f9; border: 1px solid rgba(148, 163, 184, .28);
+    font-size: 11.5px; line-height: 1.35; box-shadow: 0 6px 16px rgba(0, 0, 0, .28);
+  }
+  .sandbox-screen.light .sandbox-hud-card { background: rgba(255, 255, 255, .90); color: #0f172a; border-color: rgba(15, 23, 42, .14); }
+  .sandbox-hud-card strong { display: block; font-size: 11px; opacity: .72; }
+  .sandbox-dock {
+    display: flex; align-items: center; justify-content: center; gap: 14px; padding: 0 14px;
+    background: rgba(9, 12, 18, .86); color: #e2e8f0; border-top: 1px solid rgba(148, 163, 184, .16); font-size: 12px;
+  }
+  .sandbox-dock-ico { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; background: rgba(255,255,255,.12); font-weight: 700; }
+
+  .car3d-card { position: relative; border-radius: var(--evui-radius-card); border: 1px solid var(--evui-border); background: radial-gradient(ellipse 85% 65% at 50% 35%, #1a2438 0%, #0d111a 80%); color: #eef2f8; padding: 16px; display: grid; gap: 12px; overflow: hidden; }
+  .car3d-canvas { width: 100%; aspect-ratio: 760 / 260; height: auto; max-height: 240px; margin: 0 auto; display: block; cursor: grab; touch-action: none; }
+  .car3d-canvas:active { cursor: grabbing; }
+  .swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .swatch { width: 32px; height: 32px; border-radius: 50%; border: 2px solid rgba(255,255,255,.24); cursor: pointer; padding: 0; transition: transform .12s; }
+  .swatch[aria-pressed="true"] { outline: 2.5px solid var(--evui-primary); outline-offset: 2px; transform: scale(1.08); }
+  .pkg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+  .pkg-card { display: grid; align-content: space-between; gap: 12px; }
+
   @media (max-width: 900px) {
     .layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
     .side { position: static; display: flex; overflow-x: auto; scrollbar-width: none; padding: 6px; gap: 4px; }
@@ -94,7 +170,7 @@
 const SECTIONS = {
   car: '车辆与工程',
   network: '网络与设备',
-  theme: '外观与顶栏',
+  theme: '外观与定制',
   apps: '应用与权限',
   backup: '备份与恢复',
   log: '使用记录',
@@ -114,6 +190,13 @@ const main = $('#main');
 let carTab = 'controls';
 let netTab = 'wifi';
 let appsTab = 'installed';
+let themeTab = 'desk';
+let car3dYaw = 28;
+let car3dAutoSpin = true;
+let car3dSpinTimer = null;
+let appearanceAssetRev = Date.now();
+let diyQrDialog = null;
+let appReturnHash = '';
 let lastShot = null;
 let btPhonesOnly = true;
 let btConfirmRemove = '';
@@ -957,148 +1040,1012 @@ const views = {
   },
 
   async theme() {
-    const [t, o, sb] = await Promise.all([Sys.call('theme.list'), Sys.call('overview'), Sys.call('statusbar.view')]);
+    const [aw, o] = await Promise.all([Sys.call('appearance.view'), Sys.call('overview')]);
+    const sb = aw.statusbar;
+    const cfg = sb.config;
+    const acfg = aw.config;
+    const stealth = !!aw.stealth_clean_mode;
+    const skinSt = aw.skin_status || {};
+    const assets = aw.active_assets || {};
     const visibleApps = o.apps.filter((a) => !a.hidden);
     const homes = visibleApps.filter((a) => a.home);
     const uiApps = visibleApps.filter((a) => a.has_ui);
-    const cfg = sb.config;
+
     const REASON_ZH = {
-      disabled: '已关闭', privacy_hidden: '隐私隐身中', privacy_locked: '隐私锁屏已隐藏',
+      disabled: '已关闭', stealth_clean: '进店纯净模式隐藏中', privacy_hidden: '隐私隐身中', privacy_locked: '隐私锁屏已隐藏',
       display_off: '息屏休眠隐藏', reverse_gear: '倒车自动隐藏', camera_overlay: '盲区/倒车影像避让中', fullscreen: '全屏免打扰隐藏',
     };
-    const saveSb = async (patch) => { await Sys.call('statusbar.configure', patch); await draw(); };
-    const panelBox = h('div', { class: 'sb-panel', hidden: !sbPreviewPanelOpen });
-    const renderPreviewPanel = () => {
-      panelBox.replaceChildren(
-        h('div', { class: 'evui-row' },
-          h('strong', { class: 'evui-grow' }, '快捷控制面板预览'),
-          sb.panel.driving && h('span', { class: 'evui-tag evui-tag-warning' }, '行车中 · 8秒自动收起')),
-        ...sb.panel.controls.map((c) => item(c.title, c.disabled_reason || c.subtitle,
-          c.danger
-            ? button(c.id === 'exit_modes' ? '立即退出' : '立即断开', async () => {
-                if (c.id === 'exit_modes' && o.modes_summary?.factory_active && !(await ask({
-                  title: '立即退出临时工厂模式？',
-                  body: h('p', {}, '原车中控界面（QtCar）会短暂黑屏重载约 5 秒切回正常桌面，请确认车辆已停稳。'),
-                  ok: '立即退出',
-                  style: 'danger',
-                }))) return;
-                const r = await Sys.call('statusbar.action', { action: c.id });
-                toast(r.message || '已执行');
-              }, 'evui-btn-danger')
-            : h('button', {
-                class: `evui-btn ${c.on ? 'evui-btn-primary' : ''}`,
-                disabled: c.disabled,
-                onclick: async () => {
-                  try { const r = await Sys.call('statusbar.action', { action: c.id }); toast(r.message || '已更新'); await draw(); }
-                  catch (e) { toast(e.message, 'warning'); }
-                },
-              }, c.on ? '已开启' : '开启'))),
-        h('div', { class: 'evui-row evui-wrap' }, ...sb.panel.apps.map((a) =>
-          h('button', { class: 'evui-btn', onclick: () => Sys.go(a.target) }, a.title))),
-        sb.panel.ledger_count > 0 && h('div', { class: 'evui-small evui-muted' }, `已追踪 ${sb.panel.ledger_count} 项原始变量修改（可在「车辆与工程」一键撤销）`),
-      );
+    const TAG_LABELS = {
+      theme: '配色主题', wallpaper: '桌面壁纸', car_wrap: '3D 车衣', car_plate: '车牌贴图',
+      car_model: '3D 车模', font: '原车全局字体', sound: '锁车音效', hud: '顶栏 HUD',
     };
-    renderPreviewPanel();
+    const PENDING_SLOT_LABELS = {
+      wallpaper: '桌面壁纸', car_wrap: '3D 车衣贴图', car_plate: '个性车牌贴图',
+      car_model: '3D 车辆模型', font: '原车全局字体', lock_chime: '自定义锁车音效',
+    };
 
-    const oemLeft = h('div', { class: 'sb-oem' }, 'P', h('span', {}, '12:30'), h('span', {}, '14°C'));
-    const oemRight = h('div', { class: 'sb-oem' }, h('span', {}, 'LTE'), h('span', {}, 'BT'), h('span', {}, '◉'));
+    const runUi = (el, work) => {
+      if (el) return Sys.run(el, work);
+      (async () => {
+        try { await work(); }
+        catch (e) { if (e?.message) toast(e.message, 'warning'); }
+      })();
+    };
+    const saveSb = async (patch) => { await Sys.call('statusbar.configure', patch); await draw(); };
+    const saveApp = async (patch) => { await Sys.call('appearance.configure', patch); appearanceAssetRev = Date.now(); await draw(); };
+    const promptReloadIfNeeded = (res) => promptReloadDialog(res, o, acfg.reload_policy === 'defer_until_sleep');
+
+    const uploadAssetFile = (slot, accept, label) => {
+      const inp = h('input', { type: 'file', accept, hidden: true });
+      inp.oncancel = () => inp.remove();
+      inp.onchange = async () => {
+        const f = inp.files?.[0];
+        inp.remove();
+        if (!f) return;
+        toast(`正在校验并上传${label}…`);
+        try {
+          const resp = await fetch(`/api/v2/system/appearance/upload?slot=${encodeURIComponent(slot)}`, {
+            method: 'POST',
+            headers: { 'X-EvuiOS-Owner': SYS.owner },
+            body: f,
+          });
+          if (resp.status === 401 || resp.status === 423) {
+            (DESK ?? window).location.reload();
+            return;
+          }
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data.ok === false) throw new Error(data.error?.message || '上传校验未通过');
+          appearanceAssetRev = Date.now();
+          toast(`${label}已就绪`);
+          await draw();
+          await promptReloadIfNeeded(data.result);
+        } catch (e) {
+          toast(e.message, 'warning');
+        }
+      };
+      document.body.append(inp);
+      inp.click();
+    };
+
+    const openDiyQr = (btnEl, slot, title) => runUi(btnEl, async () => {
+      const { url, qr_svg } = await Sys.call('appearance.diy_link', { slot });
+      const box = h('div', { class: 'qr' });
+      box.innerHTML = qr_svg;
+      const d = dialog({
+        title,
+        body: [
+          h('p', { class: 'evui-muted' }, '手机连入车机热点或同一 Wi-Fi 后扫码，即可在手机网页端自由缩放裁切并一键传回车机（当前车机已解锁，驻车上传后将自动生效并收起此窗口）。'),
+          box,
+          h('p', { class: 'evui-small evui-muted evui-text' }, url),
+        ],
+        choices: [{ value: 'close', label: '关闭' }],
+      });
+      diyQrDialog = d;
+      try {
+        await d.answer;
+      } finally {
+        if (diyQrDialog === d) diyQrDialog = null;
+      }
+    });
+
+    const openMixMatchModal = (btnEl, pkg) => runUi(null, async () => {
+      const avail = pkg.tags || [];
+      if (!avail.length) return;
+      const checks = new Map();
+      const rows = avail.map((tag) => {
+        const cb = h('input', { type: 'checkbox', class: 'evui-switch', checked: true });
+        checks.set(tag, cb);
+        return h('label', { class: 'evui-item', style: 'cursor:pointer' },
+          h('div', { class: 'evui-grow' }, h('strong', {}, TAG_LABELS[tag] || tag)),
+          cb);
+      });
+      const d = dialog({
+        title: `自由混搭「${pkg.name}」`,
+        body: [
+          h('p', { class: 'evui-small evui-muted' }, '只勾选你想从该套装启用的部件，未勾选的槽位将保持你现有的搭配不变：'),
+          h('div', { class: 'evui-list' }, ...rows),
+        ],
+        choices: [{ value: 'cancel', label: '取消' }, { value: 'apply', label: '应用所选部件', style: 'primary' }],
+      });
+      if ((await d.answer) !== 'apply') return;
+      const parts = [...checks.entries()].filter(([, cb]) => cb.checked).map(([k]) => k);
+      if (!parts.length) return void toast('请至少勾选一项部件', 'warning');
+      await runUi(btnEl, async () => {
+        const r = await Sys.call('appearance.apply_package', { app_id: pkg.app_id, parts });
+        appearanceAssetRev = Date.now();
+        toast(`已混搭启用：${(r.applied || parts).map((k) => TAG_LABELS[k] || k).join('、')}`);
+        await draw();
+        await promptReloadIfNeeded(r);
+      });
+    });
+
+    const renderPackagesSection = (pkgsList, title) => pkgsList.length > 0 && section(title,
+      h('div', { class: 'pkg-grid' }, ...pkgsList.map((pkg) => h('div', { class: 'evui-card pkg-card' },
+        h('div', { class: 'evui-stack', style: 'gap:6px' },
+          h('div', { class: 'evui-row evui-wrap', style: 'gap:6px' },
+            h('img', { class: 'icon', src: `/icon/${pkg.app_id}`, alt: '', style: 'width:44px;height:44px;border-radius:11px' }),
+            h('div', { class: 'evui-grow' },
+              h('strong', {}, pkg.name),
+              h('div', { class: 'evui-small evui-muted' }, `${pkg.author} · v${pkg.version}`))),
+          h('div', { class: 'evui-row evui-wrap', style: 'gap:5px' },
+            ...(pkg.tags || []).map((t) => h('span', { class: 'evui-tag' }, TAG_LABELS[t] || t))),
+          pkg.summary && h('div', { class: 'evui-small evui-muted' }, pkg.summary)),
+        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+          button('整套启用', async () => {
+            const r = await Sys.call('appearance.apply_package', { app_id: pkg.app_id, parts: ['all'] });
+            appearanceAssetRev = Date.now();
+            toast(`已启用「${pkg.name}」`);
+            await draw();
+            await promptReloadIfNeeded(r);
+          }, 'evui-btn-primary'),
+          (pkg.tags || []).length > 1 && h('button', { class: 'evui-btn', onclick: (e) => openMixMatchModal(e.currentTarget, pkg) }, '自由混搭…'))))));
+
+    const pendingPhoneBanner = aw.pending_phone && h('div', { class: 'notice info' },
+      h('div', { class: 'evui-grow' },
+        h('strong', {}, `收到手机上传的「${PENDING_SLOT_LABELS[aw.pending_phone.slot] || aw.pending_phone.slot}」　`),
+        `大小 ${fmtBytes(aw.pending_phone.bytes)}，已完成静态格式校验，请确认是否应用到车机`),
+      h('div', { class: 'evui-row', style: 'gap:8px' },
+        button('忽略', async () => {
+          await Sys.call('appearance.dismiss_phone');
+          toast('已忽略手机上传项');
+        }),
+        button('确认应用', async () => {
+          const r = await Sys.call('appearance.accept_phone');
+          appearanceAssetRev = Date.now();
+          toast('已应用手机上传的外观资源');
+          await draw();
+          await promptReloadIfNeeded(r);
+        }, 'evui-btn-primary')));
+
+    const activeOemVariant = (aw.oem_variants || []).find((v) => (v.source || null) === (acfg.car_model_source || null));
+    const activeModelPkg = acfg.car_model_source && !acfg.car_model_source.startsWith('oem:') && acfg.car_model_source !== 'custom'
+      ? (aw.packages || []).find((p) => p.app_id === acfg.car_model_source)
+      : null;
+    const defaultOemMeta = (aw.oem_variants || [])[0] || { title: '原厂默认车模', subtitle: '本车原厂默认 3D 模型', silhouette: 'sedan' };
+    const activeModelMeta = !acfg.car_model_source
+      ? defaultOemMeta
+      : activeOemVariant
+        ? activeOemVariant
+        : acfg.car_model_source === 'custom'
+          ? { title: '自定义 3D 车模 (.glb/.mesh)', subtitle: '车主上传的静态 3D 车辆网格', silhouette: 'sedan_perf' }
+          : {
+              title: activeModelPkg ? `${activeModelPkg.name}（商店车模）` : `商店车模 (${acfg.car_model_source})`,
+              subtitle: activeModelPkg?.summary || '来自已安装外观套装的 3D 车辆模型',
+              silhouette: 'sedan_perf',
+            };
+
+    // 快捷面板预览盒
+    const panelBox = h('div', { class: 'sb-panel', hidden: !sbPreviewPanelOpen });
+    panelBox.replaceChildren(
+      h('div', { class: 'evui-row' },
+        h('strong', { class: 'evui-grow' }, '顶栏快捷控制面板预览'),
+        sb.panel.driving && h('span', { class: 'evui-tag evui-tag-warning' }, '行车中 · 8秒自动收起')),
+      ...sb.panel.controls.map((c) => item(c.title, c.disabled_reason || c.subtitle,
+        c.danger
+          ? button(c.id === 'exit_modes' ? '立即退出' : '立即断开', async () => {
+              if (c.id === 'exit_modes' && o.modes_summary?.factory_active && !(await ask({
+                title: '立即退出临时工厂模式？',
+                body: h('p', {}, '原车中控界面（QtCar）会短暂黑屏重载约 5 秒切回正常桌面，请确认车辆已停稳。'),
+                ok: '立即退出',
+                style: 'danger',
+              }))) return;
+              const r = await Sys.call('statusbar.action', { action: c.id });
+              toast(r.message || '已执行');
+            }, 'evui-btn-danger')
+          : h('button', {
+              class: `evui-btn ${c.on ? 'evui-btn-primary' : ''}`,
+              disabled: c.disabled,
+              onclick: async () => {
+                try { const r = await Sys.call('statusbar.action', { action: c.id }); toast(r.message || '已更新'); await draw(); }
+                catch (e) { toast(e.message, 'warning'); }
+              },
+            }, c.on ? '已开启' : '开启'))),
+      h('div', { class: 'evui-row evui-wrap' }, ...sb.panel.apps.map((a) =>
+        h('button', { class: 'evui-btn', onclick: () => Sys.go(a.target) }, a.title))),
+      sb.panel.ledger_count > 0 && h('div', { class: 'evui-small evui-muted' }, `已追踪 ${sb.panel.ledger_count} 项原始变量修改`),
+    );
+
+    // ------------------------------------------------ 顶部：16:10 特斯拉中控屏可视化交互沙盘
+    const switchThemeSubTab = async (nextTab) => {
+      themeTab = nextTab;
+      if (nextTab !== 'skin') stopCar3dSpin();
+      syncSubHash({ desk: '#theme', hud: '#overlay', skin: '#car-skin', lab: '#car-modules' }[nextTab] || '#theme');
+      await draw();
+    };
+
     const glyphFor = (ic) => ({ evuios: '◎', eye: '👁', awake: '☾', link: '⇄', wifi: '◔', wrench: '⚙' }[ic] || null);
     const barEl = sb.visible
       ? h('button', {
           class: `sb-bar ${sb.style}`,
-          style: `transform:translateX(${Math.round(sb.offset_x / 4)}px)`,
-          title: '点击预览快捷控制面板',
-          onclick: () => { sbPreviewPanelOpen = !sbPreviewPanelOpen; panelBox.hidden = !sbPreviewPanelOpen; },
+          style: `transform:translateX(${Math.round(sb.offset_x / 5)}px)`,
+          title: '点击展开快捷面板预览 / 切换至顶栏设置',
+          onclick: (e) => { e.stopPropagation(); sbPreviewPanelOpen = !sbPreviewPanelOpen; panelBox.hidden = !sbPreviewPanelOpen; },
         }, ...sb.bar_items.map((it) => h('span', { class: `sb-item${it.kind === 'privacy' ? ' privacy' : ''}`, title: it.detail || it.label },
           it.dot && h('i', { class: `sb-dot ${it.tone}` }),
           glyphFor(it.icon) && h('span', {}, glyphFor(it.icon)),
           it.label && h('span', {}, it.label),
           it.badge && h('span', { class: 'evui-tag' }, it.badge))))
-      : h('span', { class: 'evui-small evui-muted' }, `顶栏当前隐藏：${REASON_ZH[sb.hidden_reason] || sb.hidden_reason}`);
+      : h('span', { class: 'evui-small evui-muted' }, `顶栏隐身：${REASON_ZH[sb.hidden_reason] || sb.hidden_reason}`);
 
-    const stage = h('div', { class: `sb-stage ${sb.light ? 'light' : 'dark'}` },
-      sb.right_hand_drive ? oemRight : oemLeft,
-      h('div', { class: `sb-slot ${sb.anchor}` }, barEl),
-      sb.right_hand_drive ? oemLeft : oemRight,
+    // 能量条实时预览
+    const pbCfg = cfg.power_bar || {};
+    const pbPos = pbCfg.position === 'below_topbar' ? 'below_bar' : (pbCfg.position || 'top_edge');
+    const pbView = sb.power_bar;
+    const pbKw = typeof pbView?.power_kw === 'number' ? pbView.power_kw : 32;
+    const pbRatio = Math.max(-1, Math.min(1, pbKw === 0 ? 0.28 : pbKw / (pbKw > 0 ? 220 : 85)));
+    const pbColor = pbRatio < 0 ? '#22c55e' : pbView?.charging ? '#06b6d4' : '#34d399';
+    const pbarEl = pbCfg.enabled && !stealth && h('div', {
+      class: `sandbox-pbar ${pbPos === 'below_bar' ? 'below' : 'top'}`,
+      style: `height:${pbCfg.height_px || 3}px`,
+    }, h('i', {
+      style: pbRatio >= 0
+        ? `left:50%;width:${Math.round(Math.abs(pbRatio) * 48)}%;background:${pbColor};box-shadow:0 0 8px ${pbColor}`
+        : `left:${50 - Math.round(Math.abs(pbRatio) * 48)}%;width:${Math.round(Math.abs(pbRatio) * 48)}%;background:#4ade80`,
+    }));
+
+    // 悬浮 HUD 微卡按锚点分组渲染在沙盘对应区域
+    const liveWidgets = (sb.widgets || []).map((w) => ({
+      id: w.id,
+      anchor: w.anchor,
+      title: w.title,
+      primary: w.lines?.[0]?.[1] || '',
+      secondary: w.lines?.[1]?.[1] || '',
+    }));
+    const previewWidgets = liveWidgets.length ? liveWidgets : (cfg.widgets || []).filter((w) => w.enabled).map((w) => ({
+      id: w.id,
+      anchor: w.anchor,
+      title: { tires: '四轮胎压 (bar)', power_battery: '动力与电池', climate_nav: '舱内与行程' }[w.id] || w.id,
+      primary: { tires: '2.90 · 2.90', power_battery: '+18.0 kW · 31.0°C', climate_nav: '22.0°C · 外 16.0°C' }[w.id] || '实时车况',
+      secondary: { tires: '2.92 · 2.92', power_battery: '15.4V · 365 km', climate_nav: 'SOC 80% · 0 km/h' }[w.id] || '',
+    }));
+    const anchorGroups = {};
+    for (const w of previewWidgets) {
+      if (stealth) break;
+      (anchorGroups[w.anchor || 'bottom_right'] ||= []).push(w);
+    }
+    const renderHudStack = (anc, items) => items?.length > 0 && h('div', { class: `sandbox-hud-stack ${anc}` }, ...items.map((w) =>
+      h('button', {
+        type: 'button',
+        class: 'sandbox-hud-card',
+        onclick: (e) => { e.stopPropagation(); switchThemeSubTab('hud'); },
+      }, h('strong', {}, w.title), h('div', {}, w.primary), w.secondary && h('div', { style: 'opacity:.75' }, w.secondary))));
+
+    const carSpeed = o.car?.speed ?? 0;
+    const carGearChar = { park: 'P', drive: 'D', reverse: 'R', neutral: 'N' }[o.car?.gear] || 'P';
+    const sandboxPaint = !stealth ? (acfg.preview_paint_hex || '#dbe4f0') : '#dbe4f0';
+    const sandboxModelTitle = !stealth ? activeModelMeta.title : defaultOemMeta.title;
+    const sandboxSkinTags = !stealth
+      ? [assets.car_wrap && '自定义车衣', acfg.font_source && '自定义字体', assets.lock_chime && '自定义锁车音'].filter(Boolean).join(' · ')
+      : '纯净原厂模式';
+
+    const oemLeft = h('div', { class: 'sb-oem' }, carGearChar, h('span', {}, '12:30'), h('span', {}, `${o.car?.soc ?? 80}%`));
+    const oemRight = h('div', { class: 'sb-oem' }, h('span', {}, '5G'), h('span', {}, 'BT'), h('span', {}, '◉'));
+
+    const sandbox = h('div', { class: 'sandbox-wrap' },
+      pendingPhoneBanner,
+      h('div', { class: 'evui-row evui-wrap', style: 'justify-content:space-between;gap:10px' },
+        h('div', {},
+          h('strong', {}, '16:10 车机交互沙盘预览'),
+          h('span', { class: 'evui-small evui-muted', style: 'margin-left:10px' }, '点击顶栏、左侧 3D 车模区或右侧地图 HUD 微卡可直接跳到对应配置')),
+        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+          h('label', { class: 'evui-row evui-small', style: 'gap:8px;cursor:pointer;padding:4px 10px;border-radius:999px;background:var(--evui-card);border:1px solid var(--evui-border)' },
+            h('span', {}, stealth ? '● 进店纯净原厂模式开启中' : '进店纯净原厂模式'),
+            toggle(stealth, async (on) => {
+              await saveApp({ stealth_clean_mode: on });
+              toast(on ? '已进入纯净原厂模式（自定义配置已完整保留）' : '已恢复全部自定义显示与换肤');
+            }, '进店纯净原厂模式')),
+          (skinSt.reload_needed || acfg.pending_sleep_reload) && !stealth && h('button', {
+            class: 'evui-btn evui-btn-primary',
+            onclick: () => promptReloadIfNeeded({ requires_reload: true }),
+          }, '立即重载使换肤生效'))),
+      h('div', { class: `sandbox-screen ${sb.light ? 'light' : 'dark'}` },
+        pbarEl,
+        h('div', { class: 'sandbox-top', onclick: () => switchThemeSubTab('hud') },
+          sb.right_hand_drive ? oemRight : oemLeft,
+          h('div', { class: `sb-slot ${sb.anchor}` }, barEl),
+          sb.right_hand_drive ? oemLeft : oemRight),
+        h('div', { class: `sandbox-body${sb.right_hand_drive ? ' rhd' : ''}` },
+          h('div', { class: 'sandbox-sr', title: '点击定制 3D 车辆模型、车衣涂装、字体与锁车音', onclick: () => switchThemeSubTab('skin') },
+            h('div', { class: 'sandbox-keepout' },
+              h('div', {},
+                h('div', { class: 'sandbox-speed' }, String(carSpeed)),
+                h('small', { style: 'font-size:10px;opacity:.75' }, `km/h · 挡位 ${carGearChar}`)),
+              h('span', { class: 'evui-tag', style: 'font-size:10px;background:rgba(239,68,68,.18);color:#fca5a5' }, '车速/告警安全禁区')),
+            h('div', { style: 'margin-top:54px;text-align:center;display:grid;justify-items:center;gap:6px' },
+              h('div', {
+                style: `width:138px;height:52px;border-radius:26px 34px 16px 16px;background:${sandboxPaint};box-shadow:0 10px 24px rgba(0,0,0,.38);border:1.5px solid rgba(255,255,255,.5);position:relative`,
+              }, !stealth && assets.car_wrap && h('span', {
+                style: `position:absolute;inset:0;border-radius:inherit;background:url("/appearance/asset/car_wrap?v=${appearanceAssetRev}") center/cover;opacity:.85`,
+              })),
+              h('span', { class: 'evui-small', style: 'font-weight:600;font-size:12px' }, sandboxModelTitle),
+              h('span', { class: 'evui-small evui-muted', style: 'font-size:11px' },
+                sandboxSkinTags || '点此更换 3D 车模与涂装 ›')),
+            renderHudStack('bottom_left', anchorGroups.bottom_left)),
+          h('div', { class: 'sandbox-map', title: '点击配置能量条与地图共生悬浮微卡', onclick: () => switchThemeSubTab('hud') },
+            (() => {
+              const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+              svg.setAttribute('viewBox', '0 0 400 220');
+              svg.setAttribute('class', 'sandbox-route');
+              svg.innerHTML = '<path d="M 35 190 Q 135 150 185 110 T 345 38" fill="none" stroke="#3b82f6" stroke-width="5" stroke-linecap="round" stroke-dasharray="1 0"/><circle cx="185" cy="110" r="7" fill="#3b82f6"/><circle cx="185" cy="110" r="14" fill="rgba(59,130,246,.25)"/>';
+              return svg;
+            })(),
+            renderHudStack('top_right', anchorGroups.top_right),
+            renderHudStack('bottom_right', anchorGroups.bottom_right))),
+        h('div', { class: 'sandbox-dock', onclick: () => switchThemeSubTab('skin'), style: 'cursor:pointer' },
+          h('span', { style: 'opacity:.7' }, '22.0°'),
+          ...uiApps.filter((a) => a.launcher_icon).slice(0, 5).map((a) =>
+            h('img', { src: `/icon/${a.app_id}`, alt: a.custom_title || a.name, title: a.custom_title || a.name, style: 'width:26px;height:26px;border-radius:7px' })),
+          h('span', { class: 'sandbox-dock-ico', title: 'EvuiOS 桌面' }, 'E'),
+          h('span', { style: 'opacity:.7' }, '♪'))),
+      panelBox,
     );
-    const hInfo = sb.health;
-    const healthText = hInfo.tripped
-      ? hInfo.reason || '已触发连续异常熔断，点右侧按钮手动重启'
-      : hInfo.running
-        ? `独立轻量进程运行中（PID ${hInfo.pid}，累计自愈 ${hInfo.restarts} 次）`
-        : hInfo.reason || '未运行';
-    const offsetSlider = h('input', {
-      type: 'range', min: '-360', max: '360', step: '12', value: String(cfg.offset_x),
-      'aria-label': '水平位置微调', style: 'width:180px',
-      onchange: (e) => saveSb({ offset_x: Number(e.target.value) }),
-    });
 
-    return [
-      section('原车顶部状态栏',
-        h('p', { class: 'evui-small evui-muted' }, '独立轻量 X11 渲染进程，自动同步原车日夜与左右舵，倒车、盲区影像、全屏或息屏时自动隐身；工程/工厂模式与车机热点状态自动联动。点击预览条试开快捷面板。'),
-        stage, panelBox,
-        list(
-          item('启用原车顶部状态栏', '由 EvuiOS 统一托管状态指示与快捷控制面板', toggle(cfg.enabled, (on) => saveSb({ enabled: on }), '启用原车顶部状态栏')),
-          item('隐私隐身', '一键隐藏顶栏全部内容（远程观看与工厂模式提醒始终保留）', toggle(cfg.hidden, (on) => saveSb({ hidden: on }), '隐私隐身')),
-          item('视觉样式', '默认「原厂无框」，直接融入特斯拉原厂顶部图标风格',
-            seg([['native', '原厂无框'], ['glass', '毛玻璃'], ['pill', '圆角胶囊']], cfg.style, (v) => saveSb({ style: v }), '视觉样式')),
-          item('停靠位置', '选择「自动」时根据左右舵自动镜像到原车顶栏空白处',
-            seg([['auto', '自动'], ['left', '偏左'], ['center', '居中'], ['right', '偏右']], cfg.position, (v) => saveSb({ position: v }), '停靠位置')),
-          item('水平微调', `当前偏移 ${cfg.offset_x} px`, h('div', { class: 'evui-row' }, offsetSlider, cfg.offset_x !== 0 && button('归零', () => saveSb({ offset_x: 0 })))),
-          item('自动避让原车图标', '检测到原车新出现定位箭头、蓝牙或告警图标时自动横移让位', toggle(cfg.auto_avoid, (on) => saveSb({ auto_avoid: on }), '自动避让原车图标')),
-          item('全屏与隐私锁自动隐身', '全屏看视频/玩游戏时自动隐藏；隐私锁屏同步隐身',
-            h('div', { class: 'evui-row evui-wrap' },
-              h('label', { class: 'evui-row evui-small' }, toggle(cfg.hide_in_fullscreen, (on) => saveSb({ hide_in_fullscreen: on }), '全屏免打扰'), '全屏免打扰'),
-              h('label', { class: 'evui-row evui-small' }, toggle(cfg.hide_when_locked, (on) => saveSb({ hide_when_locked: on }), '隐私锁隐身'), '隐私锁隐身'))),
-          item('系统 HUD（CPU / 温度 / 内存 / 网速）', '以等宽数字显示负载（绿/黄/红）、温度、内存占比与下行网速，息屏零采样', toggle(cfg.show_hud_sys, (on) => saveSb({ show_hud_sys: on }), '系统 HUD')),
-          item('低压电瓶 HUD', '以等宽数字显示低压电瓶电压，低于 12.2V 自动变黄提醒', toggle(cfg.show_hud_lv, (on) => saveSb({ show_hud_lv: on }), '低压电瓶 HUD')),
-          item('长按顶栏图标动作', '短按打开快捷控制面板，长按 0.6 秒执行',
-            seg([['open_home', '打开首页'], ['open_sentry', '哨兵记录'], ['toggle_hidden', '隐私隐身']], cfg.long_press_action, (v) => saveSb({ long_press_action: v }), '长按动作')),
-          item('顶栏进程状态', healthText, button('重启顶栏', async () => { await Sys.call('statusbar.restart'); toast('已重新拉起顶栏进程'); }))),
-        sb.all_items.length > 0 && h('details', { class: 'evui-card', 'data-fold-id': 'sb-items' },
-          h('summary', { class: 'evui-muted', style: 'cursor:pointer' }, `分项显隐控制（${sb.all_items.length} 项，远程观看与工厂模式不可隐藏）`),
-          h('div', { class: 'evui-list', style: 'margin-top:10px' }, sb.all_items.map((it) =>
-            item(it.title, it.hidden ? '已在顶栏隐藏，后台继续运行' : '正在顶栏显示',
-              toggle(!it.hidden, (show) => saveSb(show ? { show_item: it.id } : { hide_item: it.id }), it.title)))))),
-      section('原车应用栏图标管理',
-        h('p', { class: 'evui-small evui-muted' }, '自由决定哪些应用在特斯拉原车底部应用栏显示独立图标。默认只放高频驾驶应用（EVUI 投屏、哨兵记录仪），热点/商店/远程/终端留在 EvuiOS 桌面与顶栏，减少车机底栏杂乱。'),
-        list(
-          item('补回缺失的车机图标', '核对并在原车界面重置或升级后一键补回已开启的应用栏图标',
-            button('检查并补回', async () => {
-              const r = await Sys.call('launcher.reconcile');
-              toast(r.report.repaired.length ? `已补回 ${r.report.repaired.length} 个图标` : `已检查：${r.report.intact}/${r.report.expected} 正常`);
-            })),
-          ...(uiApps.length ? uiApps.map((a) => item(
-            [a.name, ' ', a.launcher_icon_default && h('span', { class: 'evui-tag' }, '默认推荐')],
-            a.launcher_icon ? '已在原车应用栏显示独立图标' : '仅在 EvuiOS 内打开（不占原车应用栏格子）',
-            toggle(a.launcher_icon, async (show) => {
-              await Sys.call('launcher.set_icon', { app_id: a.app_id, show });
-              toast(show ? `已将「${a.name}」加入原车应用栏` : `已从原车应用栏隐藏「${a.name}」`);
-              await draw();
-            }, `${a.name}原车图标`))) : []))),
-      (() => {
-        const dayOverridden = !!t.day_active && !!(t.effective && t.effective !== t.active);
-        const savedTheme = t.themes.find((x) => x.active);
-        const followSub = t.follow
-          ? (dayOverridden
-            ? `跟随车辆日夜大灯 · 当前为日间，已自动启用浅色外观（夜间将恢复已保存的「${savedTheme?.name || '所选主题'}」）`
-            : t.day_active
-              ? `跟随车辆日夜大灯 · 当前为日间，正在使用「${savedTheme?.name || '所选主题'}」`
-              : `跟随车辆日夜大灯 · 当前为夜间，正在使用「${savedTheme?.name || '所选主题'}」（日间将自动切换浅色）`)
-          : '跟随车辆的日夜大灯模式，白天自动切换为浅色外观';
-        return section('主题与首页', list(
-          item('首页', homes.length ? '打开 EvuiOS 时先看到什么，自带首页始终保留' : '装上支持当首页的应用后可在这里切换',
-            pick([['', 'EvuiOS 自带'], ...homes.map((a) => [a.app_id, a.name])], o.home?.app_id ?? '', (id) => Sys.call('home.set', { app_id: id || null }), '首页')),
-          item('白天自动用浅色', followSub, toggle(t.follow, async (on) => { await Sys.call('theme.follow', { on }); await draw(); }, '白天自动用浅色'))),
-          t.follow && dayOverridden && h('div', { class: 'notice info' },
-            h('div', { class: 'evui-grow evui-small' }, `当前处于日间自动浅色状态；下方选中的主题「${savedTheme?.name || '默认'}」已保存为夜间主题，天黑或关闭“白天自动用浅色”后立即呈现。`)),
-          h('div', { class: 'themes' }, t.themes.map((x) => h('button', { class: 'evui-card theme', 'aria-pressed': String(x.active), onclick: (e) => Sys.run(e.currentTarget, async () => { await Sys.call('theme.set', { theme_id: x.theme_id }); await draw(); }) },
+    const subBar = seg([
+      ['desk', '桌面、壁纸与屏保'],
+      ['hud', '顶栏与原车 HUD'],
+      ['skin', '车模涂装与无损换肤'],
+      ['lab', '深度模块与布局实验室'],
+    ], themeTab, switchThemeSubTab, '外观与定制分页');
+
+    // ================================================================ 分页 1：桌面、壁纸与屏保 (#theme)
+    if (themeTab === 'desk') {
+      const dayOverridden = !!aw.day_active && !!(aw.effective_theme && aw.effective_theme !== aw.active_theme);
+      const savedTheme = (aw.themes || []).find((x) => x.active);
+      const followSub = aw.follow
+        ? (dayOverridden
+          ? `跟随车辆日夜大灯 · 当前为日间，已自动启用浅色外观（夜间将恢复「${savedTheme?.name || '所选主题'}」）`
+          : `跟随车辆日夜大灯 · 当前正在使用「${savedTheme?.name || '所选主题'}」`)
+        : '跟随车辆日夜大灯，白天自动切换为高对比浅色外观';
+
+      const ACCENT_PRESETS = [
+        ['', '跟随主题', null],
+        ['#3b82f6', '深空蓝', '#3b82f6'],
+        ['#e11d48', '赛道红', '#e11d48'],
+        ['#10b981', '极光绿', '#10b981'],
+        ['#f59e0b', '琥珀金', '#f59e0b'],
+        ['#8b5cf6', '星云紫', '#8b5cf6'],
+        ['#06b6d4', '冰川青', '#06b6d4'],
+      ];
+      const ALL_DASH_CARDS = [
+        ['hotspot', '车机热点（带一键开关）'],
+        ['remote', '远程与隐私状态'],
+        ['car', '车辆挡位、电量与实时功率'],
+        ['tires', '四轮胎压实时读数'],
+        ['sentry', '哨兵守护与六路画面入口'],
+        ['lv_system', '低压电瓶与电池温度'],
+        ['climate', '座舱内外温度与表显续航'],
+      ];
+      const activeCards = [...(acfg.dashboard_cards || ['hotspot', 'remote', 'car'])];
+      const moveCard = (btnEl, id, dir) => runUi(btnEl, async () => {
+        const idx = activeCards.indexOf(id);
+        const nxt = idx + dir;
+        if (idx < 0 || nxt < 0 || nxt >= activeCards.length) return;
+        [activeCards[idx], activeCards[nxt]] = [activeCards[nxt], activeCards[idx]];
+        await saveApp({ dashboard_cards: activeCards });
+      });
+      const toggleCard = async (id, on) => {
+        let next = activeCards.filter((x) => x !== id);
+        if (on) next.push(id);
+        if (next.length < 2) { throw new Error('首页至少保留 2 张仪表概览卡'); }
+        if (next.length > 6) { throw new Error('首页最多同时展示 6 张仪表概览卡'); }
+        await saveApp({ dashboard_cards: next });
+      };
+
+      const ss = acfg.screensaver || {};
+      const pkgs = aw.packages || [];
+
+      return [
+        sandbox,
+        subBar,
+        renderPackagesSection(pkgs, '已安装的主题与外观套装（支持整套启用或自由混搭）'),
+
+        section('主题风格与色彩微调',
+          list(
+            item('默认首页', homes.length ? '打开 EvuiOS 时先看到什么，自带首页始终保留' : '装上支持当首页的应用后可在这里切换',
+              pick([['', 'EvuiOS 自带桌面'], ...homes.map((a) => [a.app_id, a.name])], o.home?.app_id ?? '', (id) => Sys.call('home.set', { app_id: id || null }), '首页')),
+            item('白天自动切换浅色', followSub, toggle(aw.follow, async (on) => { await Sys.call('theme.follow', { on }); await draw(); }, '白天自动切换浅色')),
+            item('强调色定制', acfg.accent_override ? `当前自定义强调色 ${acfg.accent_override}` : '默认跟随所选主题原生配色',
+              h('div', { class: 'swatches' },
+                ...ACCENT_PRESETS.map(([val, name, color]) => h('button', {
+                  type: 'button',
+                  class: color ? 'swatch' : 'evui-btn',
+                  style: color ? `background:${color}` : 'min-height:32px;padding:0 10px;font-size:13px',
+                  title: name,
+                  'aria-pressed': String((acfg.accent_override || '') === val),
+                  onclick: (e) => runUi(e.currentTarget, () => saveApp({ accent_override: val || null })),
+                }, color ? '' : '默认')),
+                h('input', {
+                  type: 'color',
+                  value: acfg.accent_override || savedTheme?.tokens?.primary || '#3b82f6',
+                  title: '自选任意十六进制强调色',
+                  style: 'width:34px;height:32px;padding:0;border:0;background:none;cursor:pointer',
+                  onchange: (e) => runUi(e.currentTarget, () => saveApp({ accent_override: e.target.value })),
+                }))),
+            item('卡片圆角风格', '统一控制全系统与内置应用的卡片与按钮圆角曲率',
+              seg([['theme', '跟随主题'], ['sharp', '凌厉方角'], ['tesla', '原厂均衡'], ['pill', '澎湃大圆角']], acfg.radius_preset || 'theme', (v) => saveApp({ radius_preset: v }), '圆角风格')),
+            item('卡片毛玻璃不透明度', `当前 ${acfg.card_opacity_percent ?? 100}%（搭配自定义壁纸时建议 78%~90%）`,
+              h('input', {
+                type: 'range', min: '55', max: '100', step: '3', value: String(acfg.card_opacity_percent ?? 100),
+                style: 'width:180px',
+                onchange: (e) => runUi(e.currentTarget, () => saveApp({ card_opacity_percent: Number(e.target.value) })),
+              }))),
+          aw.follow && dayOverridden && h('div', { class: 'notice info' },
+            h('div', { class: 'evui-grow evui-small' }, `当前处于日间自动浅色状态；下方选中的「${savedTheme?.name || '默认'}」已保存为夜间主题。`)),
+          h('div', { class: 'themes' }, (aw.themes || []).map((x) => h('button', {
+            class: 'evui-card theme', 'aria-pressed': String(x.active),
+            onclick: (e) => Sys.run(e.currentTarget, async () => { await Sys.call('theme.set', { theme_id: x.theme_id }); await draw(); }),
+          },
             h('i', { style: `background:${x.tokens.bg}` }, h('b', { style: `background:${x.tokens.card}` }), h('b', { style: `background:${x.tokens.card_active}` }), h('b', { style: `background:${x.tokens.primary}` })),
             h('div', { class: 'evui-row evui-wrap', style: 'gap:6px' },
               h('strong', {}, x.name),
-              x.active && h('span', { class: 'evui-tag evui-tag-success' }, t.follow && dayOverridden ? '夜间已选' : '当前使用')),
-            h('span', { class: 'evui-small evui-muted' }, x.summary)))));
-      })(),
+              x.active && h('span', { class: 'evui-tag evui-tag-success' }, aw.follow && dayOverridden ? '夜间已选' : '当前使用')),
+            h('span', { class: 'evui-small evui-muted' }, x.summary))))),
+
+        section('EvuiOS 桌面壁纸与卡片编排',
+          list(
+            item('自定义桌面壁纸', assets.wallpaper
+              ? `已启用壁纸（来源：${acfg.wallpaper_source === 'custom' ? '车主自定义上传' : acfg.wallpaper_source}）`
+              : '未设置图片壁纸，当前使用主题纯净底色（支持 PNG / JPEG / WebP ≤ 8 MB）',
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+                h('button', { class: 'evui-btn evui-btn-primary', onclick: (e) => openDiyQr(e.currentTarget, 'wallpaper', '手机扫码 16:10 裁切传壁纸') }, '手机扫码裁切'),
+                h('button', { class: 'evui-btn', onclick: () => uploadAssetFile('wallpaper', 'image/png,image/jpeg,image/webp', '桌面壁纸') }, '本机选图'),
+                assets.wallpaper && button('恢复无壁纸', () => Sys.call('appearance.reset_slot', { slot: 'wallpaper' })))),
+            assets.wallpaper && item('壁纸暗化对比层', `当前暗化 ${acfg.dim_percent ?? 45}%（保证行车强光下图标与文字清晰可读）`,
+              h('input', {
+                type: 'range', min: '0', max: '85', step: '5', value: String(acfg.dim_percent ?? 45),
+                style: 'width:180px',
+                onchange: (e) => runUi(e.currentTarget, () => saveApp({ dim_percent: Number(e.target.value) })),
+              })),
+            item('首页应用图标列数', '调整桌面应用磁贴密度（宽屏默认 5 列）',
+              seg([['4', '4 列宽松'], ['5', '5 列标准'], ['6', '6 列紧凑']], String(acfg.grid_columns || 5), (v) => saveApp({ grid_columns: Number(v) }), '应用网格列数'))),
+          h('details', { class: 'evui-card', 'data-fold-id': 'home-dash-cards' },
+            h('summary', { style: 'cursor:pointer;font-weight:600' }, `首页仪表概览卡自选与排序（已启用 ${activeCards.length} 张，支持 2~6 张）`),
+            h('div', { class: 'evui-list', style: 'margin-top:10px' },
+              ...ALL_DASH_CARDS.map(([cid, label]) => {
+                const idx = activeCards.indexOf(cid);
+                const on = idx >= 0;
+                return item(
+                  [label, on && h('span', { class: 'evui-tag', style: 'margin-left:6px' }, `第 ${idx + 1} 位`)],
+                  on ? '正在首页顶部展示' : '未展示',
+                  h('div', { class: 'evui-row', style: 'gap:6px' },
+                    on && h('button', { class: 'evui-btn', disabled: idx === 0, onclick: (e) => moveCard(e.currentTarget, cid, -1) }, '↑'),
+                    on && h('button', { class: 'evui-btn', disabled: idx === activeCards.length - 1, onclick: (e) => moveCard(e.currentTarget, cid, 1) }, '↓'),
+                    toggle(on, (v) => toggleCard(cid, v), label)));
+              })))),
+
+        section('P 挡驻车与充电全屏屏保',
+          list(
+            item('启用驻车全屏屏保', '仅在驻车 P 挡且无告警时激活；轻触屏幕任意处、踩刹车或挂挡 0 毫秒瞬时退出',
+              h('div', { class: 'evui-row', style: 'gap:10px' },
+                DESK?.Desk?.openScreensaver && h('button', { class: 'evui-btn', onclick: () => DESK.Desk.openScreensaver(ss.style) }, '立即预览屏保'),
+                toggle(!!ss.enabled, (on) => saveApp({ screensaver: { enabled: on } }), '启用驻车全屏屏保'))),
+            item('屏保视觉样式', '支持极简大字时钟、能量与充电流光仪表、3D 实时车况展台',
+              seg([['car_stage', '3D 车况展台'], ['energy_gauge', '充电流光环'], ['minimal_clock', '极简大时钟']], ss.style || 'car_stage', (v) => saveApp({ screensaver: { style: v } }), '屏保样式')),
+            item('P 挡无操作自动进入', '停在 EvuiOS 页面无触控达到设定时长后自动进入屏保',
+              pick([['0', '仅手动或充电触发'], ['2', '静置 2 分钟'], ['5', '静置 5 分钟'], ['10', '静置 10 分钟']], String(ss.auto_idle_minutes || 0), (v) => saveApp({ screensaver: { auto_idle_minutes: Number(v) } }), '自动进入时长')),
+            item('充电时自动点亮能量屏保', '插枪充电中静置 1 分钟自动展示大号电量与充电功率',
+              toggle(!!ss.auto_when_charging, (on) => saveApp({ screensaver: { auto_when_charging: on } }), '充电自动屏保')))),
+      ];
+    }
+
+    // ================================================================ 分页 2：顶栏与原车 HUD (#overlay)
+    if (themeTab === 'hud') {
+      const hInfo = sb.health;
+      const healthText = hInfo.tripped
+        ? hInfo.reason || '已触发连续异常熔断，点右侧按钮手动重启'
+        : hInfo.running
+          ? `独立轻量 X11 进程运行中（PID ${hInfo.pid}，累计自愈 ${hInfo.restarts} 次）`
+          : hInfo.reason || '未运行（非车机 X11 环境下通过上方沙盘实时预览）';
+      const offsetSlider = h('input', {
+        type: 'range', min: '-360', max: '360', step: '12', value: String(cfg.offset_x),
+        'aria-label': '水平位置微调', style: 'width:180px',
+        onchange: (e) => runUi(e.currentTarget, () => saveSb({ offset_x: Number(e.target.value) })),
+      });
+
+      const WIDGET_META = {
+        tires: ['四轮胎压悬浮微卡', '实时显示四轮胎压（bar），低于 2.4 bar 自动琥珀黄提醒'],
+        power_battery: ['动力输出与电池微卡', '实时显示电机功率（kW）、电池包温度与低压电瓶电压'],
+        climate_nav: ['座舱温度与续航微卡', '实时显示舱内/车外温度与当前表显续航里程'],
+      };
+      const curWidgets = cfg.widgets || [];
+      const updateWidget = async (id, patch) => {
+        const next = curWidgets.map((w) => (w.id === id ? { ...w, ...patch } : w));
+        await saveSb({ widgets: next });
+      };
+
+      // 胶囊排序列表
+      const orderedIds = [...new Set([...(cfg.item_order || []), ...(sb.all_items || []).map((x) => x.id)])];
+      const moveBarItem = (btnEl, id, dir) => runUi(btnEl, async () => {
+        const listIds = orderedIds.filter((x) => (sb.all_items || []).some((it) => it.id === x));
+        const idx = listIds.indexOf(id);
+        const nxt = idx + dir;
+        if (idx < 0 || nxt < 0 || nxt >= listIds.length) return;
+        [listIds[idx], listIds[nxt]] = [listIds[nxt], listIds[idx]];
+        await saveSb({ item_order: listIds });
+      });
+
+      return [
+        sandbox,
+        subBar,
+        section('经典动态功率 / 动能回收能量条（屏幕顶缘无感穿透）',
+          h('p', { class: 'evui-small evui-muted' }, '致敬经典 Model S/X 仪表能量线：加速向右延展输出条，松电门向左亮起翠绿动能回收条，插枪充电呈呼吸脉冲；X11 Input-Shape 100% 触控穿透，静止时 0% CPU 休眠。'),
+          list(
+            item('启用顶部动态能量条', '倒车、全屏视频或息屏时自动隐身',
+              toggle(!!pbCfg.enabled, (on) => saveSb({ power_bar: { enabled: on } }), '启用顶部动态能量条')),
+            pbCfg.enabled && item('线条粗细与位置', `当前厚度 ${pbCfg.height_px || 3} px`,
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:10px' },
+                seg([['2', '2px 极细'], ['3', '3px 标准'], ['5', '5px 醒目']], String(pbCfg.height_px || 3), (v) => saveSb({ power_bar: { height_px: Number(v) } }), '能量条粗细'),
+                seg([['top_edge', '屏幕最顶缘'], ['below_bar', '顶栏下方']], pbPos, (v) => saveSb({ power_bar: { position: v } }), '能量条位置'))),
+            pbCfg.enabled && item('插枪充电呼吸灯效', '驻车充电中以柔和青绿流光指示正在补能',
+              toggle(pbCfg.show_charge_pulse !== false, (on) => saveSb({ power_bar: { show_charge_pulse: on } }), '充电呼吸灯效')))),
+
+        section('原车共生悬浮 HUD 微卡（硬编码避开左上角车速禁区）',
+          h('p', { class: 'evui-small evui-muted' }, '悬浮于原车地图角落或左侧 SR 可视化底部空白处，100% 触控穿透不挡滑动地图；原车弹窗、接管告警、打转向灯盲区影像或挂倒挡时毫秒级自动退避。'),
+          list(...curWidgets.map((w) => {
+            const [title, desc] = WIDGET_META[w.id] || [w.id, ''];
+            return item(title, desc,
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:10px' },
+                w.enabled && pick([
+                  ['bottom_right', '地图右下角'],
+                  ['top_right', '地图右上角'],
+                  ['bottom_left', 'SR 区域左下角'],
+                ], w.anchor || 'bottom_right', (anc) => updateWidget(w.id, { anchor: anc }), `${title}停靠位置`),
+                toggle(!!w.enabled, (on) => updateWidget(w.id, { enabled: on }), title)));
+          }))),
+
+        section('原车顶部状态栏与胶囊编排',
+          list(
+            item('启用原车顶部状态栏', '由 EvuiOS 统一托管状态指示与跨应用快捷控制面板', toggle(cfg.enabled, (on) => saveSb({ enabled: on }), '启用原车顶部状态栏')),
+            item('隐私隐身', '一键隐藏顶栏普通胶囊（远程观看红标与工厂模式提醒始终保留）', toggle(cfg.hidden, (on) => saveSb({ hidden: on }), '隐私隐身')),
+            item('视觉样式与紧凑度', '默认「原厂无框」，直接融入特斯拉原厂顶部状态图标',
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:10px' },
+                seg([['native', '原厂无框'], ['glass', '毛玻璃'], ['pill', '圆角胶囊']], cfg.style, (v) => saveSb({ style: v }), '视觉样式'),
+                h('label', { class: 'evui-row evui-small' }, toggle(!!cfg.compact, (on) => saveSb({ compact: on }), '紧凑间距'), '紧凑间距'))),
+            item('停靠位置', '选择「自动」时根据左右舵自动镜像到原车顶栏空白处',
+              seg([['auto', '自动'], ['left', '偏左'], ['center', '居中'], ['right', '偏右']], cfg.position, (v) => saveSb({ position: v }), '停靠位置')),
+            item('水平微调', `当前偏移 ${cfg.offset_x} px`, h('div', { class: 'evui-row' }, offsetSlider, cfg.offset_x !== 0 && button('归零', () => saveSb({ offset_x: 0 })))),
+            item('自动避让原车图标', '检测到原车新出现定位箭头、蓝牙或告警图标时自动横移让位', toggle(cfg.auto_avoid, (on) => saveSb({ auto_avoid: on }), '自动避让原车图标')),
+            item('全屏与隐私锁自动隐身', '全屏看视频时自动隐藏；隐私锁屏同步隐身',
+              h('div', { class: 'evui-row evui-wrap' },
+                h('label', { class: 'evui-row evui-small' }, toggle(cfg.hide_in_fullscreen, (on) => saveSb({ hide_in_fullscreen: on }), '全屏免打扰'), '全屏免打扰'),
+                h('label', { class: 'evui-row evui-small' }, toggle(cfg.hide_when_locked, (on) => saveSb({ hide_when_locked: on }), '隐私锁隐身'), '隐私锁隐身'))),
+            item('系统 HUD（CPU / 温度 / 内存 / 网速）', '以等宽数字显示负载、温度、内存占比与网速，息屏零采样', toggle(cfg.show_hud_sys, (on) => saveSb({ show_hud_sys: on }), '系统 HUD')),
+            item('低压电瓶 HUD', '以等宽数字显示低压电瓶电压，低于 12.2V 自动变黄提醒', toggle(cfg.show_hud_lv, (on) => saveSb({ show_hud_lv: on }), '低压电瓶 HUD')),
+            item('长按顶栏图标动作', '短按打开快捷控制面板，长按 0.6 秒执行',
+              seg([['open_home', '打开首页'], ['open_sentry', '哨兵记录'], ['toggle_hidden', '隐私隐身']], cfg.long_press_action, (v) => saveSb({ long_press_action: v }), '长按动作')),
+            item('顶栏渲染进程状态', healthText, button('重启顶栏', async () => { await Sys.call('statusbar.restart'); toast('已重新拉起顶栏进程'); }))),
+          sb.all_items.length > 0 && h('details', { class: 'evui-card', 'data-fold-id': 'sb-items' },
+            h('summary', { class: 'evui-muted', style: 'cursor:pointer' }, `胶囊排序与分项显隐（${sb.all_items.length} 项，远程观看与工厂模式固定最前且不可隐藏）`),
+            h('div', { class: 'evui-list', style: 'margin-top:10px' },
+              ...orderedIds.map((id) => sb.all_items.find((x) => x.id === id)).filter(Boolean).map((it, idx, arr) =>
+                item(it.title, it.hidden ? '已在顶栏隐藏，后台继续运行' : '正在顶栏显示',
+                  h('div', { class: 'evui-row', style: 'gap:6px' },
+                    h('button', { class: 'evui-btn', disabled: idx === 0, onclick: (e) => moveBarItem(e.currentTarget, it.id, -1) }, '↑'),
+                    h('button', { class: 'evui-btn', disabled: idx === arr.length - 1, onclick: (e) => moveBarItem(e.currentTarget, it.id, 1) }, '↓'),
+                    toggle(!it.hidden, (show) => saveSb(show ? { show_item: it.id } : { hide_item: it.id }), it.title))))))),
+      ];
+    }
+
+    // ================================================================ 分页 3：车模涂装与无损换肤 (#car-skin)
+    if (themeTab === 'skin') {
+      const cv = h('canvas', { class: 'car3d-canvas', width: 760, height: 260 });
+      let wrapImg = null;
+      if (assets.car_wrap) {
+        const im = new Image();
+        im.onload = () => { wrapImg = im; drawCar3d(); };
+        im.src = `/appearance/asset/car_wrap?v=${appearanceAssetRev}`;
+      }
+      const silhouette = activeModelMeta.silhouette || 'sedan';
+      const paintHex = acfg.preview_paint_hex || '#e2e8f0';
+      const wheelStyle = acfg.preview_wheel_style || 'uberturbine';
+
+      function drawCar3d() {
+        const ctx = cv.getContext('2d');
+        if (!ctx) return;
+        const w = cv.width, h = cv.height;
+        ctx.clearRect(0, 0, w, h);
+        const rad = (car3dYaw * Math.PI) / 180;
+        const cos = Math.cos(rad), sin = Math.sin(rad);
+        const cx = w / 2, cy = h * 0.64;
+
+        // Showroom floor grid & spotlight
+        const halo = ctx.createRadialGradient(cx, cy + 16, 16, cx, cy + 16, 260);
+        halo.addColorStop(0, 'rgba(59, 130, 246, 0.32)');
+        halo.addColorStop(0.55, 'rgba(15, 23, 42, 0.18)');
+        halo.addColorStop(1, 'rgba(15, 23, 42, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + 20, 260, 54, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + 20, 220, 42, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // 3D yaw perspective skew & body profile per model silhouette
+        ctx.save();
+        ctx.translate(cx + sin * 14, cy - 8);
+        const flip = cos < 0 ? -1 : 1;
+        const foreshorten = 0.72 + 0.28 * Math.abs(cos);
+        ctx.scale(flip * foreshorten, 1);
+
+        ctx.fillStyle = paintHex;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        if (silhouette === 'cybertruck') {
+          ctx.moveTo(-190, 24);
+          ctx.lineTo(-182, -12);
+          ctx.lineTo(-18, -62);
+          ctx.lineTo(176, -18);
+          ctx.lineTo(184, 24);
+          ctx.closePath();
+        } else if (silhouette === 'suv' || silhouette === 'suv_x') {
+          ctx.moveTo(-176, 26);
+          ctx.quadraticCurveTo(-172, -12, -118, -22);
+          ctx.quadraticCurveTo(-56, -68, 36, -66);
+          ctx.quadraticCurveTo(116, -60, 158, -18);
+          ctx.quadraticCurveTo(180, -6, 178, 26);
+          ctx.closePath();
+        } else if (silhouette === 'roadster') {
+          ctx.moveTo(-184, 24);
+          ctx.quadraticCurveTo(-176, -6, -110, -14);
+          ctx.quadraticCurveTo(-36, -46, 38, -42);
+          ctx.quadraticCurveTo(114, -34, 178, -6);
+          ctx.lineTo(184, 24);
+          ctx.closePath();
+        } else {
+          // sedan / sedan_perf / plaid
+          const low = silhouette === 'plaid' ? 4 : 0;
+          ctx.moveTo(-180, 24 + low);
+          ctx.quadraticCurveTo(-174, -10, -116, -18);
+          ctx.quadraticCurveTo(-52, -56, 30, -54);
+          ctx.quadraticCurveTo(104, -48, 148, -14);
+          ctx.quadraticCurveTo(182, -4, 180, 24 + low);
+          ctx.closePath();
+        }
+        ctx.fill();
+        if (wrapImg) {
+          ctx.save();
+          ctx.clip();
+          ctx.globalAlpha = 0.84;
+          ctx.drawImage(wrapImg, -190, -70, 380, 110);
+          ctx.restore();
+        }
+        // Metallic specular highlight
+        const spec = ctx.createLinearGradient(0, -65, 0, 28);
+        spec.addColorStop(0, 'rgba(255,255,255,0.34)');
+        spec.addColorStop(0.45, 'rgba(255,255,255,0.04)');
+        spec.addColorStop(1, 'rgba(0,0,0,0.28)');
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = spec;
+        ctx.fillRect(-200, -75, 400, 120);
+        ctx.restore();
+        ctx.stroke();
+
+        // Panoramic glasshouse
+        ctx.fillStyle = 'rgba(11, 16, 28, 0.82)';
+        ctx.beginPath();
+        if (silhouette === 'cybertruck') {
+          ctx.moveTo(-122, -16);
+          ctx.lineTo(-16, -54);
+          ctx.lineTo(84, -30);
+          ctx.lineTo(80, -12);
+          ctx.closePath();
+        } else {
+          const topY = silhouette === 'suv' || silhouette === 'suv_x' ? -58 : -46;
+          ctx.moveTo(-102, -16);
+          ctx.quadraticCurveTo(-44, topY, 28, topY + 2);
+          ctx.quadraticCurveTo(92, topY + 8, 124, -14);
+          ctx.closePath();
+        }
+        ctx.fill();
+
+        // Performance carbon fiber spoiler
+        if (silhouette === 'sedan_perf' || silhouette === 'plaid' || silhouette === 'roadster') {
+          ctx.strokeStyle = '#1e293b';
+          ctx.lineWidth = 4.5;
+          ctx.beginPath();
+          ctx.moveTo(154, -16);
+          ctx.lineTo(184, -23);
+          ctx.stroke();
+        }
+
+        // Headlight & diffuses taillight bar
+        ctx.strokeStyle = '#93c5fd';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(-174, 4);
+        ctx.lineTo(-136, -1);
+        ctx.stroke();
+        ctx.strokeStyle = '#f87171';
+        ctx.beginPath();
+        ctx.moveTo(146, -2);
+        ctx.lineTo(176, 3);
+        ctx.stroke();
+
+        // Wheels & brake calipers
+        const wheelR = silhouette === 'cybertruck' ? 30 : 26;
+        for (const wx of [-114, 114]) {
+          ctx.fillStyle = '#090d16';
+          ctx.beginPath();
+          ctx.arc(wx, 26, wheelR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = wheelStyle === 'cyber' ? '#64748b' : '#cbd5e1';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(wx, 26, wheelR - 7, 0, Math.PI * 2);
+          ctx.stroke();
+          // Red performance brake caliper
+          if (silhouette === 'sedan_perf' || silhouette === 'plaid' || silhouette === 'roadster' || wheelStyle === 'uberturbine') {
+            ctx.fillStyle = '#ef4444';
+            ctx.beginPath();
+            ctx.arc(wx - 7, 23, 5.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          // Spokes
+          const spokes = wheelStyle === 'arachnid' ? 10 : wheelStyle === 'cyber' ? 6 : wheelStyle === 'aero' ? 7 : 8;
+          ctx.strokeStyle = 'rgba(203, 213, 225, 0.68)';
+          ctx.lineWidth = wheelStyle === 'cyber' || wheelStyle === 'aero' ? 2.8 : 1.6;
+          for (let i = 0; i < spokes; i++) {
+            const a = (i / spokes) * Math.PI * 2 + rad;
+            ctx.beginPath();
+            ctx.moveTo(wx, 26);
+            ctx.lineTo(wx + Math.cos(a) * (wheelR - 8), 26 + Math.sin(a) * (wheelR - 8));
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+
+        // Angle HUD badge
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.65)';
+        ctx.font = '600 12px -apple-system, sans-serif';
+        ctx.fillText(`视角 ${Math.round(((car3dYaw % 360) + 360) % 360)}° · 左右拖动 360° 旋转预览`, 16, h - 12);
+      }
+
+      const spinBtn = h('button', {
+        class: 'evui-btn',
+        style: 'background:rgba(255,255,255,.1);color:#fff;border-color:rgba(255,255,255,.2)',
+        onclick: (e) => { car3dAutoSpin = !car3dAutoSpin; e.currentTarget.textContent = car3dAutoSpin ? '暂停旋转' : '自动旋转'; },
+      }, car3dAutoSpin ? '暂停旋转' : '自动旋转');
+
+      let dragX = null;
+      cv.addEventListener('pointerdown', (e) => {
+        cv.setPointerCapture(e.pointerId);
+        dragX = e.clientX;
+        car3dAutoSpin = false;
+        spinBtn.textContent = '自动旋转';
+      });
+      cv.addEventListener('pointermove', (e) => {
+        if (dragX == null) return;
+        car3dYaw += (e.clientX - dragX) * 0.65;
+        dragX = e.clientX;
+        drawCar3d();
+      });
+      cv.addEventListener('pointerup', () => { dragX = null; });
+      cv.addEventListener('pointercancel', () => { dragX = null; });
+
+      stopCar3dSpin();
+      drawCar3d();
+      car3dSpinTimer = setInterval(() => {
+        if (!cv.isConnected) return stopCar3dSpin();
+        if (car3dAutoSpin && Sys.visible()) {
+          car3dYaw = (car3dYaw + 0.9) % 360;
+          drawCar3d();
+        }
+      }, 45);
+
+      const PAINT_SWATCHES = [
+        ['#e2e8f0', '珍珠白'],
+        ['#1e2430', '纯黑'],
+        ['#475569', '星空灰'],
+        ['#94a3b8', '快银'],
+        ['#1d4ed8', '深海蓝'],
+        ['#b91c1c', '烈焰红'],
+      ];
+
+      const stageCard = h('div', { class: 'car3d-card' },
+        h('div', { class: 'evui-row evui-wrap', style: 'justify-content:space-between;gap:10px' },
+          h('div', {},
+            h('strong', {}, `360° 车模与涂装实时展台 · ${activeModelMeta.title}`),
+            h('div', { class: 'evui-small', style: 'color:rgba(226,232,240,.7)' }, activeModelMeta.subtitle || '支持切换原厂内置车型、上传 UV 车衣、个性车牌或从商店安装 3D 车模')),
+          h('div', { class: 'evui-row', style: 'gap:8px' },
+            spinBtn,
+            visibleApps.some((a) => a.app_id === 'evui.store') && h('button', {
+              class: 'evui-btn evui-btn-primary',
+              onclick: () => Sys.go('/open/evui.store'),
+            }, '去商店逛车模专区'))),
+        cv,
+        h('div', { class: 'evui-row evui-wrap', style: 'justify-content:space-between;gap:12px' },
+          h('div', { class: 'swatches' },
+            h('span', { class: 'evui-small', style: 'color:rgba(226,232,240,.75)' }, '底漆：'),
+            ...PAINT_SWATCHES.map(([hex, label]) => h('button', {
+              type: 'button', class: 'swatch', style: `background:${hex}`, title: label,
+              'aria-pressed': String(paintHex.toLowerCase() === hex),
+              onclick: (e) => runUi(e.currentTarget, () => saveApp({ preview_paint_hex: hex })),
+            })),
+            h('input', {
+              type: 'color', value: paintHex, title: '自选车漆颜色',
+              style: 'width:32px;height:32px;padding:0;border:0;background:none;cursor:pointer',
+              onchange: (e) => runUi(e.currentTarget, () => saveApp({ preview_paint_hex: e.target.value })),
+            })),
+          seg([
+            ['uberturbine', '涡轮轮毂'],
+            ['arachnid', '蛛网轮毂'],
+            ['sport', '运动轮毂'],
+            ['aero', '风尚轮毂'],
+            ['cyber', '赛博装甲轮'],
+          ], wheelStyle, (v) => saveApp({ preview_wheel_style: v }), '轮毂样式')));
+
+      const editDrawerTitle = async (da) => {
+        const box = dialog({
+          title: `自定义「${da.name}」在原车应用栏的名称`,
+          input: { label: '显示名称（留空则恢复应用默认名称，最多 20 字）', placeholder: da.name, value: da.custom_title || '', maxlength: 20 },
+          choices: [{ value: 'cancel', label: '取消' }, { value: 'ok', label: '保存', style: 'primary' }],
+        });
+        if ((await box.answer) !== 'ok') return;
+        await runUi(null, async () => {
+          await saveApp({ launcher_titles: { [da.app_id]: box.text().trim() } });
+          toast('已更新原车应用栏图标名称');
+        });
+      };
+
+      const skinPkgs = (aw.packages || []).filter((p) =>
+        (p.tags || []).some((t) => ['car_model', 'car_wrap', 'car_plate', 'font', 'sound'].includes(t)));
+      const oemModelOptions = [
+        ...(acfg.car_model_source && !acfg.car_model_source.startsWith('oem:')
+          ? [[acfg.car_model_source, `当前非预设：${activeModelMeta.title}`]]
+          : []),
+        ...(aw.oem_variants || []).map((v) => [v.source || 'oem:default', `${v.title}（${v.subtitle}）`]),
+      ];
+      const selectedModelSource = acfg.car_model_source || 'oem:default';
+
+      return [
+        sandbox,
+        subBar,
+        stageCard,
+        skinSt.watchdog_tripped_reason && h('div', { class: 'notice warning' },
+          h('div', { class: 'evui-grow' }, skinSt.watchdog_tripped_reason)),
+        renderPackagesSection(skinPkgs, '已安装的 3D 车模与原车换肤套装（支持一键整套启用或单选部件混搭）'),
+
+        section('3D 车辆显示模型替换（内存无损挂载 · 免 Root）',
+          h('p', { class: 'evui-small evui-muted' }, '可直接映射原车固件内置的高性能/旗舰车型外观，或安装/上传 ≤ 30,000 三角面的静态 .glb/.mesh 车模网格。'),
+          list(
+            item('原车 3D 车型预设切换',
+              acfg.car_model_source ? `当前选择：${activeModelMeta.title}` : '当前使用本车原厂默认 3D 模型',
+              pick(
+                oemModelOptions,
+                selectedModelSource,
+                async (val) => {
+                  const r = val === 'oem:default'
+                    ? await Sys.call('appearance.reset_slot', { slot: 'car_model' })
+                    : await Sys.call('appearance.apply_package', { app_id: val, parts: ['car_model'] });
+                  appearanceAssetRev = Date.now();
+                  await draw();
+                  await promptReloadIfNeeded(r);
+                },
+                '原车 3D 车型预设')),
+            item('上传静态 3D 车模文件 (.glb / .mesh)',
+              assets.car_model ? `已加载自定义 3D 网格（来源：${activeModelMeta.title}）` : '支持 glTF 2.0 (.glb) 或 Godot (.mesh) 静态车模，≤ 15 MB',
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+                h('button', { class: 'evui-btn', onclick: () => uploadAssetFile('car_model', '.glb,.mesh,model/gltf-binary', '3D 车模') }, '上传 3D 车模'),
+                acfg.car_model_source && button('恢复原厂车模', async () => {
+                  const r = await Sys.call('appearance.reset_slot', { slot: 'car_model' });
+                  appearanceAssetRev = Date.now();
+                  await draw();
+                  await promptReloadIfNeeded(r);
+                }))))),
+
+        section('3D 车衣涂装、个性车牌、全局字体与锁车音效',
+          list(
+            item('3D 车衣 UV 贴图（零黑屏热生效）',
+              assets.car_wrap ? `已启用车衣贴图（来源：${acfg.car_wrap_source}）${skinSt.hot_wrap_staged ? ' · 已同步玩具箱目录' : ''}` : '支持 1024×1024 / 2048×2048 PNG 车衣展开图，同步原车 Colorizer 车衣工坊',
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+                h('button', { class: 'evui-btn evui-btn-primary', onclick: (e) => openDiyQr(e.currentTarget, 'car_wrap', '手机扫码传 3D 车衣贴图') }, '手机扫码传车衣'),
+                h('button', { class: 'evui-btn', onclick: () => uploadAssetFile('car_wrap', 'image/png', '3D 车衣贴图') }, '本机上传 PNG'),
+                assets.car_wrap && button('移除车衣', () => Sys.call('appearance.reset_slot', { slot: 'car_wrap' })))),
+            item('个性车牌贴图（零黑屏热生效）',
+              assets.car_plate ? `已启用自定义车牌（来源：${acfg.car_plate_source}）` : '支持 4:1 比例 PNG 车牌贴图（≤ 2 MB）',
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+                h('button', { class: 'evui-btn', onclick: (e) => openDiyQr(e.currentTarget, 'car_plate', '手机扫码制作个性车牌') }, '手机扫码制作'),
+                h('button', { class: 'evui-btn', onclick: () => uploadAssetFile('car_plate', 'image/png', '车牌贴图') }, '上传 PNG'),
+                assets.car_plate && button('恢复默认', () => Sys.call('appearance.reset_slot', { slot: 'car_plate' })))),
+            item('原车全局字体替换（.ttf / .otf / .ttc · ≤ 32 MB）',
+              acfg.font_source
+                ? `已启用字体（来源：${acfg.font_source}）${skinSt.mounted ? ` · 已内存挂载 ${skinSt.covered_files.length} 个字体文件` : ''}${acfg.pending_sleep_reload ? ' · 待锁车静默重载' : skinSt.reload_needed ? ' · 待界面重载生效' : ''}`
+                : '严格校验 OpenType 必需字表与中文 CJK 字形覆盖，坏字体绝不挂载，防止原车界面乱码或崩溃',
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+                h('button', { class: 'evui-btn evui-btn-primary', onclick: (e) => openDiyQr(e.currentTarget, 'font', '手机扫码上传原车字体') }, '手机传字体'),
+                h('button', { class: 'evui-btn', onclick: () => uploadAssetFile('font', '.ttf,.otf,.ttc,font/*', '全局字体') }, '本机上传'),
+                acfg.font_source && button('恢复原厂字体', async () => {
+                  const r = await Sys.call('appearance.reset_slot', { slot: 'font' });
+                  appearanceAssetRev = Date.now();
+                  await draw();
+                  await promptReloadIfNeeded(r);
+                }))),
+            item('自定义锁车音效（Boombox .wav · 零黑屏热生效）',
+              assets.lock_chime ? `已启用自定义锁车音（来源：${acfg.lock_chime_source}，原厂音效已自动备份）` : '支持 12 秒以内无压缩 PCM WAV 音频（≤ 2 MB），一键恢复原厂音效',
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:8px;align-items:center' },
+                assets.lock_chime && h('audio', { controls: true, src: `/appearance/asset/lock_chime?v=${appearanceAssetRev}`, style: 'height:34px;max-width:190px' }),
+                h('button', { class: 'evui-btn evui-btn-primary', onclick: (e) => openDiyQr(e.currentTarget, 'lock_chime', '手机扫码试听并上传锁车音') }, '手机传音效'),
+                h('button', { class: 'evui-btn', onclick: () => uploadAssetFile('lock_chime', '.wav,audio/wav', '锁车音效') }, '上传 WAV'),
+                assets.lock_chime && button('恢复原厂音效', () => Sys.call('appearance.reset_slot', { slot: 'lock_chime' })))),
+            item('需要界面重载时的默认生效策略',
+              '更换全局字体或 3D 车模时弹窗的默认首选项（每次弹窗你都可以随时改选另一项）',
+              seg([
+                ['confirm_immediate', '默认弹窗确认后立即黑屏生效'],
+                ['defer_until_sleep', '默认排入下次锁车休眠静默生效'],
+              ], acfg.reload_policy || 'confirm_immediate', (v) => saveApp({ reload_policy: v }), '默认生效策略')))),
+
+        section('原车底部应用栏图标显隐、自定义名称与图标皮肤',
+          h('p', { class: 'evui-small evui-muted' }, '自由决定哪些应用放进特斯拉底部应用栏，并可单独替换应用在车机抽屉中的显示名称与 PNG 图标（自动转为无透明黑底高清车机格式）。'),
+          list(
+            item('核对并补回缺失的车机图标', '原车界面重置或升级后一键补回已开启的应用栏图标',
+              button('检查并补回', async () => {
+                const r = await Sys.call('launcher.reconcile');
+                toast(r.report.repaired.length ? `已补回 ${r.report.repaired.length} 个图标` : `已检查：${r.report.intact}/${r.report.expected} 正常`);
+              })),
+            ...(aw.drawer_apps || []).map((da) => item(
+              [da.custom_title ? `${da.custom_title}（原名：${da.name}）` : da.name, ' ', da.has_custom_icon && h('span', { class: 'evui-tag evui-tag-success' }, '自定义图标')],
+              da.launcher_icon ? '已在原车底部应用栏显示独立图标' : '仅在 EvuiOS 内打开（不占原车应用栏格子）',
+              h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+                h('button', { class: 'evui-btn', onclick: () => editDrawerTitle(da) }, '改名'),
+                h('button', { class: 'evui-btn', onclick: () => uploadAssetFile(`drawer_icon:${da.app_id}`, 'image/png', `${da.name}抽屉图标`) }, '换图标'),
+                da.has_custom_icon && button('还原图标', () => Sys.call('appearance.reset_slot', { slot: `drawer_icon:${da.app_id}` })),
+                toggle(da.launcher_icon, async (show) => {
+                  await Sys.call('launcher.set_icon', { app_id: da.app_id, show });
+                  toast(show ? `已将「${da.name}」加入原车应用栏` : `已从原车应用栏隐藏「${da.name}」`);
+                  await draw();
+                }, `${da.name}原车图标`)))))),
+      ];
+    }
+
+    // ================================================================ 分页 4：深度模块与布局实验室 (#car-modules)
+    const safeViews = aw.safe_views || [];
+    const mods = aw.modules || [];
+    return [
+      sandbox,
+      subBar,
+      section('原车非安全装饰组件运行时精简（零重启即时微调）',
+        h('p', { class: 'evui-small evui-muted' }, '通过 QtCar 桥接层对非安全装饰视图执行内存级显隐微调。车速、挡位、告警灯、辅助驾驶接管提示、倒车与盲区摄像头已在 C++ 与 Rust 双重硬编码锁定，绝不允许隐藏。'),
+        list(
+          ...safeViews.map((sv) => item(sv.title, `${sv.description}（视图标识：${sv.view}）`,
+            toggle(!!sv.hidden, (hide) => saveApp({ ui_tweaks: { [sv.view]: hide } }), sv.title))),
+          safeViews.some((sv) => sv.hidden) && item('一键还原全部视图微调', '立即恢复原车所有装饰组件初始可见状态',
+            button('恢复默认布局', () => Sys.call('appearance.reset_slot', { slot: 'ui_tweaks' }))))),
+
+      section('五重安全护栏下的系统界面模块（L4 专家级）',
+        h('p', { class: 'evui-small evui-muted' }, '所有深度模块均运行在 Linux mount --bind 内存覆盖层之上：具备固件版本与原文件 SHA-256 前置校验、同路径独占互斥锁、OTA 升级自动挂起，以及 90 秒 QtCar 连续崩溃自动卸载熔断看门狗。'),
+        mods.length
+          ? list(...mods.map((m) => item(
+              [m.name, ' ', h('span', { class: 'evui-tag' }, `v${m.version}`),
+                m.exclusive && h('span', { class: 'evui-tag' }, 'UI 独占锁'),
+                m.guards_ui && h('span', { class: 'evui-tag evui-tag-success' }, '90s 崩溃熔断保护'),
+                m.expect_sha256_count > 0 && h('span', { class: 'evui-tag' }, `SHA256 校验 ${m.expect_sha256_count} 项`)],
+              m.status?.on ? '当前模块已挂载生效' : (m.status?.reason || m.summary || '未启用'),
+              h('button', { class: 'evui-btn', onclick: () => { appReturnHash = location.hash || '#car-modules'; location.hash = `app/${m.app_id}`; } }, '模块管理 ›'))))
+          : h('div', { class: 'evui-empty' }, '当前未安装需要 Root 挂载的 L4 深度界面模块。绝大多数主题、3D 车模、车衣、字体与锁车音均已通过免权限静态外观包原生支持。')),
+
+      section('一键恢复原厂纯净外观',
+        h('div', { class: 'evui-card evui-row evui-wrap', style: 'justify-content:space-between;gap:12px' },
+          h('div', { class: 'evui-grow' },
+            h('strong', {}, '卸载全部自定义换肤并恢复原厂默认'),
+            h('div', { class: 'evui-small evui-muted' }, '若只是短期去售后保养或借车，建议直接开启页面右上角「进店纯净原厂模式」（无需清除配置）；点击右侧按钮则会清空所有已启用的车模、车衣、字体、锁车音与布局微调。')),
+          button('全部恢复原厂外观', async () => {
+            if (!(await ask({
+              title: '将所有外观与原车换肤恢复为原厂默认？',
+              body: h('p', {}, '已挂载的字体、3D 车模、车衣贴图、锁车音效与装饰组件微调都会立即卸载还原。已下载的外观包不会删除。'),
+              ok: '确认恢复原厂',
+              style: 'danger',
+            }))) return;
+            const r = await Sys.call('appearance.reset_slot', { slot: 'all' });
+            appearanceAssetRev = Date.now();
+            toast('已恢复原厂默认外观');
+            await draw();
+            await promptReloadIfNeeded(r);
+          }, 'evui-btn-danger'))),
     ];
   },
 
@@ -1127,7 +2074,7 @@ const views = {
           meter('内存', u.memory, (m) => `已用 ${mb(m.total - m.free)}，共 ${mb(m.total)}`),
           meter('存储空间', u.space, (s) => `剩余 ${mb(s.free)}，共 ${mb(s.total)}`))),
         section('各个应用占用', apps.length ? list(apps.map((a) => h('div', { class: 'evui-item' }, h('img', { class: 'icon', src: `/icon/${a.app_id}`, alt: '' }),
-          h('button', { class: 'evui-btn-quiet evui-grow plain', onclick: () => { location.hash = `app/${a.app_id}`; } }, h('strong', {}, a.name),
+          h('button', { class: 'evui-btn-quiet evui-grow plain', onclick: () => { appReturnHash = location.hash || '#usage'; location.hash = `app/${a.app_id}`; } }, h('strong', {}, a.name),
             h('div', { class: 'evui-small evui-muted evui-num' }, [a.memory_bytes != null && `内存 ${mb(a.memory_bytes)}`, `空间 ${mb(space(a))}`, a.running && '正在后台运行', a.saving > 0 && `正在保存 ${a.saving} 个文件`].filter(Boolean).join(' · '))),
           a.running && button('关闭后台运行', () => stop(a))))) : h('div', { class: 'evui-empty' }, '还没有安装应用。')),
       ];
@@ -1157,7 +2104,7 @@ const views = {
     const shown = apps.filter((a) => !a.hidden);
     return [
       sub,
-      section('已安装应用', shown.length ? list(shown.map((a) => h('button', { class: 'evui-item', onclick: () => { location.hash = `app/${a.app_id}`; } },
+      section('已安装应用', shown.length ? list(shown.map((a) => h('button', { class: 'evui-item', onclick: () => { appReturnHash = location.hash || '#apps'; location.hash = `app/${a.app_id}`; } },
         h('img', { class: 'icon', src: `/icon/${a.app_id}`, alt: '' }),
         h('div', { class: 'evui-grow' },
           h('strong', {}, a.name), ' ', highTag(a),
@@ -1889,10 +2836,76 @@ Sys.on('phone.offer', async (o) => {
   }
 });
 
+function stopCar3dSpin() {
+  if (car3dSpinTimer) { clearInterval(car3dSpinTimer); car3dSpinTimer = null; }
+}
+
+// 统一的原车界面重载生效选择弹窗：支持慢动作冷却防行车误触，远程或非 P 挡时自动禁用立即黑屏选项
+let activeReloadDialog = null;
+async function promptReloadDialog(res, overviewOverride = null, preferSleepOverride = null) {
+  if (!res?.requires_reload) return;
+  if (activeReloadDialog) {
+    activeReloadDialog.close();
+    activeReloadDialog = null;
+  }
+  const [ov, awFallback] = await Promise.all([
+    overviewOverride ? Promise.resolve(overviewOverride) : Sys.call('overview').catch(() => null),
+    preferSleepOverride != null ? Promise.resolve(null) : Sys.call('appearance.view').catch(() => null),
+  ]);
+  const preferSleep = preferSleepOverride != null
+    ? preferSleepOverride
+    : (awFallback?.config?.reload_policy === 'defer_until_sleep');
+  const canImmediate = SYS.in_car && (!ov?.car?.connected || !!ov?.car?.parked);
+  const choices = canImmediate
+    ? [
+        { value: 'later', label: '稍后再说' },
+        { value: 'defer_sleep', label: '下次锁车休眠时静默生效', style: preferSleep ? 'primary' : '' },
+        { value: 'immediate', label: '确认并立即生效（黑屏 3~5 秒）', style: preferSleep ? '' : 'primary' },
+      ]
+    : [
+        { value: 'later', label: '稍后再说' },
+        { value: 'defer_sleep', label: '下次锁车休眠时静默生效', style: 'primary' },
+      ];
+  if (activeReloadDialog) {
+    activeReloadDialog.close();
+    activeReloadDialog = null;
+  }
+  const d = dialog({
+    title: '外观资源已安全挂载，选择生效时机',
+    slow: true,
+    body: [
+      h('p', {}, '新的原车全局字体已通过内存无损挂载就绪（未修改原厂系统分区一字节）。原车中控界面（QtCar）需重载一次以读取新字库：'),
+      h('p', { class: 'evui-small evui-muted' }, !canImmediate
+        ? '当前不在车机 P 挡驻车状态，无法立即执行屏幕黑屏重载；可排入下次锁车休眠时后台静默完成。'
+        : preferSleep
+          ? '你当前的默认偏好为「锁车休眠静默生效」，也可直接点击立即重载。'
+          : '默认推荐立即生效（屏幕短暂黑屏约 3~5 秒，不影响空调与行驶系统）；若不想打断当前操作，可选下次锁车休眠时静默完成。'),
+    ],
+    choices,
+  });
+  activeReloadDialog = d;
+  let ans;
+  try {
+    ans = await d.answer;
+  } finally {
+    if (activeReloadDialog === d) activeReloadDialog = null;
+  }
+  if (ans === 'immediate' || ans === 'defer_sleep') {
+    try {
+      const r = await Sys.call('appearance.reload_ui', { mode: ans });
+      toast(r.message || '已执行');
+      await draw();
+    } catch (e) {
+      toast(e.message, 'warning');
+    }
+  }
+}
+
 function topSection(hash) {
   const [name, id] = (hash || '').replace(/^#/, '').split('/');
   if (name === 'app' && id) return 'apps';
   if (['network', 'wifi', 'bluetooth', 'devices', 'privacy', 'remote'].includes(name)) return 'network';
+  if (['theme', 'overlay', 'car-skin', 'car-modules'].includes(name)) return 'theme';
   if (['apps', 'usage', 'sources'].includes(name)) return 'apps';
   if (['car', 'ota', 'signals', 'telemetry', ''].includes(name)) return 'car';
   if (name === 'places') return 'about';
@@ -1914,6 +2927,10 @@ const place = () => {
   if (name === 'privacy' || name === 'remote') { if (hashChanged) netTab = 'remote'; return { name: 'network' }; }
   if (name === 'bluetooth' || name === 'devices') { if (hashChanged) netTab = 'devices'; return { name: 'network' }; }
   if (name === 'wifi' || name === 'network') { if (hashChanged) netTab = 'wifi'; return { name: 'network' }; }
+  if (name === 'overlay') { if (hashChanged) themeTab = 'hud'; return { name: 'theme' }; }
+  if (name === 'car-skin') { if (hashChanged) themeTab = 'skin'; return { name: 'theme' }; }
+  if (name === 'car-modules') { if (hashChanged) themeTab = 'lab'; return { name: 'theme' }; }
+  if (name === 'theme') { if (hashChanged) themeTab = 'desk'; return { name: 'theme' }; }
   if (name === 'usage') { if (hashChanged) appsTab = 'usage'; return { name: 'apps' }; }
   if (name === 'sources') { if (hashChanged) appsTab = 'sources'; return { name: 'apps' }; }
   if (name === 'apps') { if (hashChanged) appsTab = 'installed'; return { name: 'apps' }; }
@@ -1951,6 +2968,34 @@ const onVisibleAgain = () => {
 Sys.on('shown', onVisibleAgain);
 document.addEventListener('visibilitychange', onVisibleAgain);
 Sys.on('backup.opened', confirmRestore);
+Sys.on('theme.changed', () => {
+  appearanceAssetRev = Date.now();
+  if (place().name !== 'theme') return;
+  if (!Sys.visible()) { dirtyWhileHidden = true; return; }
+  later();
+});
+Sys.on('appearance.phone_offer', () => {
+  if (diyQrDialog) {
+    diyQrDialog.close();
+    diyQrDialog = null;
+  }
+  if (place().name !== 'theme') return;
+  if (!Sys.visible()) { dirtyWhileHidden = true; return; }
+  later();
+});
+Sys.on('appearance.diy_applied', async (res) => {
+  appearanceAssetRev = Date.now();
+  if (diyQrDialog) {
+    diyQrDialog.close();
+    diyQrDialog = null;
+  }
+  if (!Sys.visible()) { dirtyWhileHidden = true; return; }
+  toast('已自动应用手机上传的外观资源');
+  if (place().name === 'theme') await draw();
+  if (SYS.in_car && res?.requires_reload) {
+    await promptReloadDialog(res);
+  }
+});
 
 main.addEventListener('toggle', (e) => {
   const d = e.target;
@@ -1964,15 +3009,18 @@ main.addEventListener('toggle', (e) => {
 function navTargetFor(k) {
   if (k === 'car') return { ota: 'ota', signals: 'signals', telemetry: 'telemetry' }[carTab] || 'car';
   if (k === 'network') return { devices: 'devices', remote: 'remote' }[netTab] || 'wifi';
+  if (k === 'theme') return { hud: 'overlay', skin: 'car-skin', lab: 'car-modules' }[themeTab] || 'theme';
   if (k === 'apps') return { usage: 'usage', sources: 'sources' }[appsTab] || 'apps';
   return k;
 }
 
 function side() {
   const now = place().name;
-  const activeKey = now === 'app' ? 'apps' : now === 'places' ? 'about' : now;
+  const activeKey = now === 'app'
+    ? (appReturnHash && topSection(appReturnHash) === 'theme' ? 'theme' : 'apps')
+    : now === 'places' ? 'about' : now;
   $('#side').replaceChildren(...Object.entries(SECTIONS).map(([k, t]) =>
-    h('button', { class: 'nav-btn', 'aria-pressed': String(k === activeKey), onclick: () => { location.hash = navTargetFor(k); } },
+    h('button', { class: 'nav-btn', 'aria-pressed': String(k === activeKey), onclick: () => { appReturnHash = ''; location.hash = navTargetFor(k); } },
       navSvg(k), h('span', {}, t))));
   $('#side [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
@@ -1989,6 +3037,7 @@ async function draw({ background = false } = {}) {
   const { name, id } = place();
   if (!(name === 'car' && carTab === 'signals')) { stopRawWatch(); signalsViewEl = null; }
   if (!(name === 'network' && netTab === 'devices')) stopBtPoll();
+  if (!(name === 'theme' && themeTab === 'skin')) stopCar3dSpin();
   try {
     const body = await views[name](id, { background });
     if (mine !== turn) return;
@@ -2023,16 +3072,20 @@ $('#back').onclick = () => {
     return;
   }
   if (location.hash.startsWith('#app/')) {
-    location.hash = { usage: 'usage', sources: 'sources' }[appsTab] || 'apps';
+    const ret = appReturnHash;
+    appReturnHash = '';
+    location.hash = ret ? ret.replace(/^#/, '') : ({ usage: 'usage', sources: 'sources' }[appsTab] || 'apps');
   }
   else if (location.hash === '#places') location.hash = 'about';
   else Sys.go('/');
 };
 window.addEventListener('hashchange', () => {
+  if (!location.hash.startsWith('#app/')) appReturnHash = '';
   const origin = DESK?.Desk.returnOrigin;
   if (origin) {
     const keepInDrilldown = !origin.hash?.startsWith('#app/') && (
       (topSection(origin.hash) === 'apps' && location.hash.startsWith('#app/')) ||
+      (topSection(origin.hash) === 'theme' && location.hash.startsWith('#app/')) ||
       (topSection(origin.hash) === 'about' && location.hash === '#places')
     );
     if (!matchesReturnOrigin(origin) && !keepInDrilldown) DESK.Desk.returnOrigin = null;

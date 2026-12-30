@@ -423,6 +423,7 @@ public:
     }
 
     ~EvuiOsBridgeAgent() override {
+        restore_all_ui_tweaks();
         restore_prompt_volume();
         restore_voice_native();
         if (timer_id_ != 0) killTimer(timer_id_);
@@ -1066,6 +1067,96 @@ private:
             QVariant qv(QString::fromUtf8(now_.car.act_value[a]));
             dv->setValue(qv, true);
             send_body_ack(id, true, action, "");
+        } else if (std::strcmp(cmd, "ui_tweak") == 0) {
+            char view_name[64]{};
+            bool hidden = false;
+            if (!extract_json_str(json, "view", view_name, sizeof(view_name)) ||
+                !extract_json_bool(json, "hidden", hidden)) {
+                return;
+            }
+            apply_ui_tweak(view_name, hidden);
+        } else if (std::strcmp(cmd, "ui_tweak_reset") == 0) {
+            restore_all_ui_tweaks();
+        }
+    }
+
+    static bool contains_icase(const char* hay, const char* needle) noexcept {
+        if (!hay || !needle || !needle[0]) return false;
+        for (size_t i = 0; hay[i]; ++i) {
+            size_t j = 0;
+            while (needle[j] && hay[i + j]) {
+                char a = hay[i + j];
+                char b = needle[j];
+                if (a >= 'A' && a <= 'Z') a = char(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = char(b - 'A' + 'a');
+                if (a != b) break;
+                ++j;
+            }
+            if (!needle[j]) return true;
+        }
+        return false;
+    }
+
+    // Hardcoded driving-safety blacklist: speedometer, PRND gear rail, telltales, alerts, AP takeover,
+    // backup/blind-spot cameras, and EvuiOS's own host container can NEVER be hidden or altered.
+    static bool is_protected_ui_view(const char* name) noexcept {
+        if (!name || !detail::is_word(name, 63)) return true;
+        static const char* const kProtected[] = {
+            "speed", "gear", "drivestate", "prnd", "telltale", "alert", "warning",
+            "takeover", "camera", "blindspot", "reverse", "autopilot", "airbag",
+            "brake", "fcw", "evuioshub"
+        };
+        for (const char* bad : kProtected) {
+            if (contains_icase(name, bad)) return true;
+        }
+        return false;
+    }
+
+    DisplayView* lookup_tweakable_view(const char* name) noexcept {
+        if (!name || !name[0] || is_protected_ui_view(name) || !theCenterDisplay) return nullptr;
+        DisplayView* target = theCenterDisplay->getSubViewByUIMarkupName(QString::fromUtf8(name), true);
+        if (!target || target == view_ || target == static_cast<DisplayView*>(theCenterDisplay)) return nullptr;
+        return target;
+    }
+
+    void apply_ui_tweak(const char* name, bool hidden) noexcept {
+        if (is_protected_ui_view(name) || !theCenterDisplay) return;
+        for (auto& slot : saved_ui_views_) {
+            if (slot.active && std::strcmp(slot.name, name) == 0) {
+                if (DisplayView* live = lookup_tweakable_view(slot.name)) {
+                    live->show(hidden ? false : slot.orig_visible);
+                }
+                if (!hidden) {
+                    slot.active = false;
+                    slot.name[0] = '\0';
+                }
+                return;
+            }
+        }
+        if (!hidden) return;
+        DisplayView* target = lookup_tweakable_view(name);
+        if (!target) return;
+        for (auto& slot : saved_ui_views_) {
+            if (!slot.active) {
+                std::strncpy(slot.name, name, sizeof(slot.name) - 1);
+                slot.name[sizeof(slot.name) - 1] = '\0';
+                slot.orig_visible = target->isVisible(nullptr);
+                slot.active = true;
+                target->show(false);
+                return;
+            }
+        }
+    }
+
+    void restore_all_ui_tweaks() noexcept {
+        for (auto& slot : saved_ui_views_) {
+            if (slot.active) {
+                if (DisplayView* live = lookup_tweakable_view(slot.name)) {
+                    live->show(slot.orig_visible);
+                }
+                slot.active = false;
+                slot.name[0] = '\0';
+            }
         }
     }
 
@@ -1145,6 +1236,7 @@ private:
         phone_state_ = PhoneCallState::None;
         call_hold_armed_[0] = call_hold_armed_[1] = false;
         prompt_playing_ = false;
+        restore_all_ui_tweaks();
         restore_prompt_volume();
         restore_voice_native();
     }
@@ -1216,6 +1308,13 @@ private:
     bool has_saved_volume_target_ = false;
     StwVolumeTarget saved_volume_target_{};
     bool has_wheel_ = false;
+
+    struct SavedUiView {
+        char name[64]{};
+        bool orig_visible = true;
+        bool active = false;
+    };
+    SavedUiView saved_ui_views_[16]{};
 
     char vin_[32]{};
     char rx_line_[8192]{};

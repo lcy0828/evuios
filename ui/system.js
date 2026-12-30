@@ -77,6 +77,14 @@ const Sys = {
       desk.others = [this];
       if (desk.car) this.setCar(desk.car);
       window.addEventListener('hashchange', () => DESK.Desk.moved(location.hash));
+      let lastAct = 0;
+      const act = () => {
+        const t = Date.now();
+        if (t - lastAct > 800) { lastAct = t; DESK.Desk?.noteActivity?.(); }
+      };
+      for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+        window.addEventListener(ev, act, { passive: true });
+      }
       return;
     }
     if (!SYS.page) return;
@@ -98,7 +106,7 @@ const Sys = {
       }
     };
   },
-  setCar(c) { this.car = c; this.emit('car.view', c); },
+  setCar(c) { this.car = c; for (const s of this.others) s.car = c; this.emit('car.view', c); },
 };
 
 /** 屏幕右下角：短消息和下载进度。 */

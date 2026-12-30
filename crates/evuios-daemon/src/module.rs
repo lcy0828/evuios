@@ -152,6 +152,12 @@ struct Mark {
     places: BTreeSet<PathBuf>,
     /// `start` has ended well.
     done: bool,
+    /// Car firmware version when this module was mounted (OTA change suspends `guards_ui` / firmware-pinned modules).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    firmware: Option<String>,
+    /// ELF Build-ID of `/usr/tesla/UI/bin/QtCar` when mounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gui_build_id: Option<String>,
 }
 
 /// Its files, and what is made of them.
@@ -339,13 +345,144 @@ pub fn take_off_all(core: &Core) {
     }
 }
 
+/// Extract GNU ELF Build-ID hex from `QtCar` by parsing only its 64-byte ELF header and `PT_NOTE` segments
+/// (< 8 KB read instead of loading a 150+ MB binary into RAM).
+pub fn read_qtcar_build_id(system_root: &Path) -> Option<String> {
+    for rel in ["usr/tesla/UI/bin/QtCar", "usr/bin/QtCar"] {
+        let p = system_root.join(rel);
+        if let Some(hex_id) = read_elf_gnu_build_id(&p) {
+            return Some(hex_id);
+        }
+    }
+    None
+}
+
+fn read_elf_gnu_build_id(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path).ok()?;
+    let mut ehdr = [0u8; 64];
+    f.read_exact(&mut ehdr).ok()?;
+    // ELF64 little-endian magic: 0x7f 'E' 'L' 'F', class=2 (64-bit), data=1 (LE)
+    if &ehdr[0..4] != b"\x7fELF" || ehdr[4] != 2 || ehdr[5] != 1 {
+        return None;
+    }
+    let e_phoff = u64::from_le_bytes(ehdr[32..40].try_into().ok()?);
+    let e_phentsize = u16::from_le_bytes(ehdr[54..56].try_into().ok()?) as usize;
+    let e_phnum = u16::from_le_bytes(ehdr[56..58].try_into().ok()?) as usize;
+    if !(56..=128).contains(&e_phentsize) || e_phnum == 0 || e_phnum > 128 {
+        return None;
+    }
+    f.seek(SeekFrom::Start(e_phoff)).ok()?;
+    let mut ph_table = vec![0u8; e_phentsize * e_phnum];
+    f.read_exact(&mut ph_table).ok()?;
+    for i in 0..e_phnum {
+        let ph = &ph_table[i * e_phentsize..(i + 1) * e_phentsize];
+        let p_type = u32::from_le_bytes(ph[0..4].try_into().ok()?);
+        if p_type != 4 {
+            continue; // PT_NOTE == 4
+        }
+        let p_offset = u64::from_le_bytes(ph[8..16].try_into().ok()?);
+        let p_filesz = u64::from_le_bytes(ph[32..40].try_into().ok()?) as usize;
+        if !(16..=64 * 1024).contains(&p_filesz) {
+            continue;
+        }
+        f.seek(SeekFrom::Start(p_offset)).ok()?;
+        let mut note = vec![0u8; p_filesz];
+        if f.read_exact(&mut note).is_err() {
+            continue;
+        }
+        let mut at = 0usize;
+        while at + 12 <= note.len() {
+            let namesz = u32::from_le_bytes([note[at], note[at + 1], note[at + 2], note[at + 3]]) as usize;
+            let descsz = u32::from_le_bytes([note[at + 4], note[at + 5], note[at + 6], note[at + 7]]) as usize;
+            let ntype = u32::from_le_bytes([note[at + 8], note[at + 9], note[at + 10], note[at + 11]]);
+            at += 12;
+            let name_pad = (namesz + 3) & !3;
+            let desc_pad = (descsz + 3) & !3;
+            if at.saturating_add(name_pad).saturating_add(descsz) > note.len() {
+                break;
+            }
+            if ntype == 3 && namesz == 4 && &note[at..at + 4] == b"GNU\0" && (16..=64).contains(&descsz) {
+                let desc_start = at + name_pad;
+                return Some(hex::encode(&note[desc_start..desc_start + descsz]));
+            }
+            at = at.saturating_add(name_pad).saturating_add(desc_pad);
+        }
+    }
+    None
+}
+
+/// Check whether `desired` target paths overlap any active system module (other than `caller_app`).
+pub fn find_overlapping_module(core: &Core, caller_app: &str, desired: &BTreeSet<PathBuf>) -> Option<String> {
+    for id in all(core) {
+        if id == caller_app {
+            continue;
+        }
+        let active = places(core, &id).unwrap_or_default();
+        if !active.is_empty() && cover::touch(desired, &active) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// Called by the 90-second `QtCar` UI crash watchdog when repeated UI restarts occur.
+pub async fn trip_ui_modules(core: &Arc<Core>, reason: &str) {
+    let ids: Vec<String> = core
+        .apps
+        .snapshot()
+        .apps
+        .keys()
+        .filter(|id| {
+            core.apps
+                .manifest(id)
+                .and_then(|m| m.module)
+                .is_some_and(|x| x.guards_ui)
+                && core.modules.is_on_or_soon(id)
+        })
+        .cloned()
+        .collect();
+    for id in ids {
+        let _ = core.settings.change(|s| {
+            s.background_off.insert(id.clone());
+        });
+        stop(core, &id).await;
+        core.modules.say(&id, State::Off(Some(reason.to_owned())));
+        core.logs.add(&id, "system", "error", reason);
+    }
+}
+
 /// Does what is asked for, one after the other.
 pub async fn run(core: Arc<Core>) {
     let Some(mut jobs) = core.modules.to_do.lock().unwrap().take() else { return };
-    // Left behind by the one before us: half done, or not wanted any more.
+    let sys_for_init = core.cfg.system_root.clone();
+    let (now_fw, now_gui) = (
+        updates::firmware(&core),
+        tokio::task::spawn_blocking(move || read_qtcar_build_id(&sys_for_init)).await.ok().flatten(),
+    );
+    // Left behind by the one before us: half done, not wanted any more, or invalidated by a car OTA update.
     for id in all(&core) {
-        let wanted = core.may_run_behind(&id) && core.apps.manifest(&id).is_some_and(|m| m.module.is_some());
-        if !wanted || mark(&core, &id).is_none() {
+        let mf = core.apps.manifest(&id);
+        let wanted = core.may_run_behind(&id) && mf.as_ref().is_some_and(|m| m.module.is_some());
+        let saved = mark(&core, &id);
+        let ota_changed = saved.as_ref().is_some_and(|mk| {
+            let guards_ota = mf
+                .as_ref()
+                .and_then(|m| m.module.as_ref())
+                .is_some_and(|x| x.guards_ui || !x.firmware.is_empty());
+            guards_ota
+                && ((mk.firmware.is_some() && now_fw.is_some() && mk.firmware != now_fw)
+                    || (mk.gui_build_id.is_some() && now_gui.is_some() && mk.gui_build_id != now_gui))
+        });
+        if ota_changed {
+            let _ = core.settings.change(|s| {
+                s.background_off.insert(id.clone());
+            });
+            put_away(&core, &id).await;
+            let msg = "检测到车机固件或界面构建已升级，已自动暂停该系统模块，核验兼容后再重新开启";
+            core.modules.say(&id, State::Off(Some(msg.into())));
+            notices::show(&core, &id, "module-ota", msg, "warning");
+        } else if !wanted || saved.is_none() {
             put_away(&core, &id).await;
         }
     }
@@ -437,6 +574,14 @@ async fn put_on(core: &Arc<Core>, m: &Manifest, x: &Module, wish: &mut watch::Re
 /// What the one before us has put there, if that is the same as we would.
 fn still_on(core: &Core, app_id: &str, x: &Module) -> Option<Vec<Change>> {
     let mut on = mark(core, app_id).filter(|m| m.done)?;
+    if (x.guards_ui || !x.firmware.is_empty()) && {
+        let cur_fw = updates::firmware(core);
+        let cur_gui = on.gui_build_id.as_ref().and_then(|_| read_qtcar_build_id(&core.cfg.system_root));
+        (on.firmware.is_some() && cur_fw.is_some() && on.firmware != cur_fw)
+            || (on.gui_build_id.is_some() && cur_gui.is_some() && on.gui_build_id != cur_gui)
+    } {
+        return None;
+    }
     // Somebody may have taken it off by hand, or some of it.
     if places(core, app_id).ok()? != on.places {
         return None;
@@ -472,17 +617,87 @@ async fn try_on(core: &Arc<Core>, m: &Manifest, x: &Module, wish: &mut watch::Re
     if let Some(p) = &x.prepare {
         run_one(core, m, p, Some(&mut *wish)).await?;
     }
-    let (c, id, work) = (core.clone(), m.app_id.clone(), dir.join("work"));
+    let (c, id, work, module_check) = (core.clone(), m.app_id.clone(), dir.join("work"), x.clone());
     let done = blocking(move || {
         let plan = Plan::new(&files, &c.cfg.system_root, &[&c.cfg.store_root, &c.cfg.run_root])?;
+        // 1. Precheck expected original OEM file SHA-256 digests (`expect_sha256`) via streaming I/O.
+        if !module_check.expect_sha256.is_empty() {
+            let canon_sys = fs::canonicalize(&c.cfg.system_root)
+                .map_err(|e| format!("无法解析系统根目录：{e}"))?;
+            for (target, want_hex) in &module_check.expect_sha256 {
+                let rel = target.strip_prefix('/').unwrap_or(target);
+                let orig_path = c.cfg.system_root.join(rel);
+                let canon_orig = fs::canonicalize(&orig_path)
+                    .map_err(|e| format!("无法读取原车文件 /{rel} 进行摘要核验：{e}"))?;
+                if !canon_orig.starts_with(&canon_sys) {
+                    return Err(format!("原车文件 /{rel} 指向系统根目录之外，拒绝启用"));
+                }
+                let mut file = fs::File::open(&canon_orig)
+                    .map_err(|e| format!("无法打开原车文件 /{rel} 进行摘要核验：{e}"))?;
+                let mut hasher = Sha256::new();
+                std::io::copy(&mut file, &mut hasher)
+                    .map_err(|e| format!("读取原车文件 /{rel} 失败：{e}"))?;
+                let got = hex::encode(hasher.finalize());
+                if !got.eq_ignore_ascii_case(want_hex) {
+                    return Err(format!(
+                        "原车文件 /{rel} 的摘要与模块预期不匹配（固件小版本可能已变化或已被其他补丁覆盖），已拒绝启用"
+                    ));
+                }
+            }
+        }
+        // 2. Enforce strict target-path mutex for `exclusive` modules or `/usr/tesla/UI/` visual assets.
+        let touches_ui = plan.changes.iter().any(|ch| ch.path.starts_with("/usr/tesla/UI/"));
+        let desired_set: BTreeSet<PathBuf> = plan
+            .changes
+            .iter()
+            .map(|ch| c.cfg.system_root.join(ch.path.trim_start_matches('/')))
+            .collect();
+        if !desired_set.is_empty() {
+            let skin_places = crate::car_skin::covered_places(&c);
+            if (module_check.exclusive || touches_ui) && cover::touch(&desired_set, &skin_places) {
+                return Err("目标界面资源正被“原车无损换肤”占用，请先在外观设置中恢复对应原厂字体/换肤".into());
+            }
+            for other_id in all(&c) {
+                if other_id == id {
+                    continue;
+                }
+                let other_places = places(&c, &other_id).unwrap_or_default();
+                let other_exclusive = c
+                    .apps
+                    .manifest(&other_id)
+                    .and_then(|om| om.module)
+                    .is_some_and(|ox| ox.exclusive || ox.guards_ui);
+                if !other_places.is_empty()
+                    && (module_check.exclusive || touches_ui || other_exclusive)
+                    && cover::touch(&desired_set, &other_places)
+                {
+                    return Err(format!(
+                        "目标文件已被“{}”占用，为防止多版本界面资源混用，不能同时启用",
+                        c.app_name(&other_id)
+                    ));
+                }
+            }
+        }
         plan.put_on(&work)?;
         Ok::<_, String>((plan.changes, places(&c, &id).map_err(|e| e.to_string())?))
     });
     let (changes, places) = done.await??;
     let turn = all(core).iter().filter_map(|id| Some(mark(core, id)?.turn)).max().unwrap_or(0) + 1;
-    let mut on = Mark { version: app.current.dir, print, turn, changes, places, done: x.start.is_none() };
+    let mut on = Mark {
+        version: app.current.dir,
+        print,
+        turn,
+        changes,
+        places,
+        done: x.start.is_none(),
+        firmware: updates::firmware(core),
+        gui_build_id: read_qtcar_build_id(&core.cfg.system_root),
+    };
     let write = |on: &Mark| save_json(&dir.join(MARK), on).map_err(|e| format!("没有记下来：{e}"));
     write(&on)?;
+    if x.guards_ui || on.changes.iter().any(|c| c.path.starts_with("/usr/tesla/UI/")) {
+        core.car_skin.arm_watchdog(&m.app_id);
+    }
     car_table::settled(core, &m.app_id);
     if let Some(p) = &x.start {
         run_one(core, m, p, Some(wish)).await?;
@@ -600,15 +815,26 @@ async fn take_down(core: &Arc<Core>, app_id: &str) -> Result<(), String> {
         return Ok(());
     }
     let was_on = mark(core, app_id).is_some();
+    let mut pre_err = None;
+    if let Some(m) = core.apps.manifest(app_id).filter(|_| was_on)
+        && let Some(pre) = m.module.as_ref().and_then(|x| x.pre_stop.as_ref())
+    {
+        // Let renderers release open asset handles before unmounting `cover` bind mounts.
+        pre_err = run_one(core, &m, pre, None).await.err();
+    }
     core.modules.disturb(Duration::ZERO);
     let d = dir.clone();
     blocking(move || cover::take_off(&d)).await?.map_err(|e| e.to_string())?;
     car_table::gone(core, app_id);
-    let mut end = Ok(());
+    let mut end = match pre_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    };
     if let Some(m) = core.apps.manifest(app_id).filter(|_| was_on)
         && let Some(p) = m.module.as_ref().and_then(|x| x.stop.as_ref())
+        && let Err(e) = run_one(core, &m, p, None).await
     {
-        end = run_one(core, &m, p, None).await;
+        end = Err(e);
     }
     blocking(move || cover::clear(&dir)).await?.map_err(|e| format!("它的文件没有清除：{e}"))?;
     if was_on {
@@ -642,5 +868,46 @@ mod tests {
             assert_ne!(print(&x, Some((other, "2"))), before, "{other}");
         }
         assert_ne!(print(&Module { firmware: vec!["2026.26".into()], ..x }, None), before);
+    }
+
+    #[test]
+    fn read_qtcar_build_id_extracts_gnu_build_id_without_full_file_load() {
+        let root = std::env::temp_dir().join(format!("evuios-elf-bid-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let qtcar = root.join("usr/tesla/UI/bin/QtCar");
+        fs::create_dir_all(qtcar.parent().unwrap()).unwrap();
+
+        // Build a minimal 64-bit LE ELF with 1 PT_NOTE program header at offset 64 and note payload at offset 120.
+        let mut elf = vec![0u8; 180];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // ELFCLASS64
+        elf[5] = 1; // ELFDATA2LSB
+        elf[6] = 1; // EV_CURRENT
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff = 64
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize = 56
+        elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum = 1
+
+        // Program Header 0: PT_NOTE (4), offset = 120, filesz = 36
+        elf[64..68].copy_from_slice(&4u32.to_le_bytes());
+        elf[72..80].copy_from_slice(&120u64.to_le_bytes());
+        elf[96..104].copy_from_slice(&36u64.to_le_bytes());
+
+        // Note at offset 120: namesz=4 ("GNU\0"), descsz=20, type=NT_GNU_BUILD_ID (3)
+        elf[120..124].copy_from_slice(&4u32.to_le_bytes());
+        elf[124..128].copy_from_slice(&20u32.to_le_bytes());
+        elf[128..132].copy_from_slice(&3u32.to_le_bytes());
+        elf[132..136].copy_from_slice(b"GNU\0");
+        let digest: [u8; 20] = [
+            0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab,
+            0xcd, 0xef, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+        ];
+        elf[136..156].copy_from_slice(&digest);
+
+        fs::write(&qtcar, &elf).unwrap();
+        assert_eq!(
+            read_qtcar_build_id(&root).as_deref(),
+            Some("deadbeef0123456789abcdef1020304050607080")
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use evpkg_spec::{Cap, DrivingRule, Grant};
 use evuios_api::{ApiError, ErrorCode};
 use serde::de::DeserializeOwned;
@@ -14,7 +16,7 @@ use crate::core::Core;
 use crate::events::car_view;
 use crate::partners::{self, Right};
 use crate::privacy::{self, Way};
-use crate::{api, asks, automation, backup, car_system, dashcam, devices, home, launcher, market, modes, module, native, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
+use crate::{api, asks, automation, backup, car_skin, car_system, dashcam, devices, home, launcher, market, modes, module, native, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
 
 fn bt_notify(core: &Arc<Core>) -> crate::bluetooth::NotifyFn {
     let core = Arc::clone(core);
@@ -91,9 +93,12 @@ async fn restore_car(core: &Arc<Core>) -> Result<(), String> {
     core.end_keep_awake();
     let _ = modes::exit_all(core).await;
     core.vehicle.release_all();
+    let c_skin = core.clone();
+    let _ = blocking(move || car_skin::restore_all(&c_skin)).await;
     let _ = core.settings.change(|s| s.oem_extras.clear());
     core.audit("evuios", None, "system", "已恢复车辆原厂默认设置");
     core.statusbar.notify();
+    core.theme_changed();
     changed(core);
     Ok(())
 }
@@ -139,10 +144,18 @@ fn app_card(core: &Core, a: &evuios_apps::InstalledApp) -> Value {
     let hidden = core.is_app_hidden(&m.app_id);
     let launcher_default = launcher::default_has_icon(core, &m.app_id);
     let launcher_icon = launcher::wants_icon(core, m);
+    let custom_title = core.settings.read(|s| s.appearance.launcher_titles.get(&m.app_id).cloned());
+    let has_custom_icon = car_skin::custom_drawer_icon_path(core, &m.app_id).is_file();
+    let appearance_tags = m
+        .appearance
+        .as_ref()
+        .map(|ap| ap.tags(m.theme.is_some()))
+        .unwrap_or_else(|| if m.theme.is_some() { vec!["theme"] } else { Vec::new() });
     json!({
         "app_id": m.app_id, "name": m.name, "version": m.version, "summary": m.summary, "category": m.category, "official": a.official,
         "unsigned": a.unsigned(), "high": m.declares(Cap::Root), "publisher": core.publisher_label(&m.app_id), "has_ui": m.ui.is_some(),
-        "theme": m.theme.is_some(), "background": m.works_behind(), "driving": m.driving(), "update": update,
+        "theme": m.theme.is_some(), "appearance": m.appearance.is_some(), "appearance_tags": appearance_tags,
+        "background": m.works_behind(), "driving": m.driving(), "update": update,
         "previous": a.previous.as_ref().map(|p| &p.manifest.version),
         "missing": m.platform.features.iter().filter(|f| core.unavailable(f).is_some()).collect::<Vec<_>>(),
         "home": home::can_be(m), "withdrawn": market::withdrawn(core, a), "removable": store::why_it_stays(core, &m.app_id).is_none(),
@@ -150,6 +163,142 @@ fn app_card(core: &Core, a: &evuios_apps::InstalledApp) -> Value {
         "hidden": hidden,
         "launcher_icon": launcher_icon,
         "launcher_icon_default": launcher_default,
+        "custom_title": custom_title,
+        "has_custom_icon": has_custom_icon,
+    })
+}
+
+fn appearance_overview(core: &Core) -> Value {
+    let (cfg, stealth) = core.settings.read(|s| (s.appearance.clone(), s.statusbar.stealth_clean_mode));
+    json!({
+        "config": cfg,
+        "stealth_clean_mode": stealth,
+        "has_wallpaper": !stealth && car_skin::read_active_asset(core, "wallpaper").is_some(),
+        "has_car_wrap": !stealth && car_skin::read_active_asset(core, "car_wrap").is_some(),
+        "has_car_plate": !stealth && car_skin::read_active_asset(core, "car_plate").is_some(),
+        "has_lock_chime": !stealth && car_skin::read_active_asset(core, "lock_chime").is_some(),
+        "pending_phone": core.car_skin.pending_phone_view(),
+        "skin_status": core.car_skin.status(),
+    })
+}
+
+fn appearance_workshop_view(core: &Core) -> Value {
+    let (theme, follow, cfg, stealth) = core.settings.read(|s| {
+        (
+            s.theme.clone(),
+            s.theme_follows_day_night,
+            s.appearance.clone(),
+            s.statusbar.stealth_clean_mode,
+        )
+    });
+    let car = core.vehicle.snapshot();
+    let day = car.is_fresh(Instant::now()) && car.day_mode == Some(true);
+    let snap = core.apps.snapshot();
+    let packages: Vec<Value> = snap
+        .apps
+        .values()
+        .filter(|a| {
+            let m = a.manifest();
+            m.theme.is_some() || m.appearance.is_some()
+        })
+        .map(|a| {
+            let m = a.manifest();
+            let tags = m
+                .appearance
+                .as_ref()
+                .map(|ap| ap.tags(m.theme.is_some()))
+                .unwrap_or_else(|| if m.theme.is_some() { vec!["theme"] } else { Vec::new() });
+            json!({
+                "app_id": m.app_id,
+                "name": m.name,
+                "author": m.author,
+                "version": m.version,
+                "summary": m.summary,
+                "official": a.official,
+                "has_theme": m.theme.is_some(),
+                "tokens": m.theme,
+                "tags": tags,
+                "appearance": m.appearance,
+                "screenshots": m.store.screenshots,
+            })
+        })
+        .collect();
+    let oem_variants = json!([
+        {"id": "default", "source": Value::Null, "title": "原厂默认本车模型", "subtitle": "自动跟随本车出厂车系与配置", "silhouette": "sedan"},
+        {"id": "performance_spoiler", "source": "oem:performance_spoiler", "title": "Performance 运动尾翼套件", "subtitle": "原厂碳纤维尾翼 · 红色刹车卡钳", "silhouette": "sedan_perf"},
+        {"id": "model_3_highland_perf", "source": "oem:model_3_highland_perf", "title": "Model 3 焕新 Performance", "subtitle": "竞速前唇 · 20 寸曲速轮毂 · 尾翼", "silhouette": "sedan_perf"},
+        {"id": "model_y_juniper_perf", "source": "oem:model_y_juniper_perf", "title": "Model Y 焕新贯穿灯版", "subtitle": "前后漫反射贯穿灯带 · SUV 宽体姿态", "silhouette": "suv"},
+        {"id": "model_s_plaid", "source": "oem:model_s_plaid", "title": "Model S Plaid 旗舰宽体", "subtitle": "低趴宽体轿跑 · 21 寸蛛网轮毂", "silhouette": "plaid"},
+        {"id": "model_x_plaid", "source": "oem:model_x_plaid", "title": "Model X Plaid 鹰翼门", "subtitle": "旗舰六座 SUV · 鹰翼后门轮廓", "silhouette": "suv_x"},
+        {"id": "cybertruck", "source": "oem:cybertruck", "title": "Cybertruck 赛博不锈钢皮卡", "subtitle": "几何折面外骨骼 · 全地形装甲轮胎", "silhouette": "cybertruck"},
+        {"id": "roadster", "source": "oem:roadster", "title": "Roadster 概念超跑", "subtitle": "双门气动流线车身 · 赛道尾流扩散器", "silhouette": "roadster"}
+    ]);
+    let safe_views: Vec<Value> = car_skin::SAFE_TWEAKABLE_VIEWS
+        .iter()
+        .map(|(view, title, desc)| {
+            let hidden = cfg.ui_tweaks.get(*view).is_some_and(|t| t.hidden);
+            json!({"view": view, "title": title, "description": desc, "hidden": hidden})
+        })
+        .collect();
+    let modules: Vec<Value> = snap
+        .apps
+        .values()
+        .filter(|a| a.manifest().module.is_some())
+        .map(|a| {
+            let m = a.manifest();
+            let md = m.module.as_ref().unwrap();
+            let mut v = module::view(core, &m.app_id);
+            v["refused"] = json!(core.grant(&m.app_id, Cap::Root) == Grant::Deny);
+            json!({
+                "app_id": m.app_id,
+                "name": m.name,
+                "version": m.version,
+                "summary": m.summary,
+                "expect_sha256_count": md.expect_sha256.len(),
+                "exclusive": md.exclusive,
+                "guards_ui": md.guards_ui,
+                "status": v,
+            })
+        })
+        .collect();
+    let drawer_apps: Vec<Value> = snap
+        .apps
+        .values()
+        .filter(|a| a.manifest().ui.is_some() && !core.is_app_hidden(&a.manifest().app_id))
+        .map(|a| {
+            let m = a.manifest();
+            json!({
+                "app_id": m.app_id,
+                "name": m.name,
+                "custom_title": cfg.launcher_titles.get(&m.app_id),
+                "has_custom_icon": car_skin::custom_drawer_icon_path(core, &m.app_id).is_file(),
+                "launcher_icon": launcher::wants_icon(core, m),
+            })
+        })
+        .collect();
+    json!({
+        "themes": themes::list(core),
+        "active_theme": theme,
+        "effective_theme": themes::effective_id(core),
+        "follow": follow,
+        "day_active": follow && day,
+        "config": cfg,
+        "stealth_clean_mode": stealth,
+        "statusbar": crate::statusbar::snapshot(core),
+        "skin_status": core.car_skin.status(),
+        "pending_phone": core.car_skin.pending_phone_view(),
+        "active_assets": {
+            "wallpaper": !stealth && car_skin::read_active_asset(core, "wallpaper").is_some(),
+            "car_wrap": !stealth && car_skin::read_active_asset(core, "car_wrap").is_some(),
+            "car_plate": !stealth && car_skin::read_active_asset(core, "car_plate").is_some(),
+            "lock_chime": !stealth && car_skin::read_active_asset(core, "lock_chime").is_some(),
+            "car_model": !stealth && car_skin::read_active_asset(core, "car_model").is_some(),
+        },
+        "packages": packages,
+        "oem_variants": oem_variants,
+        "safe_views": safe_views,
+        "modules": modules,
+        "drawer_apps": drawer_apps,
     })
 }
 
@@ -202,6 +351,7 @@ fn overview(core: &Core, in_car: bool) -> Value {
         "updates_held": updates_held(core),
         "phone_offer": phone, "notices": core.notices.list(), "wants": wants::view(core), "shortcuts": shortcuts(core),
         "window": core.windows.active(), "installs": store::waiting(core), "home": home::view(core), "shop": home::shop(core),
+        "appearance": appearance_overview(core),
     })
 }
 
@@ -564,6 +714,214 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             core.theme_changed();
             ok()
         }
+        "appearance.view" => {
+            let c = core.clone();
+            blocking(move || appearance_workshop_view(&c)).await
+        }
+        "appearance.configure" => {
+            let mut titles_changed = false;
+            let mut theme_dirty = false;
+            let mut skin_dirty = false;
+            let mut bar_dirty = false;
+            core.settings
+                .change(|s| {
+                    if let Some(stealth) = p["stealth_clean_mode"].as_bool() {
+                        s.statusbar.stealth_clean_mode = stealth;
+                        skin_dirty = true;
+                        bar_dirty = true;
+                        theme_dirty = true;
+                    }
+                    if let Some(ws) = p["wallpaper_source"].as_str() {
+                        let ws = ws.trim();
+                        let valid_ws = matches!(ws, "theme" | "custom")
+                            || ws
+                                .strip_prefix("package:")
+                                .is_some_and(|id| evpkg_spec::is_valid_app_id(id) && core.apps.get(id).is_some());
+                        if valid_ws {
+                            s.appearance.wallpaper_source = ws.to_owned();
+                            theme_dirty = true;
+                        }
+                    }
+                    if let Some(dim) = p["dim_percent"].as_u64() {
+                        s.appearance.dim_percent = (dim.min(90)) as u8;
+                        theme_dirty = true;
+                    }
+                    if let Some(v) = p.get("accent_override") {
+                        if v.is_null() || v.as_str() == Some("") {
+                            s.appearance.accent_override = None;
+                            theme_dirty = true;
+                        } else if let Some(hex) = v.as_str()
+                            && hex.len() == 7
+                            && hex.starts_with('#')
+                            && hex.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+                        {
+                            s.appearance.accent_override = Some(hex.to_ascii_lowercase());
+                            theme_dirty = true;
+                        }
+                    }
+                    if let Some(op) = p["card_opacity_percent"].as_u64() {
+                        s.appearance.card_opacity_percent = op.clamp(55, 100) as u8;
+                        theme_dirty = true;
+                    }
+                    if let Some(rp) = p["radius_preset"].as_str()
+                        && matches!(rp, "theme" | "sharp" | "tesla" | "pill")
+                    {
+                        s.appearance.radius_preset = rp.to_owned();
+                        theme_dirty = true;
+                    }
+                    if let Some(cols) = p["grid_columns"].as_u64() {
+                        s.appearance.grid_columns = cols.clamp(4, 6) as u8;
+                        theme_dirty = true;
+                    }
+                    if let Some(arr) = p["dashboard_cards"].as_array() {
+                        const VALID_CARDS: &[&str] = &["hotspot", "remote", "car", "tires", "sentry", "lv_system", "climate"];
+                        let mut next = Vec::new();
+                        for x in arr.iter().filter_map(Value::as_str) {
+                            if VALID_CARDS.contains(&x) && !next.iter().any(|e| e == x) {
+                                next.push(x.to_owned());
+                            }
+                        }
+                        if (2..=6).contains(&next.len()) {
+                            s.appearance.dashboard_cards = next;
+                            theme_dirty = true;
+                        }
+                    }
+                    if let Some(ss) = p.get("screensaver").and_then(Value::as_object) {
+                        if let Some(en) = ss.get("enabled").and_then(Value::as_bool) {
+                            s.appearance.screensaver.enabled = en;
+                        }
+                        if let Some(st) = ss.get("style").and_then(Value::as_str)
+                            && matches!(st, "minimal_clock" | "energy_gauge" | "car_stage")
+                        {
+                            s.appearance.screensaver.style = st.to_owned();
+                        }
+                        if let Some(mins) = ss.get("auto_idle_minutes").and_then(Value::as_u64) {
+                            s.appearance.screensaver.auto_idle_minutes = mins.min(60) as u8;
+                        }
+                        if let Some(chg) = ss.get("auto_when_charging").and_then(Value::as_bool) {
+                            s.appearance.screensaver.auto_when_charging = chg;
+                        }
+                        theme_dirty = true;
+                    }
+                    if let Some(pol) = p["reload_policy"].as_str()
+                        && matches!(pol, "confirm_immediate" | "defer_until_sleep")
+                    {
+                        s.appearance.reload_policy = pol.to_owned();
+                    }
+                    if let Some(paint) = p["preview_paint_hex"].as_str()
+                        && paint.len() == 7
+                        && paint.starts_with('#')
+                        && paint.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+                    {
+                        s.appearance.preview_paint_hex = paint.to_ascii_lowercase();
+                    }
+                    if let Some(wh) = p["preview_wheel_style"].as_str()
+                        && matches!(wh, "uberturbine" | "arachnid" | "cyber" | "sport" | "aero")
+                    {
+                        s.appearance.preview_wheel_style = wh.to_owned();
+                    }
+                    if let Some(obj) = p.get("launcher_titles").and_then(Value::as_object) {
+                        for (app_id, val) in obj {
+                            if !evpkg_spec::is_valid_app_id(app_id) {
+                                continue;
+                            }
+                            let trimmed = val.as_str().unwrap_or_default().trim();
+                            if trimmed.is_empty() {
+                                s.appearance.launcher_titles.remove(app_id);
+                            } else if trimmed.chars().count() <= 20 {
+                                s.appearance.launcher_titles.insert(app_id.clone(), trimmed.to_owned());
+                            }
+                            titles_changed = true;
+                        }
+                    }
+                    if let Some(obj) = p.get("ui_tweaks").and_then(Value::as_object) {
+                        for (view, val) in obj {
+                            if car_skin::is_protected_view_name(view) {
+                                continue;
+                            }
+                            let hidden = val.as_bool().or_else(|| val["hidden"].as_bool()).unwrap_or(false);
+                            if hidden {
+                                s.appearance.ui_tweaks.entry(view.clone()).or_default().hidden = true;
+                            } else {
+                                s.appearance.ui_tweaks.remove(view);
+                            }
+                            skin_dirty = true;
+                        }
+                    }
+                })
+                .map_err(saved)?;
+            if skin_dirty {
+                let c = core.clone();
+                blocking(move || car_skin::sync_all(&c)).await??;
+            }
+            if titles_changed {
+                let c = core.clone();
+                let _ = blocking(move || launcher::reconcile(&c)).await;
+            }
+            if bar_dirty {
+                core.statusbar.notify();
+            }
+            if theme_dirty {
+                core.theme_changed();
+            }
+            changed(core);
+            let c = core.clone();
+            blocking(move || appearance_workshop_view(&c)).await
+        }
+        "appearance.apply_package" => {
+            let id: String = get(&p, "app_id")?;
+            let parts: Vec<String> = serde_json::from_value(p["parts"].clone()).unwrap_or_default();
+            let c = core.clone();
+            blocking(move || car_skin::apply_package_parts(&c, &id, &parts)).await?
+        }
+        "appearance.reload_ui" => {
+            let mode = p["mode"].as_str().unwrap_or("immediate").to_owned();
+            if mode == "immediate" && crate::sys_resources::is_real_car_env(&core.cfg.system_root) {
+                only_in_car("立即重载原车界面")?;
+            }
+            let c = core.clone();
+            blocking(move || car_skin::apply_reload_choice(&c, &mode)).await?
+        }
+        "appearance.reset_slot" => {
+            let slot: String = get(&p, "slot")?;
+            let c = core.clone();
+            blocking(move || car_skin::reset_slot(&c, &slot)).await?
+        }
+        "appearance.upload" => {
+            let slot: String = get(&p, "slot")?;
+            let b64: String = get(&p, "base64")?;
+            let raw = b64.split_once(',').map_or(b64.as_str(), |(_, r)| r).trim();
+            let bytes = B64.decode(raw).map_err(|_| "上传文件 Base64 编码有误".to_owned())?;
+            let c = core.clone();
+            blocking(move || car_skin::save_uploaded_asset(&c, &slot, &bytes)).await?
+        }
+        "appearance.diy_link" => {
+            let slot = p["slot"].as_str().unwrap_or("wallpaper");
+            let slot = match slot {
+                "wallpaper" | "car_wrap" | "car_plate" | "lock_chime" | "font" => slot,
+                _ => "wallpaper",
+            };
+            let diy_token = core.car_skin.mint_diy_token(slot);
+            let url = format!(
+                "{}/phone/{}?diy={}&diy_token={}",
+                qr_pocket::detect_pocket_base_url(core.port()),
+                core.keys.pocket,
+                slot,
+                diy_token
+            );
+            Ok(json!({"slot": slot, "url": url, "qr_svg": qr_pocket::render_qr_svg(&url, 3)}))
+        }
+        "appearance.accept_phone" => {
+            if crate::sys_resources::is_real_car_env(&core.cfg.system_root) {
+                only_in_car("确认手机发来的外观文件")?;
+            }
+            let c = core.clone();
+            blocking(move || car_skin::accept_pending_phone(&c)).await?
+        }
+        "appearance.dismiss_phone" => {
+            car_skin::dismiss_pending_phone(core);
+            ok()
+        }
 
         "mode.developer" => {
             only_in_car("开发者模式")?;
@@ -624,9 +982,9 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             core.settings.change(|s| s.launcher_icons.insert(id.clone(), show)).map_err(saved)?;
             if !core.cfg.dev {
                 if show && let Some(dir) = core.apps.dir(&id) {
-                    let port = core.port();
+                    let c2 = core.clone();
                     let m2 = m.clone();
-                    let _ = blocking(move || launcher::put_app(&m2, &dir, port)).await;
+                    let _ = blocking(move || launcher::put_app_for_core(&c2, &m2, &dir)).await;
                 } else {
                     let id2 = id.clone();
                     let _ = blocking(move || launcher::remove_app(&id2)).await;
@@ -647,6 +1005,8 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             only_in_car("恢复运行")?;
             *core.safe_mode.lock().unwrap() = None;
             let _ = core.settings.change(|s| (s.unfinished_starts, s.held_back) = (0, None));
+            let c_skin = core.clone();
+            let _ = blocking(move || car_skin::sync_all(&c_skin)).await;
             restart_background(core).await;
             ok()
         }
@@ -1215,6 +1575,8 @@ pub async fn hold_back(core: &Arc<Core>, why: &str) {
     *core.safe_mode.lock().unwrap() = Some(why.into());
     let _ = core.settings.change(|s| s.held_back = Some(why.into()));
     let _ = modes::exit_all(core).await;
+    let c_skin = core.clone();
+    let _ = tokio::task::spawn_blocking(move || car_skin::sync_all(&c_skin)).await;
     core.native.stop_channels();
     core.audit("evuios", None, "system", &format!("{why}，暂停了全部应用"));
     restart_background(core).await;

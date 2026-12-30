@@ -131,6 +131,7 @@ pub struct Core {
     pub launcher: crate::launcher::Health,
     pub modes: crate::modes::ModeKeeper,
     pub statusbar: crate::statusbar::StatusBar,
+    pub car_skin: crate::car_skin::CarSkinManager,
     pub updates: crate::updates::Updates,
     pub usage: crate::usage::Usage,
     /// Persistent BlueZ session, DisplayYesNo passkey agent, and Tesla dual-stack coordinator.
@@ -237,6 +238,7 @@ impl Core {
             launcher: crate::launcher::Health::default(),
             modes: crate::modes::ModeKeeper::default(),
             statusbar: crate::statusbar::StatusBar::default(),
+            car_skin: crate::car_skin::CarSkinManager::default(),
             updates: crate::updates::Updates::default(),
             usage: crate::usage::Usage::default(),
             bluetooth: crate::bluetooth::BluetoothManager::new(),

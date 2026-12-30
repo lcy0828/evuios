@@ -199,6 +199,7 @@ signals! {
     "parked", Driving, "已停稳", None, SignalValueType::Bool, 2_000, Standard, None, Identity, true;
     "odometer_km", Driving, "总里程", Some("km"), SignalValueType::Number, 30_000, Sensitive, Some("odometer_km"), MilesToKm, false;
     "right_hand_drive", Driving, "右舵车型", None, SignalValueType::Bool, 60_000, Standard, Some("right_hand_drive"), Identity, false;
+    "drive_power_kw", Driving, "实时驱动与回收功率", Some("kW"), SignalValueType::Number, 2_000, Standard, Some("drive_power_kw"), Identity, false;
 
     // 2. 电池与续航 (Battery)
     "soc", Battery, "动力电池电量", Some("%"), SignalValueType::Number, 10_000, Standard, Some("soc"), PercentClamp, true;
@@ -206,6 +207,7 @@ signals! {
     "rated_range_km", Battery, "表显剩余续航", Some("km"), SignalValueType::Number, 15_000, Standard, Some("rated_range_km"), MilesToKm, false;
     "full_range_km", Battery, "满电预估续航", Some("km"), SignalValueType::Number, 60_000, Standard, Some("full_range_km"), MilesToKm, false;
     "usable_energy_wh", Battery, "可用电池能量", Some("Wh"), SignalValueType::Number, 30_000, Standard, Some("usable_energy_wh"), Identity, false;
+    "battery_temp_c", Battery, "动力电池温度", Some("℃"), SignalValueType::Number, 15_000, Standard, Some("battery_temp_c"), Identity, false;
     "lv_battery_v", Battery, "低压电瓶电压", Some("V"), SignalValueType::Number, 15_000, Standard, Some("lv_battery_v"), Identity, false;
     "lv_battery_soc", Battery, "低压电瓶电量", Some("%"), SignalValueType::Number, 30_000, Standard, Some("lv_battery_soc"), PercentClamp, false;
 

@@ -9,7 +9,7 @@ use crate::provide::{Provides, Service};
 use crate::share::{self, Accept};
 use crate::slots::{Source, has_slots};
 use crate::net::{self, ANY_WEBSITE, Site};
-use crate::{API_LEVEL, Cap, SpecError, ThemeTokens, is_official_name, is_safe_rel_path, is_valid_app_id};
+use crate::{API_LEVEL, AppearanceSpec, Cap, SpecError, ThemeTokens, is_official_name, is_safe_rel_path, is_valid_app_id};
 
 pub const MANIFEST_SCHEMA: &str = "evuios-evpkg/v2";
 
@@ -37,6 +37,9 @@ pub struct Manifest {
     pub automations: Vec<Automation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<ThemeTokens>,
+    /// Declarative zero-code appearance assets (wallpaper, 3D car wrap/model, OpenType font, lock chime, HUD preset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<AppearanceSpec>,
     /// A program that runs next to the page, as a user of its own or, if the owner agrees, as root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<Native>,
@@ -176,6 +179,9 @@ pub struct Module {
     pub prepare: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    /// Optional hook executed BEFORE unmounting covered files so renderers can release handles cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_stop: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<String>,
     /// A file in the package that describes the car's software, see [`crate::CarTable`]. It is used
@@ -185,11 +191,20 @@ pub struct Module {
     /// Versions of the car's system it is made for: `2026.26` means all that begin like this. Empty: any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub firmware: Vec<String>,
+    /// Expected untouched OEM file SHA-256 digests (`"/usr/tesla/UI/..." -> "<64-hex>"`) verified before mounting.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub expect_sha256: std::collections::BTreeMap<String, String>,
+    /// Prevent any other module or skin from covering overlapping target file paths simultaneously.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclusive: bool,
+    /// Marks modules that touch `QtCar` / Godot SR graphics: activates 90s crash circuit breaker & OTA Build-ID suspend.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guards_ui: bool,
 }
 
 impl Module {
     pub fn programs(&self) -> impl Iterator<Item = &String> {
-        [&self.prepare, &self.start, &self.stop].into_iter().flatten()
+        [&self.prepare, &self.start, &self.pre_stop, &self.stop].into_iter().flatten()
     }
 
     pub fn fits(&self, version: &str) -> bool {
@@ -350,7 +365,14 @@ impl Manifest {
     }
 
     pub fn is_theme_only(&self) -> bool {
-        self.theme.is_some() && self.ui.is_none() && self.automations.is_empty() && !self.works_behind()
+        (self.theme.is_some() || self.appearance.is_some())
+            && self.ui.is_none()
+            && self.automations.is_empty()
+            && !self.works_behind()
+    }
+
+    pub fn is_appearance_only(&self) -> bool {
+        self.is_theme_only()
     }
 
     /// Whether it has parts that need no page.
@@ -452,14 +474,17 @@ impl Manifest {
         if !self.summary.is_empty() && !crate::is_line(&self.summary, 60) {
             return invalid("summary 是一句话介绍，最多 60 个字，英文字母算半个。更多的写在 store.description 里".into());
         }
-        if self.ui.is_none() && self.automations.is_empty() && self.theme.is_none() && !self.works_behind() {
-            return invalid("至少要有 ui、plugin、automations、theme、native、module 中的一项".into());
+        if self.ui.is_none() && self.automations.is_empty() && self.theme.is_none() && self.appearance.is_none() && !self.works_behind() {
+            return invalid("至少要有 ui、plugin、automations、theme、appearance、native、module 中的一项".into());
         }
         if self.is_theme_only() && !self.caps().is_empty() {
             return invalid("主题不能申请权限".into());
         }
         if self.theme.as_ref().is_some_and(|t| !t.is_safe_css()) {
             return invalid("theme 只能使用普通颜色和长度".into());
+        }
+        if let Some(app) = &self.appearance {
+            app.check().map_err(SpecError::Invalid)?;
         }
         if let Some(p) = self.permissions.required.iter().find(|p| Cap::parse(&p.cap).is_none()) {
             return Err(SpecError::NeedsNewerPlatform(format!("应用需要不认识的权限 {}", p.cap)));
@@ -526,6 +551,15 @@ impl Manifest {
             }
             if let Some(bad) = x.firmware.iter().find(|v| !is_firmware(v)) {
                 return invalid(format!("module.firmware 里的 '{bad}' 应为 2026.26 或 2026.26.200 这样的格式"));
+            }
+            for (target, sum) in &x.expect_sha256 {
+                let rel = target.strip_prefix('/').unwrap_or(target);
+                if !is_safe_rel_path(rel) || !rel.contains('/') {
+                    return invalid(format!("module.expect_sha256 的路径 '{target}' 无效"));
+                }
+                if sum.len() != 64 || !sum.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return invalid(format!("module.expect_sha256 里 '{target}' 的摘要应为 64 位十六进制 SHA-256"));
+                }
             }
         }
         if let Some(p) = &self.plugin {
@@ -623,13 +657,19 @@ impl Manifest {
     pub fn warnings(raw: &Value) -> Vec<String> {
         const TOP: &[&str] = &[
             "schema", "app_id", "version", "name", "author", "summary", "icon", "category", "platform", "ui", "plugin",
-            "automations", "theme", "native", "module", "cleanup", "permissions", "network", "devices", "settings", "accepts", "gives", "provides", "store", "$schema",
+            "automations", "theme", "appearance", "native", "module", "cleanup", "permissions", "network", "devices", "settings", "accepts", "gives", "provides", "store", "$schema",
         ];
         const INSIDE: &[(&str, &[&str])] = &[
             ("ui", &["entry", "spa", "driving", "home"]),
             ("plugin", &["module", "memory_mb", "events", "while_off"]),
             ("native", &["service", "root", "port"]),
-            ("module", &["files", "prepare", "start", "stop", "car_table", "firmware"]),
+            ("module", &["files", "prepare", "start", "pre_stop", "stop", "car_table", "firmware", "expect_sha256", "exclusive", "guards_ui"]),
+            ("appearance", &["wallpaper", "dim_percent", "car_wrap", "car_model", "font", "sounds", "hud_preset"]),
+            ("appearance.car_wrap", &["wrap_png", "plate_png", "preview_image", "base_color", "wheel_style", "badge"]),
+            ("appearance.car_model", &["kind", "variant", "mesh_file", "triangle_count", "preview_image"]),
+            ("appearance.font", &["ui_font", "cjk_font"]),
+            ("appearance.sounds", &["lock_chime"]),
+            ("appearance.hud_preset", &["power_bar", "power_bar_height_px", "widgets"]),
             ("provides", &["signals", "actions", "service"]),
             ("provides.service", &["title", "paths", "confirm"]),
         ];

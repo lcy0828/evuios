@@ -411,6 +411,11 @@ pub async fn commit(core: &Arc<Core>, p: Prepared, by: Option<&str>) -> Result<S
     // Also after a failure: the old version is still there and keeps running.
     activate(core, &id);
     let app = done?;
+    if app.manifest().theme.is_some() || app.manifest().appearance.is_some() {
+        let c_skin = core.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::car_skin::sync_all(&c_skin)).await;
+        core.theme_changed();
+    }
     tracing::info!(app = id, version = app.manifest().version, "installed");
     core.audit(&id, None, "system", &format!("{}版本 {}{news}", if updating { "更新到" } else { "安装了" }, app.manifest().version));
     core.bus.send(To::App(id.clone()), "app.reload", json!({}));
@@ -443,7 +448,7 @@ pub fn activate(core: &Arc<Core>, app_id: &str) {
     }
     if !core.cfg.dev {
         if launcher::wants_icon(core, &m) {
-            launcher::put_app(&m, &dir, core.port());
+            launcher::put_app_for_core(core, &m, &dir);
         } else {
             launcher::remove_app(app_id);
         }
@@ -470,6 +475,11 @@ pub async fn roll_back(core: &Arc<Core>, app_id: &str) -> Result<(), String> {
     activate(core, app_id);
     match r {
         Ok(Some(a)) => {
+            if a.manifest().theme.is_some() || a.manifest().appearance.is_some() {
+                let c_skin = core.clone();
+                let _ = tokio::task::spawn_blocking(move || crate::car_skin::sync_all(&c_skin)).await;
+                core.theme_changed();
+            }
             core.audit(app_id, None, "system", &format!("退回到版本 {}", a.manifest().version));
             core.bus.send(To::App(app_id.into()), "app.reload", json!({}));
             core.bus.send(To::System, "state.changed", json!({"app_id": app_id}));
@@ -565,6 +575,12 @@ pub async fn uninstall(core: &Arc<Core>, app_id: &str, delete_data: bool) -> Res
     core.prompts.forget_app(app_id);
     let _ = core.devices.links.change(|l| l.remove(app_id));
     let _ = core.settings.change(|s| s.forget_app(app_id));
+    let _ = std::fs::remove_file(crate::car_skin::custom_drawer_icon_path(core, app_id));
+    {
+        let c_skin = core.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::car_skin::sync_all(&c_skin)).await;
+    }
+    core.theme_changed();
     core.sessions.end_app(app_id);
     core.notices.forget_app(app_id);
     core.logs.forget_app(app_id);

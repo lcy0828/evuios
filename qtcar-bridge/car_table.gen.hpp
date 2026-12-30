@@ -9,6 +9,7 @@ firmware 2026.26.200.11
 wheel 152 256 360 776
 wheel_volume 104 144
 read autopilot_state VAPI_autopilotState GUI_autopilotState
+read battery_temp_c VAPI_batteryTemp GUI_batteryTempC
 read blind_spot GUI_blindspotCameraShowing
 read charge_limit_soc VAPI_chargeLimitSoc GUI_chargeLimit
 read charge_port_open VAPI_chargePortDoor
@@ -18,6 +19,7 @@ read charging_state VAPI_chargingState GUI_chargeState
 read day_mode GUI_dayMode
 read display CD_displayState
 read door_state VAPI_doorState
+read drive_power_kw VAPI_outputPower GUI_drivePowerKw
 read driver_temp_set_c VAPI_driverTempSetting GUI_driverTempSetting
 read est_range_km VAPI_estBatteryRange GUI_estRange
 read front_trunk_open VAPI_frontTrunkLatch

@@ -86,6 +86,26 @@ pub struct PanelApp {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PowerBarView {
+    pub enabled: bool,
+    pub visible: bool,
+    pub height_px: u8,
+    pub position: String,
+    pub power_kw: f32,
+    pub charging: bool,
+    pub soc_percent: u8,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HudWidgetView {
+    pub id: String,
+    pub title: String,
+    pub anchor: String,
+    pub tone: String,
+    pub lines: Vec<[String; 2]>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StatusBarHealth {
     pub running: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -419,6 +439,11 @@ pub fn snapshot(core: &Core) -> Value {
     let fullscreen = core.statusbar.inner.lock().unwrap().fullscreen;
     let in_car_locked = !core.privacy.lock().unwrap().screen_is_open(&core.privacy_cfg.get(), core.now());
 
+    let watching: Vec<String> = media::watching(core).into_iter().map(str::to_owned).collect();
+    let mode_summary = core.modes.active_summary(core);
+    let car_popup = car.ui_popup == Some(true);
+    let car_alert = car.driver_alert == Some(true);
+
     // Safety-first visibility gate (order matters: safety & hardware sleep before preferences).
     let hidden_reason: Option<&'static str> = if !cfg.enabled {
         Some("disabled")
@@ -428,6 +453,8 @@ pub fn snapshot(core: &Core) -> Value {
         Some("reverse_gear")
     } else if blind_spot || backup_cam {
         Some("camera_overlay")
+    } else if cfg.stealth_clean_mode && watching.is_empty() && !mode_summary.factory_active {
+        Some("stealth_clean")
     } else if cfg.hide_when_locked && in_car_locked {
         Some("privacy_locked")
     } else if cfg.hide_in_fullscreen && fullscreen {
@@ -437,9 +464,6 @@ pub fn snapshot(core: &Core) -> Value {
     } else {
         None
     };
-
-    let watching: Vec<String> = media::watching(core).into_iter().map(str::to_owned).collect();
-    let mode_summary = core.modes.active_summary(core);
     let keep_awake = core.awake.get();
     let ledger_count = core.vehicle.ledger_entries().len();
     let hotspot_installed = core.apps.get("evui.hotspot").is_some();
@@ -741,6 +765,47 @@ pub fn snapshot(core: &Core) -> Value {
         }
     }
 
+    // Apply owner-customized capsule ordering while keeping mandatory privacy indicators pinned first.
+    if !cfg.item_order.is_empty() && bar_items.len() > 1 {
+        let rank_of = |id: &str| -> (u8, usize) {
+            if id == "privacy.watching" {
+                return (0, 0);
+            }
+            match cfg.item_order.iter().position(|x| x == id) {
+                Some(idx) => (1, idx),
+                None => (2, usize::MAX),
+            }
+        };
+        let orig_pos: BTreeMap<String, usize> = bar_items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.id.clone(), i))
+            .collect();
+        bar_items.sort_by_key(|it| (rank_of(&it.id), orig_pos.get(&it.id).copied().unwrap_or(0)));
+    }
+
+    // Symbiotic Power & Regen Bar and Floating HUD Widgets (auto-yield on OEM popups, alerts, reverse, or EvuiOS fullscreen/desk).
+    let charging_state = car.extended.get("charging_state").and_then(Value::as_str).unwrap_or("");
+    let is_charging = charging_state.eq_ignore_ascii_case("charging") || charging_state.eq_ignore_ascii_case("starting");
+    let drive_kw = car.extended.get("drive_power_kw").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let charge_kw = car.extended.get("charge_power_kw").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let effective_kw = if is_charging && drive_kw.abs() < 0.2 { -charge_kw.abs() } else { drive_kw };
+    let overlays_allowed = hidden_reason.is_none() && !cfg.stealth_clean_mode && !car_alert;
+    let power_bar_popup_yield = cfg.power_bar.position != "top_edge" && car_popup;
+    let power_bar = PowerBarView {
+        enabled: cfg.power_bar.enabled,
+        visible: cfg.power_bar.enabled && overlays_allowed && !power_bar_popup_yield,
+        height_px: cfg.power_bar.height_px.clamp(2, 6),
+        position: cfg.power_bar.position.clone(),
+        power_kw: effective_kw,
+        charging: is_charging && cfg.power_bar.show_charge_pulse,
+        soc_percent: car.soc_percent.unwrap_or(0),
+    };
+
+    let desk_covering = core.sessions.has_visible_in_car_desk() || core.windows.active().is_some();
+    let widgets_visible = overlays_allowed && !car_popup && !fullscreen && !desk_covering;
+    let widgets = build_hud_widgets(core, &cfg, &car, is_charging, drive_kw, charge_kw);
+
     // 6. Quick-control panel controls & shortcuts.
     let mut controls = Vec::new();
     if !watching.is_empty() {
@@ -839,6 +904,20 @@ pub fn snapshot(core: &Core) -> Value {
         });
     }
     controls.push(PanelControl {
+        id: "toggle_stealth_clean".into(),
+        title: "进店纯净原厂模式".into(),
+        subtitle: if cfg.stealth_clean_mode {
+            "已开启：悬浮组件与换肤已临时挂起".into()
+        } else {
+            "保养/借车一键隐藏自定义并挂起换肤".into()
+        },
+        on: cfg.stealth_clean_mode,
+        requires_park: false,
+        disabled: false,
+        disabled_reason: None,
+        danger: false,
+    });
+    controls.push(PanelControl {
         id: "toggle_hidden".into(),
         title: "隐私隐身顶栏".into(),
         subtitle: "隐藏全部状态条，后台服务不受影响".into(),
@@ -868,11 +947,16 @@ pub fn snapshot(core: &Core) -> Value {
         "light": light,
         "right_hand_drive": rhd,
         "style": cfg.style,
+        "compact": cfg.compact,
+        "stealth_clean_mode": cfg.stealth_clean_mode,
         "anchor": effective_anchor(cfg.position, rhd),
         "offset_x": cfg.offset_x,
         "auto_avoid": cfg.auto_avoid,
         "long_press_action": cfg.long_press_action,
         "bar_items": bar_items,
+        "power_bar": power_bar,
+        "widgets_visible": widgets_visible,
+        "widgets": widgets,
         "panel": {
             "parked": parked,
             "driving": driving,
@@ -886,6 +970,102 @@ pub fn snapshot(core: &Core) -> Value {
         "config": cfg,
         "health": core.statusbar.health(),
     })
+}
+
+fn build_hud_widgets(
+    core: &Core,
+    cfg: &StatusBarConfig,
+    car: &evuios_vehicle::Snapshot,
+    is_charging: bool,
+    drive_kw: f32,
+    charge_kw: f32,
+) -> Vec<HudWidgetView> {
+    let num = |k: &str| car.extended.get(k).and_then(Value::as_f64);
+    let mut out = Vec::new();
+    for w in &cfg.widgets {
+        if !w.enabled {
+            continue;
+        }
+        let anchor = match w.anchor.as_str() {
+            "top_right" | "bottom_left" | "bottom_right" => w.anchor.clone(),
+            _ => "bottom_right".into(),
+        };
+        match w.id.as_str() {
+            "tires" => {
+                let (fl, fr, rl, rr) = (num("tire_fl_bar"), num("tire_fr_bar"), num("tire_rl_bar"), num("tire_rr_bar"));
+                let fmt_t = |v: Option<f64>| v.map_or_else(|| "--".into(), |x| format!("{x:.2}"));
+                let warn = [fl, fr, rl, rr].into_iter().flatten().any(|p| !(2.45..=3.45).contains(&p));
+                out.push(HudWidgetView {
+                    id: "tires".into(),
+                    title: "四轮胎压 (bar)".into(),
+                    anchor,
+                    tone: if warn { "warning" } else { "ok" }.into(),
+                    lines: vec![
+                        ["左前 / 右前".into(), format!("{}  ·  {}", fmt_t(fl), fmt_t(fr))],
+                        ["左后 / 右后".into(), format!("{}  ·  {}", fmt_t(rl), fmt_t(rr))],
+                    ],
+                });
+            }
+            "power_battery" => {
+                let kw_str = if is_charging && drive_kw.abs() < 0.2 {
+                    format!("充电 +{charge_kw:.1} kW")
+                } else if drive_kw >= 0.0 {
+                    format!("+{drive_kw:.1} kW")
+                } else {
+                    format!("{drive_kw:.1} kW")
+                };
+                let btemp = num("battery_temp_c").map_or_else(|| "--°C".into(), |t| format!("{t:.1}°C"));
+                let lv = num("lv_battery_v").map_or_else(|| "--V".into(), |v| format!("{v:.1}V"));
+                let rng = num("rated_range_km")
+                    .or_else(|| num("est_range_km"))
+                    .map_or_else(|| "-- km".into(), |r| format!("{r:.0} km"));
+                let tone = if drive_kw < -1.0 || is_charging {
+                    "ok"
+                } else if num("lv_battery_v").is_some_and(|v| v < 12.2) {
+                    "warning"
+                } else {
+                    "neutral"
+                };
+                out.push(HudWidgetView {
+                    id: "power_battery".into(),
+                    title: "动力与电池".into(),
+                    anchor,
+                    tone: tone.into(),
+                    lines: vec![
+                        ["功率 / 电池温".into(), format!("{kw_str} · {btemp}")],
+                        ["低压 / 续航".into(), format!("{lv} · {rng}")],
+                    ],
+                });
+            }
+            "climate_nav" => {
+                let tin = num("inside_temp_c").map_or_else(|| "--°C".into(), |t| format!("{t:.1}°C"));
+                let tout = num("outside_temp_c").map_or_else(|| "--°C".into(), |t| format!("{t:.1}°C"));
+                let nav_line = if let Some((lbl, _)) = read_carplay_nav_capsule(&core.cfg.run_root) {
+                    lbl
+                } else if car.extended.get("nav_active").and_then(Value::as_bool) == Some(true) {
+                    let eta = num("nav_eta_minutes").unwrap_or(0.0);
+                    let dist = num("nav_distance_km").unwrap_or(0.0);
+                    format!("{dist:.1} km · 约 {eta:.0} 分")
+                } else {
+                    let spd = car.speed_kph.unwrap_or(0);
+                    let soc = car.soc_percent.map_or_else(|| "--%".into(), |s| format!("{s}%"));
+                    format!("SOC {soc} · {spd} km/h")
+                };
+                out.push(HudWidgetView {
+                    id: "climate_nav".into(),
+                    title: "舱内与行程".into(),
+                    anchor,
+                    tone: "neutral".into(),
+                    lines: vec![
+                        ["车内 / 车外".into(), format!("{tin} · 外 {tout}")],
+                        ["行程简报".into(), nav_line],
+                    ],
+                });
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn carplay_maneuver_prefix(code: u64) -> &'static str {
@@ -977,6 +1157,12 @@ pub fn configure(core: &Arc<Core>, patch: &Value) -> Result<StatusBarConfig, Str
             if let Some(v) = patch["hidden"].as_bool() {
                 c.hidden = v;
             }
+            if let Some(v) = patch["stealth_clean_mode"].as_bool() {
+                c.stealth_clean_mode = v;
+            }
+            if let Some(v) = patch["compact"].as_bool() {
+                c.compact = v;
+            }
             if let Some(v) = patch["style"].as_str() {
                 c.style = match v {
                     "glass" => StatusBarStyle::Glass,
@@ -1020,6 +1206,50 @@ pub fn configure(core: &Arc<Core>, patch: &Value) -> Result<StatusBarConfig, Str
             }
             if let Some(item_id) = patch["show_item"].as_str() {
                 c.hidden_items.remove(item_id);
+            }
+            if let Some(order) = patch["item_order"].as_array() {
+                c.item_order = order
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                    .take(24)
+                    .map(str::to_owned)
+                    .collect();
+            }
+            if let Some(pb) = patch.get("power_bar").and_then(Value::as_object) {
+                if let Some(en) = pb.get("enabled").and_then(Value::as_bool) {
+                    c.power_bar.enabled = en;
+                }
+                if let Some(h) = pb.get("height_px").and_then(Value::as_u64) {
+                    c.power_bar.height_px = h.clamp(2, 6) as u8;
+                }
+                if let Some(pos) = pb.get("position").and_then(Value::as_str) {
+                    match pos {
+                        "top_edge" => c.power_bar.position = "top_edge".into(),
+                        "below_bar" | "below_topbar" => c.power_bar.position = "below_bar".into(),
+                        _ => {}
+                    }
+                }
+                if let Some(cp) = pb.get("show_charge_pulse").and_then(Value::as_bool) {
+                    c.power_bar.show_charge_pulse = cp;
+                }
+            }
+            if let Some(ws) = patch.get("widgets").and_then(Value::as_array) {
+                let mut next_widgets = crate::state::default_hud_widgets();
+                for entry in ws {
+                    let Some(id) = entry["id"].as_str() else { continue };
+                    if let Some(slot) = next_widgets.iter_mut().find(|w| w.id == id) {
+                        if let Some(en) = entry["enabled"].as_bool() {
+                            slot.enabled = en;
+                        }
+                        if let Some(anc) = entry["anchor"].as_str()
+                            && matches!(anc, "bottom_right" | "top_right" | "bottom_left")
+                        {
+                            slot.anchor = anc.into();
+                        }
+                    }
+                }
+                c.widgets = next_widgets;
             }
             c.clone()
         })
@@ -1115,6 +1345,22 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
             core.statusbar.notify();
             core.bus.send(To::System, "state.changed", json!({}));
             Ok(json!({"message": "已暂缓系统升级", "on": true}))
+        }
+        "toggle_stealth_clean" => {
+            let next = !core.settings.read(|s| s.statusbar.stealth_clean_mode);
+            configure(core, &json!({"stealth_clean_mode": next}))?;
+            let c_skin = core.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::car_skin::sync_all(&c_skin)).await;
+            core.audit(
+                "evuios",
+                None,
+                "system",
+                if next { "开启了进店纯净原厂模式" } else { "退出了进店纯净原厂模式" },
+            );
+            Ok(json!({
+                "message": if next { "已进入纯净原厂模式（悬浮组件与换肤已临时挂起，个人配置完整保留）" } else { "已恢复自定义悬浮组件与原车换肤" },
+                "on": next,
+            }))
         }
         "toggle_hidden" => {
             let next = !core.settings.read(|s| s.statusbar.hidden);

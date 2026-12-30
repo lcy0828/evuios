@@ -238,10 +238,61 @@ pub fn effective_id(core: &Core) -> String {
 
 /// The colours to use right now, and extra rules that only built-in themes may have.
 pub fn effective(core: &Core) -> (ThemeTokens, &'static str) {
-    let (theme, follow) = core.settings.read(|s| (s.theme.clone(), s.theme_follows_day_night));
+    let (theme, follow, app_cfg) = core.settings.read(|s| (s.theme.clone(), s.theme_follows_day_night, s.appearance.clone()));
     let car = core.vehicle.snapshot();
     let day = car.is_fresh(Instant::now()) && car.day_mode == Some(true);
-    pick(&theme, follow && day, |id| core.apps.manifest(id).and_then(|m| m.theme))
+    let (mut tokens, extra) = pick(&theme, follow && day, |id| core.apps.manifest(id).and_then(|m| m.theme));
+    if let Some(hex) = &app_cfg.accent_override
+        && hex.len() == 7
+        && hex.starts_with('#')
+        && hex.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+    {
+        tokens.primary = hex.clone();
+    }
+    if app_cfg.card_opacity_percent < 100
+        && let Some(c) = apply_card_opacity(&tokens.card, app_cfg.card_opacity_percent)
+    {
+        tokens.card = c;
+    }
+    match app_cfg.radius_preset.as_str() {
+        "sharp" => {
+            tokens.radius_card = "8px".into();
+            tokens.radius_btn = "6px".into();
+        }
+        "tesla" => {
+            tokens.radius_card = "14px".into();
+            tokens.radius_btn = "10px".into();
+        }
+        "pill" => {
+            tokens.radius_card = "22px".into();
+            tokens.radius_btn = "999px".into();
+        }
+        _ => {}
+    }
+    (tokens, extra)
+}
+
+fn apply_card_opacity(color: &str, pct: u8) -> Option<String> {
+    let alpha = (f32::from(pct.clamp(55, 100)) / 100.0 * 100.0).round() / 100.0;
+    let s = color.trim();
+    if let Some(hex) = s.strip_prefix('#')
+        && hex.len() == 6
+    {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        return Some(format!("rgba({r}, {g}, {b}, {alpha:.2})"));
+    }
+    if let Some(inner) = s.strip_prefix("rgba(").and_then(|x| x.strip_suffix(')')) {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 4 {
+            let r: u8 = parts[0].parse().ok()?;
+            let g: u8 = parts[1].parse().ok()?;
+            let b: u8 = parts[2].parse().ok()?;
+            return Some(format!("rgba({r}, {g}, {b}, {alpha:.2})"));
+        }
+    }
+    None
 }
 
 fn pick(theme: &str, day: bool, installed: impl Fn(&str) -> Option<ThemeTokens>) -> (ThemeTokens, &'static str) {

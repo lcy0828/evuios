@@ -47,13 +47,19 @@ pub fn list(core: &Core, icon: impl Fn(&str, &str) -> Option<String>) -> Value {
     let apps = core.apps.snapshot().apps;
     let offer = |o: Offer| {
         let (m, here) = (&o.entry.manifest, apps.get(&o.entry.manifest.app_id));
+        let appearance_tags = m
+            .appearance
+            .as_ref()
+            .map(|ap| ap.tags(m.theme.is_some()))
+            .unwrap_or_else(|| if m.theme.is_some() { vec!["theme"] } else { Vec::new() });
         json!({
             "app_id": m.app_id, "version": m.version, "name": m.name, "summary": m.summary, "category": m.category, "author": m.publisher_name(),
             "description": m.store.description, "changelog": m.store.changelog, "source": id_of(&o.source_url), "official": o.official,
             "publisher": publisher_zh(o.official, &o.publisher, m),
             "icon": icon(&m.app_id, &m.version), "size": o.entry.size_bytes, "unpacked": o.entry.unpacked_bytes,
             "permissions": m.caps().into_iter().map(|c| json!({"cap": c, "title": c.title_zh(), "level": c.level(), "reason": m.reason_for(c)})).collect::<Vec<_>>(),
-            "high": m.declares(Cap::Root), "theme": m.theme.is_some(), "background": m.works_behind(), "driving": m.driving(),
+            "high": m.declares(Cap::Root), "has_ui": m.ui.is_some(), "theme": m.theme.is_some(), "appearance": m.appearance.is_some(),
+            "appearance_tags": appearance_tags, "background": m.works_behind(), "driving": m.driving(),
             "missing": m.platform.features.iter().filter(|f| core.unavailable(f).is_some()).collect::<Vec<_>>(),
             "installed": here.map(|a| &a.manifest().version), "update": here.is_some_and(|a| o.updates(a)), "other_publisher": here.is_some_and(|a| !o.continues(a)),
             "in_settings": core.preinstalled.is_in_settings(&m.app_id),

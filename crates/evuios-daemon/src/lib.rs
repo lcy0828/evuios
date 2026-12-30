@@ -12,6 +12,7 @@ pub mod browser_nets;
 pub mod bus;
 pub mod cage;
 pub mod cameras;
+pub mod car_skin;
 pub mod car_system;
 pub mod car_table;
 pub mod clips;
@@ -143,6 +144,7 @@ pub async fn start(cfg: Config) -> std::io::Result<(Arc<Core>, TcpListener)> {
     tokio::spawn(launcher::run(core.clone()));
     tokio::spawn(modes::run(core.clone()));
     tokio::spawn(statusbar::run(core.clone()));
+    tokio::spawn(car_skin::run(core.clone()));
     tokio::spawn(updates::run_watcher(core.clone()));
     let c = core.clone();
     tokio::spawn(async move {
@@ -236,7 +238,11 @@ pub async fn shut_down(core: &Arc<Core>, again: bool) {
     if !again {
         // Also if one of them has not come to its end.
         let c = core.clone();
-        let _ = tokio::task::spawn_blocking(move || module::take_off_all(&c)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            car_skin::take_off(&c);
+            module::take_off_all(&c);
+        })
+        .await;
     }
     let _ = core.settings.change(|s| s.unfinished_starts = 0);
     core.audit_log().flush();
@@ -265,6 +271,8 @@ pub async fn run(cfg: Config) -> std::io::Result<bool> {
     };
     tracing::info!("stopping");
     if let Ok(delete_data) = std::fs::read_to_string(leaving) {
+        let c_skin = core.clone();
+        let _ = tokio::task::spawn_blocking(move || car_skin::restore_all(&c_skin)).await;
         let all = store::clean_up_all(&core, delete_data.trim() == "1", false).await;
         let _ = std::fs::write(left, all.iter().map(|(name, why)| format!("“{name}”：{why}\n")).collect::<String>());
     }

@@ -47,6 +47,8 @@ fn seed_raw_signals() -> BTreeMap<String, (String, String, String)> {
         ("VehicleService", "VAPI_batteryRange", "double", "242.3"),
         ("VehicleService", "VAPI_idealBatteryRange", "double", "335.5"),
         ("VehicleService", "VAPI_usableBatteryEnergy", "double", "54000"),
+        ("VehicleService", "VAPI_outputPower", "double", "0.0"),
+        ("VehicleService", "VAPI_batteryTemp", "double", "24.5"),
         ("VehicleService", "VAPI_lowVoltageBatteryVoltage", "double", "15.4"),
         ("VehicleService", "VAPI_lowVoltageBatterySoc", "double", "94"),
         ("VehicleService", "VAPI_chargingState", "enum", "Disconnected"),
@@ -199,10 +201,12 @@ impl Car {
         let extended = json!({
             "odometer_km": 18420.5,
             "right_hand_drive": false,
+            "drive_power_kw": 0.0,
             "est_range_km": 365.0,
             "rated_range_km": 390.0,
             "full_range_km": 540.0,
             "usable_energy_wh": 54000,
+            "battery_temp_c": 24.5,
             "lv_battery_v": 15.4,
             "lv_battery_soc": 94,
             "charging_state": "disconnected",
@@ -284,6 +288,8 @@ impl Car {
             ("locked", "VAPI_isLocked"),
             ("hvac_on", "VAPI_isClimateOn"),
             ("sentry_mode", "VAPI_sentryMode"),
+            ("drive_power_kw", "VAPI_outputPower"),
+            ("battery_temp_c", "VAPI_batteryTemp"),
         ] {
             let v = &self.telemetry["extended"][ext_k];
             if !v.is_null() {
@@ -298,6 +304,9 @@ impl Car {
     }
 
     fn change(&mut self, v: &Value) {
+        let prev_speed = self.telemetry["speed_kph"].as_f64().unwrap_or(0.0);
+        let explicit_power = v.get("drive_power_kw").is_some()
+            || v.get("extended").and_then(|e| e.get("drive_power_kw")).is_some();
         for (k, x) in v.as_object().into_iter().flatten() {
             match k.as_str() {
                 "connected" => self.connected = x == true,
@@ -333,6 +342,23 @@ impl Car {
                     }
                 }
                 _ => {}
+            }
+        }
+        if !explicit_power {
+            let gear = self.telemetry["gear"].as_str().unwrap_or("park");
+            let spd = self.telemetry["speed_kph"].as_f64().unwrap_or(0.0);
+            if matches!(gear, "park" | "neutral") || (spd <= 0.01 && prev_speed <= 0.01) {
+                self.telemetry["extended"]["drive_power_kw"] = json!(0.0);
+            } else if spd < prev_speed - 1.0 {
+                // Regenerative braking proportional to deceleration (-65..=-8 kW).
+                let regen = -((prev_speed - spd) * 2.4).clamp(8.0, 65.0);
+                self.telemetry["extended"]["drive_power_kw"] = json!((regen * 10.0).round() / 10.0);
+            } else {
+                // Acceleration + aerodynamic cruise power.
+                let accel = ((spd - prev_speed).max(0.0)) * 3.2;
+                let cruise = 4.0 + spd * 0.22;
+                let kw = (accel + cruise).clamp(0.0, 220.0);
+                self.telemetry["extended"]["drive_power_kw"] = json!((kw * 10.0).round() / 10.0);
             }
         }
         self.sync_raw_from_telemetry();

@@ -222,6 +222,7 @@ struct Inner {
     voice_capture: bool,
     phone_state: String,
     prompt_playing: bool,
+    ui_tweaks: BTreeMap<String, bool>,
 }
 
 pub struct VehicleService {
@@ -266,6 +267,7 @@ impl VehicleService {
                 voice_capture: false,
                 phone_state: "none".into(),
                 prompt_playing: false,
+                ui_tweaks: BTreeMap::new(),
             }),
             state: watch::Sender::new(Snapshot::default()),
             keys: broadcast::Sender::new(32),
@@ -435,6 +437,47 @@ impl VehicleService {
         }
     }
 
+    /// Synchronize non-safety `QtCar` `DisplayView` visibility tweaks with `libEvuiOsHubView.so`.
+    pub fn set_ui_tweaks(&self, tweaks: BTreeMap<String, bool>) {
+        let mut g = self.inner.lock().unwrap();
+        if g.ui_tweaks == tweaks {
+            return;
+        }
+        if let Some((_, link)) = &g.native_link {
+            if tweaks.is_empty() {
+                let _ = link.send(format!("{}\n", json!({"cmd": "ui_tweak_reset"})));
+            } else {
+                for (view, hidden) in &tweaks {
+                    let _ = link.send(format!(
+                        "{}\n",
+                        json!({"cmd": "ui_tweak", "view": view, "hidden": *hidden})
+                    ));
+                }
+                for old in g.ui_tweaks.keys() {
+                    if !tweaks.contains_key(old) {
+                        let _ = link.send(format!(
+                            "{}\n",
+                            json!({"cmd": "ui_tweak", "view": old, "hidden": false})
+                        ));
+                    }
+                }
+            }
+        }
+        g.ui_tweaks = tweaks;
+    }
+
+    /// Restore all runtime `QtCar` `DisplayView` tweaks back to their untouched OEM state.
+    pub fn reset_ui_tweaks(&self) {
+        let mut g = self.inner.lock().unwrap();
+        let had = !g.ui_tweaks.is_empty();
+        g.ui_tweaks.clear();
+        if had
+            && let Some((_, link)) = &g.native_link
+        {
+            let _ = link.send(format!("{}\n", json!({"cmd": "ui_tweak_reset"})));
+        }
+    }
+
     /// Listen for the plugin until the process ends.
     pub fn listen(self: &Arc<Self>, path: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(path);
@@ -516,18 +559,25 @@ impl VehicleService {
                 }
             }
             if !stands_in
-                && (g.voice_capture || g.phone_state != "none" || g.prompt_playing)
                 && let Some((_, link)) = &g.native_link
             {
-                let _ = link.send(format!(
-                    "{}\n",
-                    json!({
-                        "cmd": "wheel_state",
-                        "voice_capture": g.voice_capture,
-                        "phone_state": g.phone_state,
-                        "prompt_playing": g.prompt_playing,
-                    })
-                ));
+                if g.voice_capture || g.phone_state != "none" || g.prompt_playing {
+                    let _ = link.send(format!(
+                        "{}\n",
+                        json!({
+                            "cmd": "wheel_state",
+                            "voice_capture": g.voice_capture,
+                            "phone_state": g.phone_state,
+                            "prompt_playing": g.prompt_playing,
+                        })
+                    ));
+                }
+                for (view, hidden) in &g.ui_tweaks {
+                    let _ = link.send(format!(
+                        "{}\n",
+                        json!({"cmd": "ui_tweak", "view": view, "hidden": *hidden})
+                    ));
+                }
             }
             (id, !was_connected)
         };
@@ -896,6 +946,12 @@ impl VehicleService {
         let mut g = self.inner.lock().unwrap();
         for (key, value) in g.ledger.release_all() {
             g.write(&key, &value, true, None);
+        }
+        if !g.ui_tweaks.is_empty() {
+            g.ui_tweaks.clear();
+            if let Some((_, link)) = &g.native_link {
+                let _ = link.send(format!("{}\n", json!({"cmd": "ui_tweak_reset"})));
+            }
         }
     }
 

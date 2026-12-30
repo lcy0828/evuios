@@ -169,8 +169,40 @@ pub async fn app(s: &mut TcpStream, req: &Request, core: &Arc<Core>, who: Caller
 pub fn car_view(core: &Core) -> Value {
     let s = core.vehicle.snapshot();
     let now = Instant::now();
-    json!({"connected": s.connected, "gear": s.live_gear(now), "parked": s.is_parked(now), "driving": s.is_driving(), "soc": s.soc_percent.filter(|_| s.is_fresh(now)),
-        "speed": s.speed_kph.filter(|_| s.is_fresh(now))})
+    let fresh = s.is_fresh(now);
+    let mut ext = serde_json::Map::new();
+    if fresh {
+        for k in [
+            "drive_power_kw",
+            "battery_temp_c",
+            "lv_battery_v",
+            "est_range_km",
+            "rated_range_km",
+            "charging_state",
+            "charge_power_kw",
+            "inside_temp_c",
+            "outside_temp_c",
+            "tire_fl_bar",
+            "tire_fr_bar",
+            "tire_rl_bar",
+            "tire_rr_bar",
+        ] {
+            if let Some(v) = s.extended.get(k) {
+                ext.insert(k.to_owned(), v.clone());
+            }
+        }
+    }
+    json!({
+        "connected": s.connected,
+        "gear": s.live_gear(now),
+        "parked": s.is_parked(now),
+        "driving": s.is_driving(),
+        "soc": s.soc_percent.filter(|_| fresh),
+        "speed": s.speed_kph.filter(|_| fresh),
+        "sentry": s.sentry.filter(|_| fresh),
+        "driver_alert": s.driver_alert == Some(true) && fresh,
+        "extended": ext,
+    })
 }
 
 /// `/api/v2/system/events` for EvuiOS's own pages. `unlocked` is asked again and again, so that a

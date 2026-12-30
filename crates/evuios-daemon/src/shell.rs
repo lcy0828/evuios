@@ -94,7 +94,7 @@ pub fn boot(html: &str, name: &str, v: &Value, rest: &str) -> Vec<u8> {
 fn system_headers(core: &Core, inside: bool) -> String {
     let p = core.port();
     format!(
-        "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+        "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; \
          frame-src 'self' http://*.localhost:{p}; connect-src 'self'; frame-ancestors {0}; base-uri 'none'; form-action 'self'\r\n\
          X-Frame-Options: {1}\r\nCross-Origin-Resource-Policy: same-origin\r\n",
         if inside { "'self'" } else { "'none'" },

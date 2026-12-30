@@ -33,7 +33,7 @@
   .hint .edge::after { opacity: .92; }
   /* 谁在用摄像头总要看得见：顶栏上的标签看不到时在屏幕底部，有应用占满屏幕时在右上角；远程观看胶囊放在底部居中，绝不遮挡顶栏按钮或唤出条。 */
   #watching {
-    position: fixed; z-index: 50;
+    position: fixed; z-index: 990;
     bottom: calc(14px + var(--b-film) + var(--b-todo) + var(--b-play));
     left: 50%; transform: translateX(-50%);
     padding: 6px 14px; color: #fff; background: #a42426; border-radius: 24px;
@@ -43,7 +43,7 @@
   #filming { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 14px; background: var(--evui-surface); border-top: 1px solid var(--evui-border); }
   #filming[hidden] { display: none; }
   #filming button { min-height: 40px; border: 0; background: none; font: inherit; color: var(--evui-warning); cursor: pointer; }
-  .filled #filming { position: fixed; top: 10px; right: 12px; z-index: 5; padding: 0 6px; border: 0; border-radius: 12px; opacity: .92; pointer-events: none; }
+  .filled #filming, body.ss-on #filming { position: fixed; top: 10px; right: 12px; z-index: 990; padding: 0 6px; border: 0; border-radius: 12px; opacity: .94; pointer-events: none; }
   body:has(.bare.peek).filled #filming { top: 58px; z-index: 7; pointer-events: auto; }
   .stage { position: relative; }
   .host { position: absolute; inset: 0; }
@@ -67,10 +67,27 @@
     .pane .bar .evui-btn { padding: 0 8px; font-size: 15px; }
     .camera i { display: none; }
   }
+  /* P 挡驻车与充电全屏屏保：任意触碰、按键或换挡 0ms 瞬时退出 */
+  #screensaver {
+    position: fixed; inset: 0; z-index: 980; display: grid; place-items: center; padding: 36px;
+    background: radial-gradient(ellipse 80% 60% at 50% 35%, #131c2e 0%, #07090f 75%);
+    color: #f1f5f9; cursor: pointer; user-select: none; overflow: hidden;
+  }
+  #screensaver[hidden] { display: none; }
+  #screensaver .ss-bg { position: absolute; inset: 0; background: center / cover no-repeat; opacity: .26; filter: blur(4px); pointer-events: none; }
+  #screensaver .ss-box { position: relative; z-index: 1; display: grid; justify-items: center; gap: 20px; width: min(920px, 100%); text-align: center; }
+  #screensaver .ss-clock { font: 700 clamp(72px, 11vw, 136px)/1 -apple-system, "SF Pro Display", "PingFang SC", sans-serif; letter-spacing: -2px; font-variant-numeric: tabular-nums; text-shadow: 0 12px 36px rgba(0,0,0,.55); }
+  #screensaver .ss-date { font-size: 20px; color: rgba(226, 232, 240, .72); letter-spacing: 1px; }
+  #screensaver .ss-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-top: 6px; }
+  #screensaver .ss-pill { padding: 10px 20px; border-radius: 999px; background: rgba(15, 23, 42, .62); border: 1px solid rgba(148, 163, 184, .22); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; backdrop-filter: blur(12px); }
+  #screensaver .ss-ring { width: 250px; height: 250px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(#10b981 var(--ss-soc, 0%), rgba(148, 163, 184, .14) 0); padding: 14px; box-shadow: 0 0 60px rgba(16, 185, 129, .2); }
+  #screensaver .ss-ring-in { width: 100%; height: 100%; border-radius: 50%; background: #0b101b; display: grid; place-content: center; gap: 4px; }
+  #screensaver .ss-hint { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); font-size: 14px; color: rgba(148, 163, 184, .55); letter-spacing: .5px; }
 </style>
 </head>
 <body>
 <main id="desk"></main>
+<div id="screensaver" hidden role="dialog" aria-label="驻车屏保"></div>
 <div id="watching" hidden role="status"></div>
 <footer id="filming" hidden></footer>
 <footer id="todo" hidden>
@@ -222,7 +239,7 @@ class AppPane {
       if (this.isShown) await go(this.cameFrom, this.key);
       close(this);
     } else if (m.type === 'evuios:settings' && this.isShown) {
-      const allowed = new Set(['bluetooth', 'devices', 'wifi', 'privacy', 'remote', 'network', 'car', 'theme', 'apps', 'sources', 'about']);
+      const allowed = new Set(['bluetooth', 'devices', 'wifi', 'privacy', 'remote', 'network', 'car', 'theme', 'overlay', 'car-skin', 'car-modules', 'apps', 'sources', 'about']);
       const sec = typeof m.section === 'string' && allowed.has(m.section) ? `#${m.section}` : '';
       await go(`/settings${sec}`, this.key);
     } else if (m.type === 'evuios:share-open' && this.isShown && !SYS.in_car && typeof m.path === 'string' && /^\/share\/[0-9a-f]{24,64}$/i.test(m.path)) {
@@ -563,6 +580,7 @@ async function look(changed) {
     if (!now) { if (p.isShown) await go('/', p.key); close(p); } else p.app.driving = now.driving; // 新版本可能换了要求
   }
   notices = o.notices;
+  syncAppearanceState(o.appearance);
   things = [
     o.damaged.length > 0 && `${o.damaged.join('、')}文件损坏，已用安全的默认值代替`,
     ...o.installs.map((v) => `“${v.name}”${v.replaces ? `可以更新到 ${v.version}` : '已经收到'}，等你确认`),
@@ -594,7 +612,10 @@ window.addEventListener('message', (e) => {
 });
 const pageOf = (page) => [...panes.values()].find((p) => p.page === page);
 Sys.isMine = (page) => page === SYS.page || !!pageOf(page);
-const lockAll = () => panes.forEach((p) => p.lock?.());
+const lockAll = () => {
+  panes.forEach((p) => p.lock?.());
+  checkScreensaverSafety();
+};
 Sys.on('car.view', lockAll);
 // 开着别的应用时不打断，只说一声去哪里确认。
 Sys.on('install.review', (v) => { if (SYS.in_car && !shows(SYSTEM)) tip(`收到“${v.name}”，点这里确认安装`); });
@@ -681,7 +702,273 @@ window.Desk = {
   /** 车主选作首页的应用在这里没有正常打开的原因。 */
   trouble: () => trouble,
   retry: () => { trouble = null; go('/', SYSTEM); },
+  openScreensaver: (styleOverride) => openScreensaver(styleOverride),
+  noteActivity: () => { lastUserActiveAt = Date.now(); },
 };
+
+// ------------------------------------------------ 驻车 / 充电全屏屏保
+let appearanceOverview = null;
+let ssActive = false;
+let ssClosingTimer = null;
+let ssStyleOverride = null;
+let ssRenderedStyle = null;
+let ssRenderedWpKey = '';
+let ssWpVersion = Date.now();
+let ssTick = null;
+let ssStageAngle = 24;
+let lastUserActiveAt = Date.now();
+
+function syncAppearanceState(ap) {
+  const prevSrc = appearanceOverview?.config?.wallpaper_source;
+  const prevHas = appearanceOverview?.has_wallpaper;
+  appearanceOverview = ap || null;
+  if (ap?.config?.wallpaper_source !== prevSrc || ap?.has_wallpaper !== prevHas) ssWpVersion = Date.now();
+  if (ap?.stealth_clean_mode && ssActive) closeScreensaver();
+  else if (ssActive) updateScreensaverTelemetry();
+}
+Sys.on('theme.changed', () => {
+  ssWpVersion = Date.now();
+  if (ssActive) updateScreensaverTelemetry();
+});
+Sys.on('prompt', () => closeScreensaver(true));
+
+function isSafeForManualScreensaver() {
+  const c = Sys.car || {};
+  if (driving() || c.gear === 'reverse' || (typeof c.speed === 'number' && c.speed > 0) || c.driver_alert) return false;
+  if (c.connected && c.parked !== true) return false;
+  return true;
+}
+function isSafeForAutoScreensaver() {
+  const c = Sys.car || {};
+  if (!SYS.in_car || document.visibilityState !== 'visible') return false;
+  if (c.parked !== true || c.driver_alert || driving()) return false;
+  if (full || playing()?.media?.playing || filming.size > 0 || !shows(SYSTEM)) return false;
+  return true;
+}
+function checkScreensaverSafety() {
+  if (!ssActive) return;
+  if (!isSafeForManualScreensaver()) closeScreensaver(true);
+  else updateScreensaverTelemetry();
+}
+function closeScreensaver(immediate = false) {
+  if (!ssActive) return;
+  ssActive = false;
+  ssStyleOverride = null;
+  ssRenderedStyle = null;
+  ssRenderedWpKey = '';
+  document.body.classList.remove('ss-on');
+  if (ssTick) { clearInterval(ssTick); ssTick = null; }
+  if (ssClosingTimer) { clearTimeout(ssClosingTimer); ssClosingTimer = null; }
+  const el = $('#screensaver');
+  if (immediate) {
+    el.hidden = true;
+    el.style.opacity = '';
+    el.replaceChildren();
+  } else {
+    // Keep touch shield up for 220ms while fading out so the waking tap never clicks underlying iframe buttons.
+    el.style.opacity = '0';
+    ssClosingTimer = setTimeout(() => {
+      ssClosingTimer = null;
+      if (!ssActive) {
+        el.hidden = true;
+        el.style.opacity = '';
+        el.replaceChildren();
+      }
+    }, 220);
+  }
+  drawFilming();
+}
+function drawScreensaverCarCanvas(canvas, paintHex) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ssStageAngle = (ssStageAngle + 0.8) % 360;
+  const rad = (ssStageAngle * Math.PI) / 180;
+  const cx = w / 2, cy = h * 0.62;
+  const grad = ctx.createRadialGradient(cx, cy + 16, 12, cx, cy + 16, 210);
+  grad.addColorStop(0, 'rgba(59, 130, 246, 0.28)');
+  grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 18, 210, 48, 0, 0, Math.PI * 2);
+  ctx.fill();
+  const yawX = Math.cos(rad) * 18;
+  ctx.save();
+  ctx.translate(cx + yawX * 0.35, cy - 12);
+  ctx.fillStyle = paintHex || '#dbe4f0';
+  ctx.strokeStyle = 'rgba(255,255,255,0.48)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-152, 22);
+  ctx.quadraticCurveTo(-148, -6, -98, -14);
+  ctx.quadraticCurveTo(-48, -46, 24, -44);
+  ctx.quadraticCurveTo(88, -40, 126, -10);
+  ctx.quadraticCurveTo(156, -2, 154, 22);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
+  ctx.beginPath();
+  ctx.moveTo(-82, -13);
+  ctx.quadraticCurveTo(-40, -39, 22, -37);
+  ctx.quadraticCurveTo(72, -33, 102, -11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#60a5fa';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(-146, 6);
+  ctx.lineTo(-114, 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#ef4444';
+  ctx.beginPath();
+  ctx.moveTo(124, 2);
+  ctx.lineTo(150, 5);
+  ctx.stroke();
+  for (const wx of [-96, 98]) {
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(wx, 24, 23, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(wx, 24, 15, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function startScreensaverTimer(style) {
+  if (ssTick) clearInterval(ssTick);
+  const period = style === 'car_stage' ? 80 : 1000;
+  ssTick = setInterval(() => {
+    if (!ssActive) return;
+    if (!isSafeForManualScreensaver()) return closeScreensaver(true);
+    if (document.visibilityState !== 'visible') return;
+    const cv = $('#screensaver canvas');
+    if (cv) drawScreensaverCarCanvas(cv, appearanceOverview?.config?.preview_paint_hex);
+    const clk = $('#screensaver .ss-clock');
+    if (clk) clk.textContent = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }, period);
+}
+function updateScreensaverTelemetry() {
+  if (!ssActive) return;
+  const host = $('#screensaver');
+  const cfg = appearanceOverview?.config || {};
+  const style = ssStyleOverride || cfg.screensaver?.style || 'car_stage';
+  const wpKey = appearanceOverview?.has_wallpaper ? String(ssWpVersion) : 'none';
+  if (ssRenderedStyle !== style || ssRenderedWpKey !== wpKey || !host.querySelector('.ss-box')) {
+    return mountScreensaverDom(style);
+  }
+  const now = new Date();
+  const clk = host.querySelector('.ss-clock');
+  if (clk) clk.textContent = now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const dt = host.querySelector('.ss-date');
+  if (dt) dt.textContent = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
+  const c = Sys.car || {};
+  const ex = c.extended || {};
+  const soc = c.soc != null ? c.soc : 80;
+  const chg = String(ex.charging_state || '').toLowerCase() === 'charging';
+  const rng = ex.rated_range_km ?? ex.est_range_km;
+  const pwr = typeof ex.charge_power_kw === 'number' && chg ? ex.charge_power_kw : (typeof ex.drive_power_kw === 'number' ? ex.drive_power_kw : 0);
+  const ring = host.querySelector('.ss-ring');
+  if (ring) {
+    ring.style.setProperty('--ss-soc', `${soc}%`);
+    const socEl = ring.querySelector('.ss-soc-val');
+    if (socEl) socEl.textContent = `${soc}%`;
+    const stEl = ring.querySelector('.ss-chg-val');
+    if (stEl) stEl.textContent = chg ? `充电中 ${pwr ? `${Math.abs(pwr).toFixed(1)} kW` : ''}` : '驻车待机';
+    const rngEl = ring.querySelector('.ss-rng-val');
+    if (rngEl) rngEl.textContent = typeof rng === 'number' ? `${Math.round(rng)} km` : '';
+  }
+  const pillsBox = host.querySelector('.ss-pills');
+  if (pillsBox) {
+    const pills = [
+      c.soc != null && `电量 ${c.soc}%${chg ? ' · 正在充电' : ''}`,
+      typeof rng === 'number' && `表显 ${Math.round(rng)} km`,
+      typeof ex.inside_temp_c === 'number' && `舱内 ${ex.inside_temp_c.toFixed(1)}°C`,
+      typeof ex.outside_temp_c === 'number' && `车外 ${ex.outside_temp_c.toFixed(0)}°C`,
+      typeof ex.tire_fl_bar === 'number' && `胎压 ${ex.tire_fl_bar.toFixed(2)} bar`,
+      c.sentry && '● 哨兵守护中',
+    ].filter(Boolean);
+    pillsBox.hidden = !pills.length;
+    pillsBox.replaceChildren(...pills.map((t) => h('span', { class: 'ss-pill' }, t)));
+  }
+}
+function mountScreensaverDom(style) {
+  ssRenderedStyle = style;
+  ssRenderedWpKey = appearanceOverview?.has_wallpaper ? String(ssWpVersion) : 'none';
+  const host = $('#screensaver');
+  const cfg = appearanceOverview?.config || {};
+  let stageEl = null;
+  if (style === 'energy_gauge') {
+    stageEl = h('div', { class: 'ss-ring' },
+      h('div', { class: 'ss-ring-in' },
+        h('div', { class: 'ss-soc-val', style: 'font-size:52px;font-weight:800;font-variant-numeric:tabular-nums' }),
+        h('div', { class: 'ss-chg-val', style: 'font-size:15px;color:#34d399;font-weight:600' }),
+        h('div', { class: 'ss-rng-val', style: 'font-size:14px;color:rgba(226,232,240,.65)' })));
+  } else if (style === 'car_stage') {
+    const cv = h('canvas', { width: 520, height: 180, style: 'width:min(520px,90vw);height:auto' });
+    drawScreensaverCarCanvas(cv, cfg.preview_paint_hex);
+    stageEl = cv;
+  }
+  const bg = appearanceOverview?.has_wallpaper
+    ? h('div', { class: 'ss-bg', style: `background-image:url("/appearance/asset/wallpaper?v=${ssWpVersion}")` })
+    : null;
+  host.replaceChildren(
+    bg,
+    h('div', { class: 'ss-box' },
+      h('div', { class: 'ss-clock' }),
+      h('div', { class: 'ss-date' }),
+      stageEl,
+      h('div', { class: 'ss-pills' })),
+    h('div', { class: 'ss-hint' }, '轻触屏幕任意位置或踩刹车立即返回'),
+  );
+  startScreensaverTimer(style);
+  updateScreensaverTelemetry();
+}
+function openScreensaver(styleOverride = null) {
+  if (!isSafeForManualScreensaver()) return void toast('仅在驻车 P 挡且无告警时可打开全屏屏保', 'warning');
+  if (ssClosingTimer) { clearTimeout(ssClosingTimer); ssClosingTimer = null; }
+  ssStyleOverride = styleOverride;
+  ssActive = true;
+  document.body.classList.add('ss-on');
+  lastUserActiveAt = Date.now();
+  const host = $('#screensaver');
+  host.style.opacity = '1';
+  host.hidden = false;
+  const style = ssStyleOverride || appearanceOverview?.config?.screensaver?.style || 'car_stage';
+  mountScreensaverDom(style);
+  drawFilming();
+}
+const ssHost = $('#screensaver');
+for (const ev of ['pointerdown', 'touchstart', 'wheel']) {
+  ssHost.addEventListener(ev, (e) => {
+    lastUserActiveAt = Date.now();
+    e.preventDefault();
+    e.stopPropagation();
+    if (ssActive) closeScreensaver(false);
+  }, { passive: false });
+}
+for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+  window.addEventListener(ev, (e) => {
+    lastUserActiveAt = Date.now();
+    if (ev === 'keydown' && ssActive) {
+      e.preventDefault();
+      closeScreensaver(false);
+    }
+  }, { passive: ev !== 'keydown' });
+}
+setInterval(() => {
+  if (ssActive || !appearanceOverview || appearanceOverview.stealth_clean_mode) return;
+  const ss = appearanceOverview.config?.screensaver;
+  if (!ss?.enabled || !isSafeForAutoScreensaver() || hasVeil() || Desk.hasInnerVeil()) return;
+  const idleSec = (Date.now() - lastUserActiveAt) / 1000;
+  const chg = String(Sys.car?.extended?.charging_state || '').toLowerCase() === 'charging';
+  if (ss.auto_when_charging && chg && idleSec >= 60) openScreensaver();
+  else if (ss.auto_idle_minutes > 0 && idleSec >= ss.auto_idle_minutes * 60) openScreensaver();
+}, 5000);
 
 /**
  * 车机系统的时钟多半按 UTC 走，只有浏览器知道车在哪个时区。告诉底层当地时间比 UTC 早多少秒，以及一年之内

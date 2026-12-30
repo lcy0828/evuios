@@ -292,10 +292,13 @@ fn write(i: &Icon<'_>, roots: &[&Path]) {
             continue;
         }
         if fs::create_dir_all(dir.join("http")).is_ok() && fs::write(dir.join(OURS), "").is_ok() {
+            let drawer_png = drawer
+                .clone()
+                .unwrap_or_else(|| render_squircle_icon_png((59, 130, 246)));
             let _ = fs::write(dir.join("webapp.json"), &webapp);
             let _ = fs::write(dir.join("config"), &config);
             let _ = fs::write(dir.join("websocket.json"), ws);
-            let _ = fs::write(dir.join("icon.png"), drawer.as_ref().unwrap_or(&i.png));
+            let _ = fs::write(dir.join("icon.png"), &drawer_png);
             let _ = fs::write(dir.join("store_icon.png"), &i.png);
             let _ = fs::write(dir.join("http/index.html"), &html);
         }
@@ -333,20 +336,72 @@ pub fn wants_icon(core: &Core, m: &Manifest) -> bool {
         .unwrap_or_else(|| default_has_icon(core, &m.app_id))
 }
 
-/// `app_dir`: where the package is unpacked, for its own icon.
-pub fn put_app(m: &Manifest, app_dir: &Path, port: u16) {
-    put_app_in(m, app_dir, port, &car_roots());
+/// Validate that a custom PNG can be decoded and normalized cleanly for Tesla's app drawer
+/// (rejecting corrupt IDAT streams or 100% transparent images before saving).
+pub fn validate_drawer_png(bytes: &[u8]) -> Result<(), String> {
+    if for_the_drawer(bytes).is_some() {
+        Ok(())
+    } else {
+        Err("图标 PNG 无法解码或画面完全透明，请换一张不透明或带图案的 PNG 图标".into())
+    }
 }
 
+/// `app_dir`: where the package is unpacked, for its own icon.
+pub fn put_app(m: &Manifest, app_dir: &Path, port: u16) {
+    put_app_in_custom(m, app_dir, port, &car_roots(), None, None);
+}
+
+/// Write an app's Tesla drawer icon honoring any owner-configured custom title & custom drawer PNG.
+pub fn put_app_for_core(core: &Core, m: &Manifest, app_dir: &Path) {
+    let custom_title = core
+        .settings
+        .read(|s| s.appearance.launcher_titles.get(&m.app_id).cloned())
+        .filter(|t| !t.trim().is_empty());
+    let custom_icon = crate::car_skin::custom_drawer_icon_path(core, &m.app_id);
+    let has_custom = custom_icon.is_file();
+    put_app_in_custom(
+        m,
+        app_dir,
+        core.port(),
+        &car_roots(),
+        custom_title.as_deref(),
+        has_custom.then_some(custom_icon.as_path()),
+    );
+}
+
+#[cfg(test)]
 fn put_app_in(m: &Manifest, app_dir: &Path, port: u16, roots: &[&Path]) {
+    put_app_in_custom(m, app_dir, port, roots, None, None);
+}
+
+fn resolve_source_icon_png(m: &Manifest, app_dir: &Path, custom_png_path: Option<&Path>) -> Vec<u8> {
+    let custom_png = custom_png_path
+        .and_then(|p| fs::read(p).ok())
+        .filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let own = custom_png.or_else(|| {
+        m.icon
+            .as_ref()
+            .and_then(|i| fs::read(app_dir.join(evpkg_spec::icon_png_path(i))).ok())
+            .filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"))
+    });
+    own.unwrap_or_else(|| render_squircle_icon_png(accent(&m.app_id)))
+}
+
+fn put_app_in_custom(
+    m: &Manifest,
+    app_dir: &Path,
+    port: u16,
+    roots: &[&Path],
+    custom_title: Option<&str>,
+    custom_png_path: Option<&Path>,
+) {
     if m.ui.is_none() || !is_valid_app_id(&m.app_id) {
         return;
     }
-    // The car's own launcher cannot show SVG; `evpkg pack` puts a PNG next to it.
-    let own = m.icon.as_ref().and_then(|i| fs::read(app_dir.join(evpkg_spec::icon_png_path(i))).ok()).filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"));
-    let png = own.unwrap_or_else(|| render_squircle_icon_png(accent(&m.app_id)));
+    let png = resolve_source_icon_png(m, app_dir, custom_png_path);
+    let title = custom_title.filter(|t| !t.trim().is_empty()).unwrap_or(&m.name);
     let url = format!("http://127.0.0.1:{port}/open/{}", m.app_id);
-    write(&Icon { id: &app_icon(&m.app_id), title: &m.name, url: &url, in_drive: true, png }, roots);
+    write(&Icon { id: &app_icon(&m.app_id), title, url: &url, in_drive: true, png }, roots);
 }
 
 pub fn put_shortcut(app_id: &str, s: &Shortcut, port: u16) {
@@ -505,6 +560,14 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
         if writable.is_empty() {
             continue;
         }
+        let custom_title = core
+            .settings
+            .read(|s| s.appearance.launcher_titles.get(&m.app_id).cloned())
+            .filter(|t| !t.trim().is_empty());
+        let expected_title = custom_title.as_deref().unwrap_or(&m.name);
+        let custom_icon = crate::car_skin::custom_drawer_icon_path(core, &m.app_id);
+        let has_custom_icon = custom_icon.is_file();
+        let expected_src_png = resolve_source_icon_png(m, &app_dir, has_custom_icon.then_some(custom_icon.as_path()));
         let mut need_repair = Vec::new();
         let mut foreign = false;
         for root in &writable {
@@ -513,7 +576,15 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
                 foreign = true;
                 continue;
             }
-            if !icon_files_intact(&dir, true) {
+            let title_ok = fs::read_to_string(dir.join("webapp.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v.get(&icon_id)?.get("title")?.as_str().map(|t| t == expected_title))
+                .unwrap_or(false);
+            let icon_ok = fs::read(dir.join("store_icon.png"))
+                .map(|b| b == expected_src_png)
+                .unwrap_or(false);
+            if !icon_files_intact(&dir, true) || !title_ok || !icon_ok {
                 need_repair.push(*root);
             }
         }
@@ -521,7 +592,14 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
             report.skipped_foreign.push(icon_id.clone());
         }
         if !need_repair.is_empty() {
-            put_app_in(m, &app_dir, port, &need_repair);
+            put_app_in_custom(
+                m,
+                &app_dir,
+                port,
+                &need_repair,
+                custom_title.as_deref(),
+                has_custom_icon.then_some(custom_icon.as_path()),
+            );
             if need_repair.iter().all(|r| icon_files_intact(&r.join(&icon_id), true)) {
                 report.repaired.push(icon_id.clone());
             }

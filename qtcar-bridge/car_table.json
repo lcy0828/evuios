@@ -43,7 +43,9 @@
         "tire_rl_bar": ["VAPI_tpmsPressureRl"],
         "tire_rr_bar": ["VAPI_tpmsPressureRr"],
         "sentry_mode": ["VAPI_sentryMode", "GUI_sentryMode"],
-        "autopilot_state": ["VAPI_autopilotState", "GUI_autopilotState"]
+        "autopilot_state": ["VAPI_autopilotState", "GUI_autopilotState"],
+        "drive_power_kw": ["VAPI_outputPower", "GUI_drivePowerKw"],
+        "battery_temp_c": ["VAPI_batteryTemp", "GUI_batteryTempC"]
       },
       "acts": {
         "vent_windows": { "write": ["GUI_windowRequest", "24320"] },

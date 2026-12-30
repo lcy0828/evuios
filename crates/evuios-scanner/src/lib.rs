@@ -158,8 +158,8 @@ pub fn inspect(packed: impl Read, beside: &Path, trust: Trust, room: Room<'_>) -
     check_references(&manifest, &files, &mut report);
     check_module(&manifest, &files, &dir, &mut report);
     check_programs(&manifest, &files, &dir, &mut report);
-    if manifest.is_theme_only() && files.iter().any(|f| f.path != "evpkg.json" && !is_image(&f.path)) {
-        report.add(FindingLevel::Block, "theme_with_code", "", "主题包只能包含 evpkg.json 和图片");
+    if manifest.is_appearance_only() {
+        check_appearance_only(&manifest, &files, &mut report);
     }
     describe_permissions(&manifest, &mut report);
     if manifest.ui.is_some() {
@@ -372,6 +372,99 @@ fn is_image(p: &str) -> bool {
     matches!(p.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "svg"))
 }
 
+const MAX_APPEARANCE_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_RASTER_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_CAR_MESH_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_CHIME_BYTES: u64 = 2 * 1024 * 1024;
+
+fn is_allowed_appearance_file(m: &Manifest, f: &Entry) -> bool {
+    if f.path == "evpkg.json" {
+        return true;
+    }
+    if is_program(&f.path, &f.start, f.size) {
+        return false;
+    }
+    if is_image(&f.path) {
+        return true;
+    }
+    let Some(app) = &m.appearance else { return false };
+    let ext = f.path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("ttf" | "otf" | "ttc") => app.font.is_some(),
+        Some("wav") => app.sounds.is_some(),
+        Some("glb" | "mesh") => app.car_model.is_some(),
+        _ => false,
+    }
+}
+
+fn check_appearance_only(m: &Manifest, files: &[Entry], report: &mut Report) {
+    if files.iter().any(|f| !is_allowed_appearance_file(m, f)) {
+        if m.appearance.is_none() {
+            report.add(FindingLevel::Block, "theme_with_code", "", "主题包只能包含 evpkg.json 和图片");
+        } else {
+            report.add(
+                FindingLevel::Block,
+                "theme_with_code",
+                "",
+                "主题与外观包不允许包含任何脚本、网页或可执行代码，只能放已声明的静态图片、字体、WAV 音效或 3D 静态模型",
+            );
+        }
+    }
+}
+
+fn check_appearance_assets(m: &Manifest, files: &[Entry], report: &mut Report) {
+    let Some(app) = &m.appearance else { return };
+    for (field, path) in app.paths() {
+        let Some(f) = files.iter().find(|f| f.path == path) else {
+            report.add(FindingLevel::Block, "missing_file", path, format!("{field} 指向的文件 {path} 不在包里"));
+            continue;
+        };
+        if f.size > MAX_APPEARANCE_ASSET_BYTES {
+            report.add(FindingLevel::Block, "asset_too_large", path, format!("{field} 超过 32 MB 上限"));
+            continue;
+        }
+        let lower = path.to_ascii_lowercase();
+        let is_raster_magic = f.start.starts_with(b"\x89PNG\r\n\x1a\n")
+            || f.start.starts_with(&[0xFF, 0xD8, 0xFF])
+            || (f.start.len() >= 12 && &f.start[..4] == b"RIFF" && &f.start[8..12] == b"WEBP");
+        if field.ends_with("wrap_png") || field.ends_with("plate_png") {
+            let cap = if field.ends_with("plate_png") { 2 * 1024 * 1024 } else { MAX_RASTER_IMAGE_BYTES };
+            if f.size > cap {
+                report.add(FindingLevel::Block, "asset_too_large", path, format!("{field} 超过 {} MB 上限", cap >> 20));
+            } else if !f.start.starts_with(b"\x89PNG\r\n\x1a\n") {
+                report.add(FindingLevel::Block, "bad_png", path, format!("{field} 不是合法的 PNG 图片"));
+            }
+        } else if field == "appearance.wallpaper" || field.ends_with("preview_image") {
+            if f.size > MAX_RASTER_IMAGE_BYTES {
+                report.add(FindingLevel::Block, "asset_too_large", path, format!("{field} 超过 8 MB 上限"));
+            } else if !is_raster_magic {
+                report.add(FindingLevel::Block, "bad_image", path, format!("{field} 不是合法的 PNG、JPEG 或 WebP 图片"));
+            }
+        } else if (lower.ends_with(".ttf") || lower.ends_with(".otf") || lower.ends_with(".ttc"))
+            && !(f.start.starts_with(&[0x00, 0x01, 0x00, 0x00])
+                || f.start.starts_with(b"OTTO")
+                || f.start.starts_with(b"ttcf")
+                || f.start.starts_with(b"true"))
+        {
+            report.add(FindingLevel::Block, "bad_font", path, format!("{field} 不是有效的 OpenType/TrueType 字体文件"));
+        } else if lower.ends_with(".wav") {
+            if f.size > MAX_CHIME_BYTES {
+                report.add(FindingLevel::Block, "chime_too_large", path, "锁车音 lock_chime 不能超过 2 MB");
+            } else if f.start.len() < 12 || &f.start[..4] != b"RIFF" || &f.start[8..12] != b"WAVE" {
+                report.add(FindingLevel::Block, "bad_wav", path, "锁车音 lock_chime 不是合法的 RIFF WAVE 音频文件");
+            }
+        } else if lower.ends_with(".glb") || lower.ends_with(".mesh") {
+            if f.size > MAX_CAR_MESH_BYTES {
+                report.add(FindingLevel::Block, "mesh_too_large", path, "3D 车模文件不能超过 15 MB");
+            } else if lower.ends_with(".glb") && !f.start.starts_with(b"glTF") {
+                report.add(FindingLevel::Block, "bad_glb", path, "3D 车模 .glb 文件头无效（缺少 glTF 魔数）");
+            } else if lower.ends_with(".mesh") && !(f.start.starts_with(b"RSRC") || f.start.starts_with(b"RSCC")) {
+                report.add(FindingLevel::Block, "bad_mesh", path, "3D 车模 .mesh 文件头无效（缺少 Godot RSRC/RSCC 魔数）");
+            }
+        }
+    }
+}
+
 fn check_references(m: &Manifest, files: &[Entry], report: &mut Report) {
     let find = |p: &str| files.iter().find(|f| f.path == p);
     let mut need = |field: &str, path: String| {
@@ -393,7 +486,13 @@ fn check_references(m: &Manifest, files: &[Entry], report: &mut Report) {
         need("cleanup", c.clone());
     }
     if let Some(x) = &m.module {
-        for (field, p) in [("module.prepare", &x.prepare), ("module.start", &x.start), ("module.stop", &x.stop), ("module.car_table", &x.car_table)] {
+        for (field, p) in [
+            ("module.prepare", &x.prepare),
+            ("module.start", &x.start),
+            ("module.pre_stop", &x.pre_stop),
+            ("module.stop", &x.stop),
+            ("module.car_table", &x.car_table),
+        ] {
             if let Some(p) = p {
                 need(field, p.clone());
             }
@@ -405,6 +504,7 @@ fn check_references(m: &Manifest, files: &[Entry], report: &mut Report) {
     for s in &m.store.screenshots {
         need("store.screenshots", s.clone());
     }
+    check_appearance_assets(m, files, report);
     if let Some(p) = &m.plugin
         && let Some(wasm) = find(&p.module)
     {
@@ -858,5 +958,50 @@ mod tests {
         m["app_id"] = json!("evui.fake");
         assert!(rules(&build(&m, &[HTML]), Trust::default()).iter().any(|r| r.0 == "bad_manifest"));
         assert!(rules(&build(&m, &[HTML]), Trust { official: true }).is_empty());
+    }
+
+    #[test]
+    fn declarative_appearance_suites_allow_verified_static_assets_and_block_hidden_code() {
+        let mut s = manifest();
+        s.as_object_mut().unwrap().remove("ui");
+        s["appearance"] = json!({
+            "wallpaper": "assets/wp.png",
+            "car_wrap": { "wrap_png": "assets/wrap.png" },
+            "car_model": { "kind": "glb_stage", "mesh_file": "assets/car.glb", "triangle_count": 12000 },
+            "font": { "ui_font": "assets/ui.otf" },
+            "sounds": { "lock_chime": "assets/chime.wav" }
+        });
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0 \0\0\0 \x08\x02\0\0\0\0\0\0\0";
+        let otf = [b"OTTO".as_slice(), &[0u8; 64]].concat();
+        let wav = [b"RIFF\x24\0\0\0WAVEfmt ".as_slice(), &[0u8; 32]].concat();
+        let glb = [b"glTF\x02\0\0\0\x20\0\0\0".as_slice(), &[0u8; 20]].concat();
+        let valid_files: &[(&str, &[u8])] = &[
+            ("assets/wp.png", png),
+            ("assets/wrap.png", png),
+            ("assets/car.glb", &glb),
+            ("assets/ui.otf", &otf),
+            ("assets/chime.wav", &wav),
+        ];
+        let rep = inspect(&build(&s, valid_files), Trust::default()).unwrap().report;
+        assert!(!rep.blocked(), "{:?}", rep.findings);
+
+        // Corrupt font magic (shell script masquerading as .otf) is blocked.
+        let bad_font: &[(&str, &[u8])] = &[
+            ("assets/wp.png", png),
+            ("assets/wrap.png", png),
+            ("assets/car.glb", &glb),
+            ("assets/ui.otf", b"#!/bin/sh\necho pwn"),
+            ("assets/chime.wav", &wav),
+        ];
+        assert!(inspect(&build(&s, bad_font), Trust::default()).unwrap().report.blocked());
+
+        // Undeclared script inside an appearance package is blocked.
+        let mut with_script = valid_files.to_vec();
+        with_script.push(("assets/sneaky.sh", b"#!/bin/sh\nid"));
+        assert!(
+            rules(&build(&s, &with_script), Trust::default())
+                .iter()
+                .any(|(r, lvl)| r == "theme_with_code" && *lvl == FindingLevel::Block)
+        );
     }
 }

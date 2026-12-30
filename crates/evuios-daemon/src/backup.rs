@@ -757,7 +757,7 @@ pub fn finish_erasing(root: &Path, run_root: &Path) {
     clear(&root.join("apps"), RELEASE_APPS);
     // Which program is the car's browser says nothing about the owner, and without it the screen may stay locked.
     clear(root, &[RELEASE, &["state", MARK, crate::browser::FILE]].concat());
-    for d in ["browser-profiles", "native", "hotspot", "tsnet.key", "privacy-summary.json"] {
+    for d in ["browser-profiles", "native", "hotspot", "appearance", "tsnet.key", "privacy-summary.json"] {
         gone(run_root.join(d));
     }
     for e in fs::read_dir(run_root).into_iter().flatten().flatten() {
