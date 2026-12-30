@@ -36,6 +36,60 @@ pub struct GpsFix {
     pub course_deg: Option<f64>,
 }
 
+/// Cabin projection, digital cluster, and native audio/Bluetooth telemetry unified in EvuiOS
+/// so privileged apps (such as `evui.connect`) never need to run a second `com.tesla.Debug` D-Bus poller.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CabinFeed {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_rail_on: Option<bool>,
+    #[serde(default)]
+    pub camera_showing: bool,
+    #[serde(default)]
+    pub camera_on_the_left: bool,
+    #[serde(default)]
+    pub gear_strip: bool,
+    #[serde(default)]
+    pub left_turn_signal: bool,
+    #[serde(default)]
+    pub right_turn_signal: bool,
+    #[serde(default)]
+    pub right_hand_drive: bool,
+    #[serde(default)]
+    pub speed_unit_mph: bool,
+    #[serde(default)]
+    pub autopilot_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cruise_set_kph: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit_kph: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rated_range_km: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_wh: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_wh: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charging: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_c: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside_c: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_kw: Option<i16>,
+    /// `"off"` | `"connecting"` | `"on"` | `"unknown"`
+    #[serde(default)]
+    pub bt_a2dp_state: String,
+    #[serde(default)]
+    pub bt_a2dp_name: String,
+    /// `"phone"` | `"other"` | `"unknown"`
+    #[serde(default)]
+    pub media_source: String,
+    #[serde(default)]
+    pub phone_plays: bool,
+    #[serde(default)]
+    pub native_media_playing: bool,
+}
+
 /// `None` always means "not known", never a default.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -59,6 +113,8 @@ pub struct Snapshot {
     pub ui_popup: Option<bool>,
     /// Whether an ADAS / FCW / ADDW / DDAW / Park Assist / AP takeover alert is active.
     pub driver_alert: Option<bool>,
+    /// Unified cabin projection, cluster, and native audio/Bluetooth snapshot.
+    pub cabin: CabinFeed,
     /// Extended vehicle telemetry readings keyed by canonical signal ID from `evpkg_spec::VEHICLE_SIGNALS`.
     pub extended: BTreeMap<String, Value>,
     /// Per-signal arrival timestamp so each signal can enforce its own freshness TTL.

@@ -219,8 +219,17 @@ impl BtState {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BtTopology {
+    pub bt_type: String,
+    pub can_switch_bluez: bool,
+    pub bt_overridden: bool,
+}
+
 pub struct BluetoothManager {
     state: Arc<Mutex<BtState>>,
+    topology_cache: Arc<Mutex<Option<(Instant, BtTopology)>>>,
+    switch_lock: tokio::sync::Mutex<()>,
     #[cfg(target_os = "linux")]
     conn: tokio::sync::Mutex<Option<zbus::Connection>>,
 }
@@ -235,9 +244,41 @@ impl BluetoothManager {
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(BtState::default())),
+            topology_cache: Arc::new(Mutex::new(None)),
+            switch_lock: tokio::sync::Mutex::new(()),
             #[cfg(target_os = "linux")]
             conn: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// Fast non-blocking lookup of cached Bluetooth stack topology (TTL 15 s).
+    pub fn cached_topology(&self) -> Option<BtTopology> {
+        self.topology_cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(15))
+            .map(|(_, t)| t.clone())
+    }
+
+    /// Refreshes Bluetooth stack topology off the async runtime (`spawn_blocking`) and updates the 15 s cache.
+    pub async fn refresh_topology(&self, system_root: &Path) -> BtTopology {
+        let root = system_root.to_path_buf();
+        let cache = self.topology_cache.clone();
+        tokio::task::spawn_blocking(move || {
+            let bt_type = sys_resources::read_bt_type(&root);
+            let can_switch_bluez = sys_resources::can_switch_native_bluez(&root, &bt_type);
+            let bt_overridden = sys_resources::is_bt_type_bind_mounted(&root);
+            let topo = BtTopology {
+                bt_type,
+                can_switch_bluez,
+                bt_overridden,
+            };
+            *cache.lock().unwrap() = Some((Instant::now(), topo.clone()));
+            topo
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// Register the system state-changed broadcast hook so phone-initiated pairing requests
@@ -247,6 +288,48 @@ impl BluetoothManager {
         if g.notify.is_none() {
             g.notify = Some(notify);
         }
+    }
+
+    /// Switch between Tesla's stock `qca`/`qca-tcu` Bluetooth stack (`enable == false`) and
+    /// Tesla's built-in BlueZ stack (`enable == true`) via reversible RAM-only bind mounts.
+    ///
+    /// Serialized by `switch_lock` so concurrent Web RPC and `vehicle-feed.sock` requests never race
+    /// `mount --bind` or `/usr/bin/bt-power cycle`.
+    pub async fn switch_native_bluez(
+        &self,
+        system_root: &Path,
+        run_root: &Path,
+        enable: bool,
+    ) -> Result<String, String> {
+        let _serial = self.switch_lock.lock().await;
+        let _ = self.stop_scan_inner(system_root).await;
+        let _ = self.cancel_pending_pairing();
+        #[cfg(not(target_os = "linux"))]
+        let _ = (run_root, enable);
+        #[cfg(target_os = "linux")]
+        if system_root == Path::new("/") {
+            let run_dir = run_root.to_path_buf();
+            let res = tokio::task::spawn_blocking(move || {
+                if enable {
+                    enable_native_bluez_ram_bind(&run_dir)
+                } else {
+                    restore_stock_bt_ram_unbind(&run_dir)
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            let _ = self.refresh_topology(system_root).await;
+            // Drop cached D-Bus session / agent registration so next query binds fresh `bluetoothd` owner.
+            *self.conn.lock().await = None;
+            {
+                let mut g = self.state.lock().unwrap();
+                g.agent_bluez_owner = None;
+                g.emit_changed();
+            }
+            return Ok(res);
+        }
+        let _ = self.refresh_topology(system_root).await;
+        Err("当前环境不支持切换车机底层蓝牙协议栈".into())
     }
 
     /// Query live Bluetooth adapter, stack topology, paired/nearby devices, and active pairing prompt.
@@ -1109,6 +1192,8 @@ impl BluetoothManager {
                 } else {
                     "当前车机运行标准 BlueZ 蓝牙栈，可直接开关、扫描、核对 6 位配对码并连接 CarPlay 手机。".into()
                 };
+                let can_switch_bluez = sys_resources::can_switch_native_bluez(system_root, &bt_type);
+                let bt_overridden = sys_resources::is_bt_type_bind_mounted(system_root);
                 return Ok(BluetoothStatus {
                     available: true,
                     simulated: false,
@@ -1122,6 +1207,8 @@ impl BluetoothManager {
                     can_scan: true,
                     scan_blocked_reason: None,
                     native_stack_coexist: coexist,
+                    can_switch_bluez,
+                    bt_overridden,
                     adapter_path,
                     adapter_name,
                     adapter_mac,
@@ -1149,6 +1236,8 @@ impl BluetoothManager {
                 can_scan: false,
                 scan_blocked_reason: None,
                 native_stack_coexist: false,
+                can_switch_bluez: sys_resources::can_switch_native_bluez(system_root, &bt_type),
+                bt_overridden: sys_resources::is_bt_type_bind_mounted(system_root),
                 adapter_path: None,
                 adapter_name: Some("特斯拉原厂蓝牙（btd）".into()),
                 adapter_mac: None,
@@ -1167,6 +1256,8 @@ impl BluetoothManager {
             available: false,
             simulated: false,
             stack: "unavailable".into(),
+            can_switch_bluez: sys_resources::can_switch_native_bluez(system_root, &bt_type),
+            bt_overridden: sys_resources::is_bt_type_bind_mounted(system_root),
             bt_type,
             controllable: false,
             can_scan: false,
@@ -1541,6 +1632,235 @@ fn prop_str_list(props: &HashMap<String, zbus::OwnedVariant>, key: &str) -> Vec<
         .and_then(|v| v.try_clone().ok())
         .and_then(|v| Vec::<String>::try_from(v).ok())
         .unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+fn is_mountpoint(target: &str) -> bool {
+    std::fs::read_to_string("/proc/mounts")
+        .map(|m| m.lines().any(|l| l.split_whitespace().nth(1) == Some(target)))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn run_quiet_cmd(bin: &str, args: &[&str]) -> bool {
+    std::process::Command::new(bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(target_os = "linux")]
+fn run_sv_cmd(args: &[&str]) -> bool {
+    let bin = ["/sbin/sv", "/usr/bin/sv", "/bin/sv"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("sv");
+    run_quiet_cmd(bin, args)
+}
+
+#[cfg(target_os = "linux")]
+fn list_uart_hci_adapters() -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/class/bluetooth") else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !name.starts_with("hci") {
+            continue;
+        }
+        let target = std::fs::read_link(e.path())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if target.contains("/virtual/") || target.contains("/usb") {
+            continue;
+        }
+        out.push(name);
+    }
+    out.sort();
+    out
+}
+
+/// Safely brings down and detaches UART `hci*` adapters WHILE `BMP-BT-REG-ON=1` (powered ON)
+/// before cutting chip power, avoiding Linux 5.4 `hci_uart` D-state deadlocks.
+#[cfg(target_os = "linux")]
+fn safe_detach_uart_hci_while_powered() -> Result<(), String> {
+    const AF_BLUETOOTH: libc::c_int = 31;
+    const BTPROTO_HCI: libc::c_int = 1;
+    const HCIDEVDOWN: libc::Ioctl = 0x4004_48CAu32 as libc::Ioctl;
+
+    let _ = run_sv_cmd(&["stop", "qtcar-bluetooth"]);
+    let _ = run_sv_cmd(&["force-stop", "btd", "obexd", "dbus-session-btd", "btd-helper", "bluetoothd"]);
+
+    let uart_hcis = list_uart_hci_adapters();
+    if uart_hcis.is_empty() {
+        let _ = run_sv_cmd(&["force-stop", "btattach"]);
+        return Ok(());
+    }
+
+    let gpio = ["/usr/bin/gpio", "/bin/gpio", "/sbin/gpio"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("gpio");
+    let _ = run_quiet_cmd(gpio, &["BMP-BT-REG-ON", "1"]);
+
+    let hs = unsafe { libc::socket(AF_BLUETOOTH, libc::SOCK_RAW | libc::SOCK_CLOEXEC, BTPROTO_HCI) };
+    if hs >= 0 {
+        for name in &uart_hcis {
+            if let Some(idx) = name.strip_prefix("hci").and_then(|s| s.parse::<libc::c_int>().ok()) {
+                let _ = unsafe { libc::ioctl(hs, HCIDEVDOWN, idx) };
+            }
+        }
+        unsafe { libc::close(hs) };
+    }
+    std::thread::sleep(Duration::from_millis(250));
+    let _ = run_sv_cmd(&["force-stop", "btattach"]);
+
+    for _ in 0..24 {
+        if list_uart_hci_adapters().is_empty() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err("内核蓝牙驱动 hci0 未能安全卸载，请重启车机屏幕后重试".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn stage_and_bind_bt_power_guard(run_root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if !Path::new("/usr/bin/bt-power-mcu").exists() || is_mountpoint("/usr/bin/bt-power-mcu") {
+        return;
+    }
+    let Ok(orig) = std::fs::read_to_string("/usr/bin/bt-power-mcu") else {
+        return;
+    };
+    let needle = "gpio BMP-BT-REG-ON 0;";
+    if !orig.contains(needle) {
+        return;
+    }
+    let guard = concat!(
+        "if is_bluez_bt && [ -d /sys/class/bluetooth/hci0 ]; then\n",
+        "        /sbin/sv force-stop bluetoothd >/dev/null 2>&1 || true;\n",
+        "        /sbin/sv force-stop btattach >/dev/null 2>&1 || true;\n",
+        "        _w=0;\n",
+        "        while [ \"$_w\" -lt 25 ] && [ -d /sys/class/bluetooth/hci0 ]; do\n",
+        "            sleep 0.2;\n",
+        "            _w=$((_w + 1));\n",
+        "        done;\n",
+        "    fi;\n",
+        "    gpio BMP-BT-REG-ON 0;"
+    );
+    let patched = orig.replacen(needle, guard, 1);
+    let _ = std::fs::create_dir_all(run_root);
+    let stage_power = run_root.join("bt-power-mcu-bluez");
+    if std::fs::write(&stage_power, patched).is_ok()
+        && std::fs::set_permissions(&stage_power, std::fs::Permissions::from_mode(0o755)).is_ok()
+        && let Some(p) = stage_power.to_str()
+    {
+        let _ = run_quiet_cmd("/bin/mount", &["--bind", p, "/usr/bin/bt-power-mcu"])
+            || run_quiet_cmd("mount", &["--bind", p, "/usr/bin/bt-power-mcu"]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn enable_native_bluez_ram_bind(run_root: &Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    safe_detach_uart_hci_while_powered()?;
+    let _ = std::fs::create_dir_all(run_root);
+    let stage_type = run_root.join("bt-type-bluez");
+    let script = concat!(
+        "#!/bin/sh\n",
+        "if [ -f /usr/bin/is-tcu-available ] && is-tcu-available; then\n",
+        "    MODEM_TYPE=$(modem-type)\n",
+        "    case \"$MODEM_TYPE\" in\n",
+        "        tcu) echo bluez-tcu ;;\n",
+        "        *)   echo qca-\"$MODEM_TYPE\" ;;\n",
+        "    esac\n",
+        "else\n",
+        "    if [ -d /sys/bus/platform/devices/BTQC6595:00 ]; then\n",
+        "        echo bluez-qca\n",
+        "    else\n",
+        "        echo bluez-bcm\n",
+        "    fi\n",
+        "fi\n"
+    );
+    std::fs::write(&stage_type, script).map_err(|e| format!("write {}: {e}", stage_type.display()))?;
+    std::fs::set_permissions(&stage_type, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod {}: {e}", stage_type.display()))?;
+    let _ = std::fs::remove_file("/var/run/btd/bt-front");
+
+    let stage_str = stage_type.to_str().ok_or_else(|| "invalid run_root path".to_owned())?;
+    if !is_mountpoint("/usr/bin/bt-type")
+        && !run_quiet_cmd("/bin/mount", &["--bind", stage_str, "/usr/bin/bt-type"])
+        && !run_quiet_cmd("mount", &["--bind", stage_str, "/usr/bin/bt-type"])
+    {
+        let _ = restore_stock_bt_ram_unbind(run_root);
+        return Err("内存挂载 /usr/bin/bt-type 失败（已恢复原厂蓝牙）".to_owned());
+    }
+    stage_and_bind_bt_power_guard(run_root);
+
+    let _ = run_quiet_cmd("/usr/bin/bt-power", &["cycle"]);
+
+    let mut found_hci: Option<String> = None;
+    for step in 0..60 {
+        let list = list_uart_hci_adapters();
+        if let Some(first) = list.into_iter().next() {
+            found_hci = Some(first.clone());
+            let front_ok = std::fs::read_to_string("/var/run/btd/bt-front").is_ok_and(|s| !s.trim().is_empty());
+            if front_ok {
+                break;
+            }
+            if step >= 12 {
+                let _ = std::fs::create_dir_all("/var/run/btd");
+                let _ = std::fs::write("/var/run/btd/bt-front", format!("{first}\n"));
+                let _ = run_quiet_cmd("/bin/chown", &["bt:bt", "/var/run/btd/bt-front"]);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    let Some(hci_name) = found_hci else {
+        let _ = restore_stock_bt_ram_unbind(run_root);
+        return Err("原车蓝牙芯片未能在 15 秒内切换至 BlueZ HCI（已自动回滚原厂蓝牙）".to_owned());
+    };
+
+    std::thread::sleep(Duration::from_millis(2200));
+    let _ = run_sv_cmd(&["start", "bluetoothd"]);
+    let _ = run_sv_cmd(&["start", "qtcar-bluetooth"]);
+    let _ = run_sv_cmd(&["up", "btd"]);
+    Ok(format!("已切换至特斯拉内置 BlueZ 蓝牙栈（{} / {hci_name}）", read_bt_type(Path::new("/"))))
+}
+
+#[cfg(target_os = "linux")]
+fn restore_stock_bt_ram_unbind(run_root: &Path) -> Result<String, String> {
+    let detach_res = safe_detach_uart_hci_while_powered();
+    for target in ["/usr/bin/bt-power-mcu", "/usr/bin/bt-type"] {
+        for _ in 0..5 {
+            if !is_mountpoint(target) {
+                break;
+            }
+            let _ = run_quiet_cmd("/bin/umount", &["-l", target]) || run_quiet_cmd("umount", &["-l", target]);
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+    let _ = std::fs::remove_file("/var/run/btd/bt-front");
+    let _ = std::fs::remove_file(run_root.join("bt-type-bluez"));
+    let _ = std::fs::remove_file(run_root.join("bt-power-mcu-bluez"));
+    let _ = std::fs::remove_file("/run/evui-tesla/bt-type-bluez");
+    let _ = std::fs::remove_file("/run/evui-tesla/bt-power-mcu-bluez");
+    if detach_res.is_ok() {
+        let _ = run_quiet_cmd("/usr/bin/bt-power", &["cycle"]);
+        let _ = run_sv_cmd(&["start", "qtcar-bluetooth"]);
+    }
+    detach_res?;
+    Ok(format!("已恢复特斯拉原厂蓝牙栈（{}）", read_bt_type(Path::new("/"))))
 }
 
 #[cfg(test)]

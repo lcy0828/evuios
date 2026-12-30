@@ -141,6 +141,7 @@ struct CpuSample {
 struct Inner {
     items: BTreeMap<String, AppBarItem>,
     fullscreen: bool,
+    panel_open: bool,
     width_locks: BTreeMap<String, WidthLock>,
     net_sample: Option<NetSample>,
     cpu_sample: Option<CpuSample>,
@@ -165,11 +166,17 @@ fn effective_display_on(car: &evuios_vehicle::Snapshot) -> bool {
 pub struct StatusBar {
     inner: Arc<Mutex<Inner>>,
     pub wake: Arc<Notify>,
+    projection_events: tokio::sync::broadcast::Sender<&'static str>,
 }
 
 impl Default for StatusBar {
     fn default() -> Self {
-        Self { inner: Arc::new(Mutex::new(Inner::default())), wake: Arc::new(Notify::new()) }
+        let (projection_events, _) = tokio::sync::broadcast::channel(16);
+        Self {
+            inner: Arc::new(Mutex::new(Inner::default())),
+            wake: Arc::new(Notify::new()),
+            projection_events,
+        }
     }
 }
 
@@ -205,6 +212,30 @@ impl StatusBar {
         }
     }
 
+    pub fn is_panel_open(&self) -> bool {
+        self.inner.lock().unwrap().panel_open
+    }
+
+    pub fn set_panel_open(&self, open: bool) {
+        let changed = {
+            let mut g = self.inner.lock().unwrap();
+            let diff = g.panel_open != open;
+            g.panel_open = open;
+            diff
+        };
+        if changed {
+            self.wake.notify_waiters();
+        }
+    }
+
+    pub fn subscribe_projection_events(&self) -> tokio::sync::broadcast::Receiver<&'static str> {
+        self.projection_events.subscribe()
+    }
+
+    pub fn emit_projection_event(&self, event: &'static str) {
+        let _ = self.projection_events.send(event);
+    }
+
     pub fn request_restart(&self) {
         {
             let mut g = self.inner.lock().unwrap();
@@ -223,7 +254,9 @@ impl StatusBar {
     }
 
     pub fn stop_child(&self) {
-        if let Some(pid) = self.inner.lock().unwrap().child_pid.take() {
+        let mut g = self.inner.lock().unwrap();
+        g.panel_open = false;
+        if let Some(pid) = g.child_pid.take() {
             // SAFETY: terminating our own supervised child process during daemon shutdown.
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGTERM);
@@ -1362,13 +1395,19 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
                 "on": next,
             }))
         }
+        "panel_open" => {
+            let open = arg == Some("true");
+            core.statusbar.set_panel_open(open);
+            Ok(json!({"panel_open": open}))
+        }
         "toggle_hidden" => {
             let next = !core.settings.read(|s| s.statusbar.hidden);
             configure(core, &json!({"hidden": next}))?;
             Ok(json!({"message": if next { "顶栏已隐私隐身" } else { "顶栏已恢复显示" }, "on": next}))
         }
         "open_app" => {
-            let target = match arg.unwrap_or("evuios") {
+            let raw_id = arg.unwrap_or("evuios");
+            let target = match raw_id {
                 "evuios" => "/".to_owned(),
                 "evuios.settings" => "/settings".to_owned(),
                 id => {
@@ -1378,6 +1417,12 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
                     format!("/open/{id}")
                 }
             };
+            if raw_id == "evui.connect" {
+                core.statusbar.emit_projection_event("restore_projection");
+            } else {
+                // Auto-minimize any full-screen native projection overlay so the opened app/home is visible immediately.
+                core.statusbar.emit_projection_event("minimize_projection");
+            }
             core.bus.send(To::System, "statusbar.open", json!({"url": target}));
             let mut spawned_win = false;
             if !core.sessions.has_visible_in_car_desk() {
@@ -1524,6 +1569,7 @@ pub async fn run(core: Arc<Core>) {
                 };
                 let tripped_now = {
                     let mut g = core.statusbar.inner.lock().unwrap();
+                    g.panel_open = false;
                     g.child_pid = None;
                     g.health.running = false;
                     g.health.pid = None;

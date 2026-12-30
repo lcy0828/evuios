@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::ledger::{Ledger, LedgerEntry, is_writable, is_writable_key};
-use crate::snapshot::{Gear, GpsFix, Snapshot};
+use crate::snapshot::{CabinFeed, Gear, GpsFix, Snapshot};
 
 /// Afterwards the result is unknown. Nothing is ever repeated automatically.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
@@ -116,11 +117,15 @@ enum Inbound {
         #[serde(default)]
         driver_alert: Option<bool>,
         #[serde(default)]
+        cabin: Option<CabinFeed>,
+        #[serde(default)]
         extended: BTreeMap<String, serde_json::Value>,
     },
     Supplement {
         #[serde(default)]
         sentry: Option<bool>,
+        #[serde(default)]
+        cabin: Option<CabinFeed>,
         #[serde(default)]
         extended: BTreeMap<String, serde_json::Value>,
     },
@@ -229,6 +234,7 @@ pub struct VehicleService {
     inner: Mutex<Inner>,
     state: watch::Sender<Snapshot>,
     keys: broadcast::Sender<String>,
+    cabin_fast: AtomicBool,
 }
 
 /// Only root and the car's own interface may say what the car is doing: with a false "parked" a trunk
@@ -271,7 +277,17 @@ impl VehicleService {
             }),
             state: watch::Sender::new(Snapshot::default()),
             keys: broadcast::Sender::new(32),
+            cabin_fast: AtomicBool::new(false),
         })
+    }
+
+    /// Enables or disables 250 ms fast cabin camera / turn-signal / gear-strip sampling on the companion bus.
+    pub fn set_cabin_fast(&self, active: bool) {
+        self.cabin_fast.store(active, Ordering::Relaxed);
+    }
+
+    pub fn cabin_fast(&self) -> bool {
+        self.cabin_fast.load(Ordering::Relaxed)
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -646,11 +662,14 @@ impl VehicleService {
                 drop(g);
                 self.state.send_modify(|_| {});
             }
-            Inbound::Supplement { sentry, extended } => {
+            Inbound::Supplement { sentry, cabin, extended } => {
                 let now = Instant::now();
                 self.state.send_modify(|s| {
                     if let Some(v) = sentry {
                         s.sentry = Some(v);
+                    }
+                    if let Some(c) = cabin {
+                        s.cabin = c;
                     }
                     for (k, v) in extended {
                         if v.is_null() {
@@ -663,12 +682,15 @@ impl VehicleService {
                     }
                 });
             }
-            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, gps, ui_popup, driver_alert, extended } => {
+            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, gps, ui_popup, driver_alert, cabin, extended } => {
                 let now = Instant::now();
                 if stands_in && self.has_native_plugin() {
                     self.state.send_modify(|s| {
                         if let Some(v) = sentry {
                             s.sentry = Some(v);
+                        }
+                        if let Some(c) = cabin {
+                            s.cabin = c;
                         }
                         for (k, v) in extended {
                             if v.is_null() {
@@ -684,6 +706,7 @@ impl VehicleService {
                 }
                 self.state.send_modify(|s| {
                     let prev_sentry = s.sentry;
+                    let prev_cabin = if s.connected { std::mem::take(&mut s.cabin) } else { CabinFeed::default() };
                     let mut next_ext = if s.connected { std::mem::take(&mut s.extended) } else { BTreeMap::new() };
                     let mut next_at = if s.connected { std::mem::take(&mut s.extended_at) } else { BTreeMap::new() };
                     for (k, v) in extended {
@@ -720,6 +743,7 @@ impl VehicleService {
                         gps,
                         ui_popup,
                         driver_alert,
+                        cabin: cabin.unwrap_or(prev_cabin),
                         extended: next_ext,
                         extended_at: next_at,
                     }

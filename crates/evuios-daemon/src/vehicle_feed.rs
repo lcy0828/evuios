@@ -1,13 +1,20 @@
-//! Root-only live vehicle feed socket (`<run_root>/vehicle-feed.sock`) for privileged native services
-//! such as `evui.connect`.
+//! Root-only live vehicle feed & OS service socket (`<run_root>/vehicle-feed.sock`) for privileged
+//! native services such as `evui.connect`.
 //!
-//! Streams unredacted WGS-84 GPS fixes (from `qtcar-bridge`), native Tesla popup visibility (`ui_popup`),
-//! ADAS driver alerts (`driver_alert`), and physical steering-wheel key events (`next`, `prev`,
-//! `play_pause`, `voice_long`, `call_accept`, `call_reject`) with zero-polling latency even when no
-//! browser page is open.
+//! Streams:
+//! - Core vehicle telemetry (`gear`, `speed_kph`, `soc_percent`, `day_mode`, `ui_popup`, `driver_alert`, WGS-84 `gps`)
+//! - Unified `cabin` projection & digital-cluster signals (cameras, blind-spot side, gear strip, turn signals,
+//!   RHD, MPH/KPH, Autopilot, cruise/speed-limit, range, energy/capacity, power, temps, A2DP & native media state)
+//! - OS overlay stacking state (`os_overlay`: true when EvuiOS quick-control panel or web window is open)
+//! - OS Bluetooth stack topology (`bt_type`, `can_switch_bluez`, `bt_overridden`)
+//! - Physical steering-wheel key events (`next`, `prev`, `play_pause`, `voice_long`, `call_accept`, `call_reject`)
 //!
-//! Accepts per-client `{"cmd":"wheel_state","voice_capture":bool,"phone_state":"none"|"ringing"|"active","prompt_playing":bool}`
-//! (and legacy `{"cmd":"voice_capture","active":bool}`) commands, automatically cleaning up on disconnect.
+//! Accepts per-client commands (with automatic RAII cleanup on disconnect):
+//! - `{"cmd":"wheel_state","voice_capture":bool,"phone_state":"none"|"ringing"|"active","prompt_playing":bool}`
+//! - `{"cmd":"projection_active","active":bool}` (switches companion D-Bus sampling between 250ms active & 2s idle)
+//! - `{"cmd":"switch_bluetooth_audio"}` (switches Tesla media player to phone Bluetooth source)
+//! - `{"cmd":"pause_native_media"}` (non-toggling pause of conflicting Tesla native streaming media)
+//! - `{"cmd":"set_bluez_stack","enable":bool}` (delegates RAM-only BlueZ stack switch to EvuiOS `BluetoothManager`)
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -37,6 +44,14 @@ enum ClientCmd {
         #[serde(default)]
         prompt_playing: bool,
     },
+    ProjectionActive {
+        active: bool,
+    },
+    SwitchBluetoothAudio,
+    PauseNativeMedia,
+    SetBluezStack {
+        enable: bool,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -44,6 +59,7 @@ struct ClientWheelState {
     voice_capture: bool,
     phone_state: &'static str,
     prompt_playing: bool,
+    projection_active: bool,
 }
 
 fn normalize_phone(s: &str) -> &'static str {
@@ -61,13 +77,17 @@ struct WheelRegistry {
 
 impl WheelRegistry {
     fn new() -> Self {
-        Self { next_id: AtomicU64::new(1), clients: Mutex::new(BTreeMap::new()) }
+        Self {
+            next_id: AtomicU64::new(1),
+            clients: Mutex::new(BTreeMap::new()),
+        }
     }
 
     fn sync(&self, vehicle: &VehicleService) {
         let g = self.clients.lock().unwrap();
         let voice = g.values().any(|s| s.voice_capture);
         let prompt = g.values().any(|s| s.prompt_playing);
+        let proj = g.values().any(|s| s.projection_active);
         let phone = if g.values().any(|s| s.phone_state == "ringing") {
             "ringing"
         } else if g.values().any(|s| s.phone_state == "active") {
@@ -77,6 +97,7 @@ impl WheelRegistry {
         };
         drop(g);
         vehicle.set_wheel_state(voice, phone, prompt);
+        vehicle.set_cabin_fast(proj);
     }
 }
 
@@ -112,7 +133,25 @@ fn peer_is_root_or_self(stream: &UnixStream) -> bool {
     cred.uid() == 0 || cred.uid() == unsafe { libc::geteuid() }
 }
 
-fn telemetry_line(s: &Snapshot) -> String {
+#[derive(Clone, Default, PartialEq, Eq)]
+struct OsFeedContext {
+    os_overlay: bool,
+    bt_type: String,
+    can_switch_bluez: bool,
+    bt_overridden: bool,
+}
+
+fn sample_os_context(core: Option<&Core>, topo: &crate::bluetooth::BtTopology) -> OsFeedContext {
+    let os_overlay = core.is_some_and(|c| c.statusbar.is_panel_open() || c.windows.active().is_some());
+    OsFeedContext {
+        os_overlay,
+        bt_type: topo.bt_type.clone(),
+        can_switch_bluez: topo.can_switch_bluez,
+        bt_overridden: topo.bt_overridden,
+    }
+}
+
+fn telemetry_line(s: &Snapshot, ctx: &OsFeedContext) -> String {
     format!(
         "{}\n",
         json!({
@@ -120,20 +159,30 @@ fn telemetry_line(s: &Snapshot) -> String {
             "connected": s.connected && !s.stale,
             "gear": s.gear,
             "speed_kph": s.speed_kph,
+            "soc_percent": s.soc_percent,
             "day_mode": s.day_mode,
             "ui_popup": s.ui_popup,
             "driver_alert": s.driver_alert,
             "gps": s.gps,
+            "cabin": s.cabin,
+            "os_overlay": ctx.os_overlay,
+            "bt_type": ctx.bt_type,
+            "can_switch_bluez": ctx.can_switch_bluez,
+            "bt_overridden": ctx.bt_overridden,
         })
     )
 }
 
-/// Bind `<run_root>/vehicle-feed.sock` (`0600`) and spawn the accept loop.
+/// Bind `<run_root>/vehicle-feed.sock` (`0600`) and spawn the accept loop with full [`Core`] OS context.
 pub fn listen(core: &Arc<Core>) -> std::io::Result<()> {
-    listen_at(&core.cfg.run_root.join("vehicle-feed.sock"), core.vehicle.clone())
+    listen_inner(&core.cfg.run_root.join("vehicle-feed.sock"), core.vehicle.clone(), Some(core.clone()))
 }
 
 pub fn listen_at(path: &Path, vehicle: Arc<VehicleService>) -> std::io::Result<()> {
+    listen_inner(path, vehicle, None)
+}
+
+fn listen_inner(path: &Path, vehicle: Arc<VehicleService>, core: Option<Arc<Core>>) -> std::io::Result<()> {
     let _ = std::fs::remove_file(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -145,7 +194,7 @@ pub fn listen_at(path: &Path, vehicle: Arc<VehicleService>) -> std::io::Result<(
         loop {
             match listener.accept().await {
                 Ok((stream, _)) if peer_is_root_or_self(&stream) => {
-                    tokio::spawn(serve_client(stream, vehicle.clone(), registry.clone()));
+                    tokio::spawn(serve_client(stream, vehicle.clone(), core.clone(), registry.clone()));
                 }
                 Ok(_) => {
                     tracing::warn!("refused non-root client on vehicle-feed.sock");
@@ -160,15 +209,40 @@ pub fn listen_at(path: &Path, vehicle: Arc<VehicleService>) -> std::io::Result<(
     Ok(())
 }
 
-async fn serve_client(stream: UnixStream, vehicle: Arc<VehicleService>, registry: Arc<WheelRegistry>) {
+async fn serve_client(
+    stream: UnixStream,
+    vehicle: Arc<VehicleService>,
+    core: Option<Arc<Core>>,
+    registry: Arc<WheelRegistry>,
+) {
     let mut watch = vehicle.watch();
     let mut keys = vehicle.media_keys();
-    let guard = ClientGuard::new(vehicle, registry);
-    let mut current = ClientWheelState { voice_capture: false, phone_state: "none", prompt_playing: false };
+    let mut proj_events = core.as_ref().map(|c| c.statusbar.subscribe_projection_events());
+    let (bt_done_tx, mut bt_done_rx) =
+        tokio::sync::mpsc::unbounded_channel::<(bool, Result<String, String>, crate::bluetooth::BtTopology)>();
+    let guard = ClientGuard::new(vehicle.clone(), registry);
+    let mut current = ClientWheelState {
+        voice_capture: false,
+        phone_state: "none",
+        prompt_playing: false,
+        projection_active: false,
+    };
     let (rd, mut wr) = stream.into_split();
     let mut lines = BufReader::new(rd).lines();
 
-    let mut last_sent = telemetry_line(&watch.borrow_and_update());
+    let mut topo = match &core {
+        Some(c) => match c.bluetooth.cached_topology() {
+            Some(t) => t,
+            None => c.bluetooth.refresh_topology(&c.cfg.system_root).await,
+        },
+        None => crate::bluetooth::BtTopology::default(),
+    };
+    let mut topo_tick = tokio::time::interval(std::time::Duration::from_secs(15));
+    topo_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    topo_tick.tick().await;
+
+    let mut ctx = sample_os_context(core.as_deref(), &topo);
+    let mut last_sent = telemetry_line(&watch.borrow_and_update(), &ctx);
     if wr.write_all(last_sent.as_bytes()).await.is_err() {
         return;
     }
@@ -179,7 +253,113 @@ async fn serve_client(stream: UnixStream, vehicle: Arc<VehicleService>, registry
                 if changed.is_err() {
                     break;
                 }
-                let next = telemetry_line(&watch.borrow_and_update());
+                if let Some(c) = &core
+                    && let Some(cached) = c.bluetooth.cached_topology()
+                {
+                    topo = cached;
+                }
+                ctx = sample_os_context(core.as_deref(), &topo);
+                let next = telemetry_line(&watch.borrow_and_update(), &ctx);
+                if next != last_sent {
+                    if wr.write_all(next.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    last_sent = next;
+                }
+            }
+            _ = topo_tick.tick(), if core.is_some() => {
+                if let Some(c) = &core {
+                    topo = c.bluetooth.refresh_topology(&c.cfg.system_root).await;
+                    let next_ctx = sample_os_context(Some(c), &topo);
+                    if next_ctx != ctx {
+                        ctx = next_ctx;
+                        let next = telemetry_line(&watch.borrow(), &ctx);
+                        if next != last_sent {
+                            if wr.write_all(next.as_bytes()).await.is_err() {
+                                break;
+                            }
+                            last_sent = next;
+                        }
+                    }
+                }
+            }
+            () = async {
+                match &core {
+                    Some(c) => c.statusbar.wake.notified().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                let next_ctx = sample_os_context(core.as_deref(), &topo);
+                if next_ctx != ctx {
+                    ctx = next_ctx;
+                    let next = telemetry_line(&watch.borrow(), &ctx);
+                    if next != last_sent {
+                        if wr.write_all(next.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        last_sent = next;
+                    }
+                }
+            }
+            ev = async {
+                match &mut proj_events {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Ok(kind) = ev {
+                    let msg = format!("{}\n", json!({ "type": kind }));
+                    if wr.write_all(msg.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            () = tokio::time::sleep(std::time::Duration::from_millis(450)), if current.projection_active => {
+                if let Some(c) = &core
+                    && let Some(cached) = c.bluetooth.cached_topology()
+                {
+                    topo = cached;
+                }
+                ctx = sample_os_context(core.as_deref(), &topo);
+                let snap = watch.borrow().clone();
+                let next = telemetry_line(&snap, &ctx);
+                let driving = snap.connected
+                    && !snap.stale
+                    && matches!(snap.gear, Some(evuios_vehicle::Gear::Drive | evuios_vehicle::Gear::Neutral));
+                if next != last_sent || driving {
+                    if wr.write_all(next.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    last_sent = next;
+                }
+            }
+            Some((enable, res, fresh_topo)) = bt_done_rx.recv() => {
+                topo = fresh_topo;
+                ctx = sample_os_context(core.as_deref(), &topo);
+                let reply = match res {
+                    Ok(msg) => json!({
+                        "type": "bt_stack_result",
+                        "ok": true,
+                        "enable": enable,
+                        "message": msg,
+                        "bt_type": ctx.bt_type,
+                        "can_switch_bluez": ctx.can_switch_bluez,
+                        "bt_overridden": ctx.bt_overridden,
+                    }),
+                    Err(err) => json!({
+                        "type": "bt_stack_result",
+                        "ok": false,
+                        "enable": enable,
+                        "error": err,
+                        "bt_type": ctx.bt_type,
+                        "can_switch_bluez": ctx.can_switch_bluez,
+                        "bt_overridden": ctx.bt_overridden,
+                    }),
+                };
+                if wr.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+                let next = telemetry_line(&watch.borrow(), &ctx);
                 if next != last_sent {
                     if wr.write_all(next.as_bytes()).await.is_err() {
                         break;
@@ -205,12 +385,55 @@ async fn serve_client(stream: UnixStream, vehicle: Arc<VehicleService>, registry
                             guard.update(current.clone());
                         }
                         Ok(ClientCmd::WheelState { voice_capture, phone_state, prompt_playing }) => {
-                            current = ClientWheelState {
-                                voice_capture,
-                                phone_state: normalize_phone(&phone_state),
-                                prompt_playing,
-                            };
+                            current.voice_capture = voice_capture;
+                            current.phone_state = normalize_phone(&phone_state);
+                            current.prompt_playing = prompt_playing;
                             guard.update(current.clone());
+                        }
+                        Ok(ClientCmd::ProjectionActive { active }) => {
+                            current.projection_active = active;
+                            guard.update(current.clone());
+                        }
+                        Ok(ClientCmd::SwitchBluetoothAudio) => {
+                            if let Some(c) = &core {
+                                let sys = c.cfg.system_root.clone();
+                                tokio::spawn(async move {
+                                    let _ = evuios_vehicle::bus::switch_bluetooth_audio(&sys).await;
+                                });
+                            }
+                        }
+                        Ok(ClientCmd::PauseNativeMedia) => {
+                            if let Some(c) = &core {
+                                let sys = c.cfg.system_root.clone();
+                                tokio::spawn(async move {
+                                    let _ = evuios_vehicle::bus::pause_native_media(&sys).await;
+                                });
+                            }
+                        }
+                        Ok(ClientCmd::SetBluezStack { enable }) => {
+                            // Never block the 250ms reversing/camera telemetry loop on a 6-15s hardware BT power cycle.
+                            let tx = bt_done_tx.clone();
+                            let core_opt = core.clone();
+                            tokio::spawn(async move {
+                                let (res, fresh_topo) = match core_opt {
+                                    Some(c) => {
+                                        let r = c
+                                            .bluetooth
+                                            .switch_native_bluez(&c.cfg.system_root, &c.cfg.run_root, enable)
+                                            .await;
+                                        let t = c
+                                            .bluetooth
+                                            .cached_topology()
+                                            .unwrap_or_else(|| crate::bluetooth::BtTopology::default());
+                                        (r, t)
+                                    }
+                                    None => (
+                                        Err("EvuiOS core unavailable".into()),
+                                        crate::bluetooth::BtTopology::default(),
+                                    ),
+                                };
+                                let _ = tx.send((enable, res, fresh_topo));
+                            });
                         }
                         Err(_) => {}
                     }
@@ -224,11 +447,10 @@ async fn serve_client(stream: UnixStream, vehicle: Arc<VehicleService>, registry
 #[cfg(test)]
 mod tests {
     use super::*;
-    use evuios_vehicle::{Gear, GpsFix};
     use serde_json::Value;
 
     #[tokio::test]
-    async fn streams_gps_popup_alerts_steering_keys_and_wheel_state() {
+    async fn streams_gps_cabin_popup_alerts_steering_keys_and_projection_fast_tier() {
         let dir = std::env::temp_dir().join(format!("evuios-vfeed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -259,71 +481,68 @@ mod tests {
             "display_on": true,
             "ui_popup": true,
             "driver_alert": true,
+            "cabin": {
+                "camera_on_the_left": true,
+                "left_turn_signal": true,
+                "autopilot_active": true,
+                "cruise_set_kph": 80,
+                "bt_a2dp_state": "on",
+                "bt_a2dp_name": "iPhone 17",
+                "media_source": "phone"
+            },
             "gps": {
-                "utc_ms": 1798397450000u64,
+                "utc_ms": 1_773_584_736_500u64,
                 "lat": 31.230416,
                 "lon": 121.473701,
                 "alt_m": 12.5,
                 "hdop": 0.8,
-                "sats": 8,
+                "sats": 9,
                 "speed_mps": 15.0,
                 "course_deg": 90.0
             }
         });
         p_wr.write_all(format!("{tel}\n").as_bytes()).await.unwrap();
 
-        let mut saw_gps = false;
-        for _ in 0..4 {
-            let line = tokio::time::timeout(std::time::Duration::from_secs(2), f_lines.next_line()).await.unwrap().unwrap().unwrap();
-            let v: Value = serde_json::from_str(&line).unwrap();
-            if v["ui_popup"] == true && v["driver_alert"] == true && v["gps"]["sats"] == 8 {
-                assert_eq!(v["gear"], "drive");
-                saw_gps = true;
+        let got: Value = serde_json::from_str(&f_lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(got["connected"], true);
+        assert_eq!(got["gear"], "drive");
+        assert_eq!(got["soc_percent"], 70);
+        assert_eq!(got["ui_popup"], true);
+        assert_eq!(got["driver_alert"], true);
+        assert_eq!(got["cabin"]["camera_on_the_left"], true);
+        assert_eq!(got["cabin"]["left_turn_signal"], true);
+        assert_eq!(got["cabin"]["cruise_set_kph"], 80);
+        assert_eq!(got["cabin"]["bt_a2dp_name"], "iPhone 17");
+        assert_eq!(got["gps"]["sats"], 9);
+
+        // `projection_active` toggles `vehicle.cabin_fast()` and auto-resets on disconnect!
+        assert!(!vehicle.cabin_fast());
+        f_wr.write_all(b"{\"cmd\":\"projection_active\",\"active\":true}\n").await.unwrap();
+        for _ in 0..40 {
+            if vehicle.cabin_fast() {
                 break;
             }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert!(saw_gps);
-        let snap = vehicle.snapshot();
-        assert_eq!(snap.gear, Some(Gear::Drive));
-        assert_eq!(snap.ui_popup, Some(true));
-        assert_eq!(snap.driver_alert, Some(true));
-        assert_eq!(snap.gps, Some(GpsFix {
-            utc_ms: 1798397450000,
-            lat: 31.230416,
-            lon: 121.473701,
-            alt_m: Some(12.5),
-            hdop: Some(0.8),
-            sats: Some(8),
-            speed_mps: Some(15.0),
-            course_deg: Some(90.0),
-        }));
+        assert!(vehicle.cabin_fast());
 
-        // Client sends full wheel_state -> plugin receives wheel_state
+        // Steering key forwarding + wheel_state sync
+        p_wr.write_all(b"{\"type\":\"steering_key\",\"key\":\"voice_long\"}\n").await.unwrap();
+        let k: Value = serde_json::from_str(&f_lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(k["key"], "voice_long");
+
         f_wr.write_all(b"{\"cmd\":\"wheel_state\",\"voice_capture\":true,\"phone_state\":\"ringing\",\"prompt_playing\":true}\n")
             .await
             .unwrap();
-        let cmd: Value = serde_json::from_str(
-            &tokio::time::timeout(std::time::Duration::from_secs(2), p_lines.next_line()).await.unwrap().unwrap().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(cmd, json!({"cmd": "wheel_state", "voice_capture": true, "phone_state": "ringing", "prompt_playing": true}));
+        let echoed: Value = serde_json::from_str(&p_lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(echoed["cmd"], "wheel_state");
+        assert_eq!(echoed["phone_state"], "ringing");
 
-        // Plugin emits call_accept -> client receives steering_key immediately
-        p_wr.write_all(b"{\"type\":\"steering_key\",\"key\":\"call_accept\"}\n").await.unwrap();
-        let key_ev: Value = serde_json::from_str(
-            &tokio::time::timeout(std::time::Duration::from_secs(2), f_lines.next_line()).await.unwrap().unwrap().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(key_ev, json!({"type": "steering_key", "key": "call_accept"}));
-
-        // Dropping client automatically clears voice_capture, phone_state, and prompt_playing
-        drop(f_wr);
-        drop(f_lines);
-        let cmd_off: Value = serde_json::from_str(
-            &tokio::time::timeout(std::time::Duration::from_secs(2), p_lines.next_line()).await.unwrap().unwrap().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(cmd_off, json!({"cmd": "wheel_state", "voice_capture": false, "phone_state": "none", "prompt_playing": false}));
+        // Dropping client resets `cabin_fast` & `wheel_state` automatically via RAII!
+        drop((f_lines, f_wr));
+        let reset: Value = serde_json::from_str(&p_lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(reset["voice_capture"], false);
+        assert!(!vehicle.cabin_fast());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

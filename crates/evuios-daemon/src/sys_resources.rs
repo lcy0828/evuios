@@ -179,6 +179,12 @@ pub struct BluetoothStatus {
     /// True when Tesla's `com.tesla.BluetoothStack` coexists on the same adapter.
     #[serde(default)]
     pub native_stack_coexist: bool,
+    /// True when EvuiOS can switch between Tesla's stock `qca`/`qca-tcu` stack and native BlueZ in RAM.
+    #[serde(default)]
+    pub can_switch_bluez: bool,
+    /// True when `/usr/bin/bt-type` is currently RAM bind-mounted to native BlueZ.
+    #[serde(default)]
+    pub bt_overridden: bool,
     pub adapter_path: Option<String>,
     pub adapter_name: Option<String>,
     pub adapter_mac: Option<String>,
@@ -356,6 +362,8 @@ impl Default for SimResources {
             can_scan: true,
             scan_blocked_reason: None,
             native_stack_coexist: false,
+            can_switch_bluez: false,
+            bt_overridden: false,
             adapter_path: Some("/org/bluez/hci0".into()),
             adapter_name: Some("Model Y (模拟 BlueZ)".into()),
             adapter_mac: Some("58:55:CA:1A:EE:01".into()),
@@ -1672,6 +1680,35 @@ pub(crate) fn read_bt_type(system: &Path) -> String {
     "unknown".into()
 }
 
+pub fn is_bt_type_bind_mounted(system: &Path) -> bool {
+    fs::read_to_string(system.join("proc/mounts"))
+        .map(|m| m.lines().any(|l| l.split_whitespace().nth(1) == Some("/usr/bin/bt-type")))
+        .unwrap_or(false)
+}
+
+pub fn can_switch_native_bluez(system: &Path, bt_type: &str) -> bool {
+    if !system.join("usr/bin/bt-power").exists() {
+        return false;
+    }
+    if is_bt_type_bind_mounted(system) || bt_type.starts_with("bluez-") {
+        return true;
+    }
+    (matches!(bt_type, "qca" | "qca-tcu")
+        || system.join("sys/bus/platform/devices/BTQC6595:00").exists())
+        && [
+            "usr/libexec/bluetooth/bluetoothd",
+            "usr/lib/bluetooth/bluetoothd",
+            "usr/sbin/bluetoothd",
+            "usr/bin/bluetoothd",
+            "etc/sv/bluetoothd",
+            "service/bluetoothd",
+            "etc/service/bluetoothd",
+            "var/service/bluetoothd",
+        ]
+        .iter()
+        .any(|p| system.join(p).exists())
+}
+
 pub(crate) fn list_hci_adapters(system: &Path) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(rd) = fs::read_dir(system.join("sys/class/bluetooth")) {
@@ -1781,6 +1818,8 @@ pub fn query_bluetooth_status(
     car_a2dp_device: Option<String>,
 ) -> BluetoothStatus {
     let bt_type = read_bt_type(system);
+    let can_switch_bluez = can_switch_native_bluez(system, &bt_type);
+    let bt_overridden = is_bt_type_bind_mounted(system);
     let hci_adapters = list_hci_adapters(system);
     let btd_front = system.join("var/run/btd/bt-front").exists();
 
@@ -1813,6 +1852,8 @@ pub fn query_bluetooth_status(
                 can_scan: true,
                 scan_blocked_reason: None,
                 native_stack_coexist: false,
+                can_switch_bluez,
+                bt_overridden,
                 adapter_path: parsed.adapter_path,
                 adapter_name: parsed.adapter_name,
                 adapter_mac: parsed.adapter_mac,
@@ -1840,6 +1881,8 @@ pub fn query_bluetooth_status(
             can_scan: false,
             scan_blocked_reason: None,
             native_stack_coexist: false,
+            can_switch_bluez,
+            bt_overridden,
             adapter_path: None,
             adapter_name: Some("特斯拉原厂蓝牙（btd）".into()),
             adapter_mac: None,
@@ -1861,6 +1904,8 @@ pub fn query_bluetooth_status(
         bt_type,
         controllable: false,
         can_scan: false,
+        can_switch_bluez,
+        bt_overridden,
         hci_adapters,
         car_a2dp_state,
         car_a2dp_device,

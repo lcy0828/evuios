@@ -1426,6 +1426,17 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             changed(core);
             Ok(json!({"message": message}))
         }
+        "bluetooth.switch_stack" => {
+            only_in_car("切换车机蓝牙协议栈")?;
+            let enable: bool = get(&p, "enable")?;
+            let message = core
+                .bluetooth
+                .switch_native_bluez(&core.cfg.system_root, &core.cfg.run_root, enable)
+                .await?;
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
         "resources.status" => {
             let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
                 && (core.cfg.dev || core.vehicle.is_connected());

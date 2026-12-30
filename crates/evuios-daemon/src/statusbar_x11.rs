@@ -568,6 +568,33 @@ impl X11Conn {
         self.send(&b)
     }
 
+    fn raise(&mut self, wid: u32) -> std::io::Result<()> {
+        let mut b = [0u8; 16];
+        b[0] = 12; // ConfigureWindow
+        b[2..4].copy_from_slice(&4u16.to_le_bytes());
+        b[4..8].copy_from_slice(&wid.to_le_bytes());
+        b[8..10].copy_from_slice(&0x0040u16.to_le_bytes()); // CWStackMode
+        b[12..16].copy_from_slice(&0u32.to_le_bytes()); // Above
+        self.send(&b)
+    }
+
+    fn set_wm_name(&mut self, wid: u32, name: &str) -> std::io::Result<()> {
+        let bytes = name.as_bytes();
+        let padded = (bytes.len() + 3) & !3;
+        let total = 24 + padded;
+        let mut b = vec![0u8; total];
+        b[0] = 18; // ChangeProperty
+        b[1] = 0; // PropModeReplace
+        b[2..4].copy_from_slice(&((total / 4) as u16).to_le_bytes());
+        b[4..8].copy_from_slice(&wid.to_le_bytes());
+        b[8..12].copy_from_slice(&39u32.to_le_bytes()); // XA_WM_NAME
+        b[12..16].copy_from_slice(&31u32.to_le_bytes()); // XA_STRING
+        b[16] = 8; // format = 8-bit
+        b[20..24].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        b[24..24 + bytes.len()].copy_from_slice(bytes);
+        self.send(&b)
+    }
+
     fn put_image(&mut self, wid: u32, gc: u32, canvas: &Canvas) -> std::io::Result<()> {
         let row_bytes = usize::from(canvas.w) * 4;
         if row_bytes == 0 || canvas.h == 0 {
@@ -1526,9 +1553,13 @@ pub fn run(args: &[String]) -> i32 {
     let Ok(bar_win) = x11.create_overlay_window(1000, BAR_Y, 120, BAR_H) else { return 1 };
     let Ok(panel_win) = x11.create_overlay_window(900, PANEL_Y, PANEL_W, 200) else { return 1 };
     let Ok(pbar_win) = x11.create_passive_window(0, 0, x11.screen_w, 3) else { return 1 };
+    let _ = x11.set_wm_name(bar_win, "EvuiOsTopBar");
+    let _ = x11.set_wm_name(panel_win, "EvuiOsQuickPanel");
+    let _ = x11.set_wm_name(pbar_win, "EvuiOsPowerBar");
     let mut widget_wins: [u32; 3] = [0; 3];
     for slot in &mut widget_wins {
         let Ok(wid) = x11.create_passive_window(1600, 900, WIDGET_W, WIDGET_H) else { return 1 };
+        let _ = x11.set_wm_name(wid, "EvuiOsHudWidget");
         *slot = wid;
     }
     let Ok(bar_gc) = x11.create_gc(bar_win) else { return 1 };
@@ -1599,8 +1630,11 @@ pub fn run(args: &[String]) -> i32 {
             && at.elapsed() >= LONG_PRESS
         {
             press = None;
-            panel_open = false;
-            let _ = x11.unmap(panel_win);
+            if panel_open {
+                panel_open = false;
+                let _ = x11.unmap(panel_win);
+                send_action(&mut daemon_wr, "panel_open", Some("false"));
+            }
             match snap.long_press_action.as_str() {
                 "open_sentry" => send_action(&mut daemon_wr, "open_app", Some("evui.sentry-viewer")),
                 "toggle_hidden" => send_action(&mut daemon_wr, "toggle_hidden", None),
@@ -1612,6 +1646,7 @@ pub fn run(args: &[String]) -> i32 {
         if panel_open && snap.panel.driving && snap.panel.auto_close_s > 0 && panel_touched.elapsed() >= Duration::from_secs(snap.panel.auto_close_s) {
             panel_open = false;
             let _ = x11.unmap(panel_win);
+            send_action(&mut daemon_wr, "panel_open", Some("false"));
         }
 
         // 1. Read daemon snapshot updates.
@@ -1648,6 +1683,7 @@ pub fn run(args: &[String]) -> i32 {
                 if panel_open {
                     panel_open = false;
                     let _ = x11.unmap(panel_win);
+                    send_action(&mut daemon_wr, "panel_open", Some("false"));
                 }
                 if bar_mapped {
                     bar_mapped = false;
@@ -1793,6 +1829,7 @@ pub fn run(args: &[String]) -> i32 {
                         {
                             let _clicked_id = bar_hits.iter().find(|(x0, x1, _)| x >= *x0 && x <= *x1).map(|(_, _, id)| id.as_str());
                             panel_open = !panel_open;
+                            send_action(&mut daemon_wr, "panel_open", Some(if panel_open { "true" } else { "false" }));
                             if panel_open {
                                 panel_touched = Instant::now();
                                 let (pc, ph) = render_panel(&snap, &mut fonts);
@@ -1802,6 +1839,8 @@ pub fn run(args: &[String]) -> i32 {
                                     .clamp(16, (i32::from(x11.screen_w) - i32::from(PANEL_W) - 16).max(16)) as i16;
                                 let _ = x11.configure(panel_win, px, PANEL_Y, panel_canvas.w, panel_canvas.h);
                                 let _ = x11.map(panel_win);
+                                let _ = x11.raise(panel_win);
+                                let _ = x11.raise(bar_win);
                                 let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
                             } else {
                                 let _ = x11.unmap(panel_win);
@@ -1817,6 +1856,7 @@ pub fn run(args: &[String]) -> i32 {
                             if hit.action == "open_app" || hit.action == "toggle_hidden" || hit.action == "disconnect_remote" {
                                 panel_open = false;
                                 let _ = x11.unmap(panel_win);
+                                send_action(&mut daemon_wr, "panel_open", Some("false"));
                             }
                         }
                     }

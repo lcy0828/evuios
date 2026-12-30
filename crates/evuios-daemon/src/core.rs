@@ -136,6 +136,8 @@ pub struct Core {
     pub usage: crate::usage::Usage,
     /// Persistent BlueZ session, DisplayYesNo passkey agent, and Tesla dual-stack coordinator.
     pub bluetooth: crate::bluetooth::BluetoothManager,
+    /// Global cabin audio focus & `/var/run/audiod/audiod.sock` arbiter.
+    pub audio_focus: Arc<crate::audio_focus::AudioFocusHub>,
     /// Interactive simulated Wi-Fi / Bluetooth / Audio state used only in dev/simulator mode.
     pub sim_resources: Mutex<crate::sys_resources::SimResources>,
     /// App -> snapshot_id -> (signal_name -> baseline value) for `vehicle.raw.diff`.
@@ -242,6 +244,7 @@ impl Core {
             updates: crate::updates::Updates::default(),
             usage: crate::usage::Usage::default(),
             bluetooth: crate::bluetooth::BluetoothManager::new(),
+            audio_focus: crate::audio_focus::AudioFocusHub::new(cfg.system_root.clone()),
             sim_resources: Mutex::default(),
             raw_snapshots: Mutex::default(),
             runtime: Mutex::default(),

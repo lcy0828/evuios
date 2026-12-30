@@ -4,6 +4,7 @@
 //! owner. Everything they share lives in [`core::Core`].
 
 pub mod api;
+pub mod audio_focus;
 pub mod automation;
 pub mod backup;
 pub mod bluetooth;
@@ -125,6 +126,7 @@ pub async fn start(cfg: Config) -> std::io::Result<(Arc<Core>, TcpListener)> {
         core.vehicle.listen(&core.cfg.run_root.join("vehicle.sock"))?;
     }
     vehicle_feed::listen(&core)?;
+    audio_focus::listen_at(&core.cfg.run_root.join("audio-focus.sock"), core.audio_focus.clone())?;
     let c = core.clone();
     tokio::spawn(evuios_vehicle::bus::run(core.vehicle.clone(), core.cfg.system_root.clone(), core.basic_mode, move || car_table::this_car(&c)));
 
@@ -239,6 +241,7 @@ pub async fn shut_down(core: &Arc<Core>, again: bool) {
         // Also if one of them has not come to its end.
         let c = core.clone();
         let _ = tokio::task::spawn_blocking(move || {
+            c.audio_focus.recover_blocking();
             car_skin::take_off(&c);
             module::take_off_all(&c);
         })

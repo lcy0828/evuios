@@ -18,7 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use crate::dbus::{Answer, Bus, Whom};
-use crate::{RawCatalogEntry, RawReading, VehicleService, WRITABLE_SIGNALS};
+use crate::{CabinFeed, RawCatalogEntry, RawReading, VehicleService, WRITABLE_SIGNALS};
 
 const SOCKET: &str = "var/run/dbus/system_bus_socket";
 const CAR: Whom = Whom { service: "com.tesla.Debug", path: "/Debug", interface: "com.tesla.Debug" };
@@ -61,6 +61,66 @@ const ALERT_EXTRA_SIGNALS: &[&str] = &[
     "GUI_driverDistractionWarningEnabled",
     "GUI_driverDrowsinessWarningEnabled",
     "DAS_autopilotHandsOnState",
+];
+/// Fast safety & digital-cluster signals sampled at 250 ms while a cabin projection/HUD client is active.
+const CABIN_FAST_SIGNALS: &[&str] = &[
+    "GUI_backupCameraShowing",
+    "GUI_frontFasciaCameraShowing",
+    "GUI_blindspotCameraShowing",
+    "GUI_gearStripShowingRequest",
+    "VAPI_driveRailOn",
+    "GUI_leftTurnSignal",
+    "GUI_rightTurnSignal",
+    "VAPI_turnSignalLeft",
+    "VAPI_turnSignalRight",
+];
+/// Secondary cabin cluster, EV energy, and native Bluetooth/media signals sampled every `REST` (2 s).
+const CABIN_SLOW_SIGNALS: &[&str] = &[
+    "GUI_blindSpotCamPositions",
+    "VAPI_rightHandDrive",
+    "GUI_distanceUnits",
+    "VAPI_ratedRange",
+    "VAPI_isCharging",
+    "VAPI_fullPackEnergykWh",
+    "VAPI_energyBufferkWh",
+    "VAPI_currentEnergykWh",
+    "HVAC_outsideTemp",
+    "HVAC_insideTemp",
+    "HVAC_insideTempValid",
+    "DAS_autopilotState",
+    "VAPI_autopilotState",
+    "GUI_cruiseSetSpeed",
+    "VAPI_cruiseSetSpeed",
+    "GUI_speedLimit",
+    "DAS_speedLimit",
+    "VAPI_hvBatteryPower",
+    "VAPI_power",
+    "BLUETOOTH_A2DPState",
+    "BLUETOOTH_A2DPSourceName",
+    "GUI_mediaNowPlayingSource",
+    "PARROT_playerState",
+    "MEDIA_playbackState",
+];
+const SCREEN_DBUS: Whom = Whom {
+    service: "com.tesla.CenterDisplayDbus",
+    path: "/CenterDisplayDbus",
+    interface: "com.tesla.CenterDisplayDbus",
+};
+const MEDIA_DBUS: Whom = Whom {
+    service: "com.tesla.Media",
+    path: "/Media",
+    interface: "com.tesla.Media",
+};
+const MPRIS_DBUS: Whom = Whom {
+    service: "org.mpris.MediaPlayer2.tesla",
+    path: "/org/mpris/MediaPlayer2",
+    interface: "org.mpris.MediaPlayer2.Player",
+};
+const PHONE_MEDIA_SOURCE: &str = "8";
+const NAMED_MEDIA_SOURCES: &[&str] = &[
+    "TuneIn", "Stingray", "SiriusXM", "Tidal", "QQ Music", "QQ Music 2", "Ximalaya", "XimalayaWeb", "QQMusicWeb",
+    "Spotify", "ApplePodcasts", "Audible", "AmazonMusic", "YouTubeMusic", "TuneInWeb", "SiriusXMWeb", "Caraoke",
+    "NetEaseMusicWeb", "Yunting", "Kugou", "AppleMusic",
 ];
 /// Why the car would not switch it on now, or nothing.
 const SENTRY_REFUSED: &str = "GUI_sentryModeUnavailableReason";
@@ -146,7 +206,7 @@ async fn report(service: &Arc<VehicleService>, root: &Path, read_only: bool, whi
                 if service.has_native_plugin() {
                     car.look_supplement(service, turn).await?
                 } else {
-                    car.look(turn).await?
+                    car.look(turn, service.cabin_fast()).await?
                 }
             }
         };
@@ -193,7 +253,9 @@ impl Car {
             .chain([SENTRY, VOICE_REC_STATE])
             .chain(POPUP_BOOL_SIGNALS.iter().copied())
             .chain(ALERT_BOOL_SIGNALS.iter().copied())
-            .chain(ALERT_EXTRA_SIGNALS.iter().copied());
+            .chain(ALERT_EXTRA_SIGNALS.iter().copied())
+            .chain(CABIN_FAST_SIGNALS.iter().copied())
+            .chain(CABIN_SLOW_SIGNALS.iter().copied());
         let mut left: BTreeSet<String> = all.filter(|n| !self.has.contains(*n)).map(str::to_owned).collect();
         let before = self.has.len();
         for i in 0..tries {
@@ -259,7 +321,7 @@ impl Car {
         Ok(self.ask("set_data_value", &[&[name, &value, "", ""]]).await?.iter().all(|a| a.yes))
     }
 
-    async fn look(&mut self, turn: u32) -> Result<Vec<Value>> {
+    async fn look(&mut self, turn: u32, cabin_fast: bool) -> Result<Vec<Value>> {
         let mut tell = Vec::new();
         let resumed_primary = std::mem::replace(&mut self.was_supplement, false);
         if resumed_primary {
@@ -296,7 +358,19 @@ impl Car {
                 wanted.push((sig, sig.into()));
             }
         }
+        if all || cabin_fast {
+            for &sig in CABIN_FAST_SIGNALS {
+                if self.has.contains(sig) && !wanted.iter().any(|(k, _)| *k == sig) {
+                    wanted.push((sig, sig.into()));
+                }
+            }
+        }
         if all {
+            for &sig in CABIN_SLOW_SIGNALS {
+                if self.has.contains(sig) && !wanted.iter().any(|(k, _)| *k == sig) {
+                    wanted.push((sig, sig.into()));
+                }
+            }
             for spec in VEHICLE_SIGNALS {
                 let Some(rk) = spec.read_key else { continue };
                 if READS.contains(&rk) || wanted.iter().any(|(k, _)| *k == rk) {
@@ -310,6 +384,7 @@ impl Car {
         let now = self.read(&wanted.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>()).await?;
         self.said.extend(wanted.into_iter().map(|(what, _)| what).zip(now));
 
+        let cabin = self.build_cabin_feed();
         let said = |what: &str| self.said.get(what).and_then(Option::as_deref);
         let raw_on = said("display").and_then(lit);
         // When the display already turned off (`dark_since.is_some()`) and the bus later falls asleep
@@ -369,41 +444,59 @@ impl Car {
             "lon_e6": degrees("longitude"),
             "ui_popup": ui_popup,
             "driver_alert": driver_alert,
+            "cabin": cabin,
             "extended": extended,
         }));
         Ok(tell)
     }
 
-    /// Low-frequency companion sampling while the native QtCar plugin owns 250ms primary telemetry:
-    /// avoids duplicate D-Bus polling for core signals (`gear`/`speed`) and pauses while display is off.
+    /// Companion sampling while the native QtCar plugin owns 250 ms primary telemetry (`gear`/`speed`/`gps`):
+    /// runs fast cabin camera / turn-signal checks at 250 ms ONLY when `service.cabin_fast()` is active,
+    /// and slow extended signals every `REST` (2 s). Pauses completely while display is off.
     async fn look_supplement(&mut self, service: &VehicleService, turn: u32) -> Result<Vec<Value>> {
         self.was_supplement = true;
         let mut tell = Vec::new();
         let snap = service.snapshot();
-        let asleep = snap.display_on == Some(false) || (snap.display_on.is_none() && snap.gear.is_none());
+        let fast = service.cabin_fast();
+        let asleep = snap.display_on == Some(false) || (!fast && snap.display_on.is_none() && snap.gear.is_none());
         if asleep {
             return Ok(tell);
         }
         if turn.is_multiple_of(MISSING) && self.find(1).await? {
             tell.push(self.hello());
         }
-        if !turn.is_multiple_of(REST) {
+        let all = turn == 1 || turn.is_multiple_of(REST);
+        if !all && !fast {
             return Ok(tell);
         }
         let mut wanted: Vec<(&'static str, String)> = Vec::new();
-        if self.has.contains(SENTRY) {
-            wanted.push(("sentry", SENTRY.into()));
+        if fast || all {
+            for &sig in CABIN_FAST_SIGNALS {
+                if self.has.contains(sig) && !wanted.iter().any(|(k, _)| *k == sig) {
+                    wanted.push((sig, sig.into()));
+                }
+            }
         }
-        for spec in VEHICLE_SIGNALS {
-            if matches!(spec.id, "gear" | "speed" | "soc" | "day_mode" | "display_on" | "parked") {
-                continue;
+        if all {
+            if self.has.contains(SENTRY) {
+                wanted.push(("sentry", SENTRY.into()));
             }
-            let Some(rk) = spec.read_key else { continue };
-            if wanted.iter().any(|(k, _)| *k == rk) {
-                continue;
+            for &sig in CABIN_SLOW_SIGNALS {
+                if self.has.contains(sig) && !wanted.iter().any(|(k, _)| *k == sig) {
+                    wanted.push((sig, sig.into()));
+                }
             }
-            if let Some(sig) = self.name(rk) {
-                wanted.push((rk, sig.to_owned()));
+            for spec in VEHICLE_SIGNALS {
+                if matches!(spec.id, "gear" | "speed" | "soc" | "day_mode" | "display_on" | "parked") {
+                    continue;
+                }
+                let Some(rk) = spec.read_key else { continue };
+                if wanted.iter().any(|(k, _)| *k == rk) {
+                    continue;
+                }
+                if let Some(sig) = self.name(rk) {
+                    wanted.push((rk, sig.to_owned()));
+                }
             }
         }
         if wanted.is_empty() {
@@ -411,30 +504,139 @@ impl Car {
         }
         let now = self.read(&wanted.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>()).await?;
         self.said.extend(wanted.into_iter().map(|(what, _)| what).zip(now));
+        let cabin = self.build_cabin_feed();
         let said = |what: &str| self.said.get(what).and_then(Option::as_deref);
         let mut extended = serde_json::Map::new();
-        for spec in VEHICLE_SIGNALS {
-            if matches!(spec.id, "gear" | "speed" | "soc" | "day_mode" | "display_on" | "parked") {
-                continue;
+        if all {
+            for spec in VEHICLE_SIGNALS {
+                if matches!(spec.id, "gear" | "speed" | "soc" | "day_mode" | "display_on" | "parked") {
+                    continue;
+                }
+                if let Some(rk) = spec.read_key
+                    && let Some(raw) = said(rk)
+                    && let Some(val) = parse_extended(spec, raw)
+                {
+                    extended.insert(spec.id.to_owned(), val);
+                }
             }
-            if let Some(rk) = spec.read_key
-                && let Some(raw) = said(rk)
-                && let Some(val) = parse_extended(spec, raw)
+            if let Some(raw_doors) = said("door_state")
+                && let Some(open) = says(raw_doors, "&32")
             {
-                extended.insert(spec.id.to_owned(), val);
+                extended.insert("rear_trunk_open".to_owned(), json!(open));
             }
-        }
-        if let Some(raw_doors) = said("door_state")
-            && let Some(open) = says(raw_doors, "&32")
-        {
-            extended.insert("rear_trunk_open".to_owned(), json!(open));
         }
         tell.push(json!({
             "type": "supplement",
-            "sentry": said("sentry").map(is_watching),
+            "sentry": all.then(|| said("sentry").map(is_watching)).flatten(),
+            "cabin": cabin,
             "extended": extended,
         }));
         Ok(tell)
+    }
+
+    fn build_cabin_feed(&self) -> CabinFeed {
+        let said = |what: &str| self.said.get(what).and_then(Option::as_deref);
+        let f32_of = |what: &str| said(what).and_then(number).map(|n| n as f32);
+        let bool_of = |what: &str| said(what).and_then(yes) == Some(true);
+
+        let blind_spot = bool_of("GUI_blindspotCameraShowing")
+            || self.name("blind_spot").and_then(said).and_then(yes) == Some(true);
+        let blind_spot_left = said("GUI_blindSpotCamPositions").is_some_and(blind_spot_on_the_left);
+        let backup = bool_of("GUI_backupCameraShowing");
+        let front = bool_of("GUI_frontFasciaCameraShowing");
+
+        let speed_unit_mph = said("GUI_distanceUnits").is_some_and(|u| {
+            let t = u.trim();
+            t.eq_ignore_ascii_case("Miles") || t.eq_ignore_ascii_case("MPH")
+        });
+        let right_hand_drive = bool_of("VAPI_rightHandDrive")
+            || self.name("right_hand_drive").and_then(said).and_then(yes) == Some(true);
+        let autopilot_active = said("DAS_autopilotState").is_some_and(is_autopilot_engaged)
+            || said("VAPI_autopilotState").is_some_and(is_autopilot_engaged);
+
+        let cruise_set_kph = resolve_display_or_mph_kph(
+            f32_of("GUI_cruiseSetSpeed"),
+            f32_of("VAPI_cruiseSetSpeed"),
+            speed_unit_mph,
+            1.0,
+            260.0,
+        );
+        let speed_limit_kph = resolve_display_or_mph_kph(
+            f32_of("GUI_speedLimit"),
+            f32_of("DAS_speedLimit"),
+            speed_unit_mph,
+            5.0,
+            250.0,
+        );
+
+        let rated_range_km = f32_of("VAPI_ratedRange")
+            .or_else(|| self.name("rated_range_km").and_then(f32_of))
+            .filter(|&m| m >= 0.0)
+            .map(|m| m * 1.609_344);
+        let (energy_wh, capacity_wh) = match (f32_of("VAPI_fullPackEnergykWh"), f32_of("VAPI_energyBufferkWh")) {
+            (Some(full), Some(buf)) if buf >= 0.0 && buf < full && full <= 300.0 => {
+                let cap = Some((full - buf) * 1000.0);
+                let cur = f32_of("VAPI_currentEnergykWh")
+                    .filter(|&c| c >= 0.0 && c <= full)
+                    .map(|c| (c - buf).max(0.0) * 1000.0);
+                (cur, cap)
+            }
+            _ => (None, None),
+        };
+        let charging = said("VAPI_isCharging").and_then(yes);
+        let outside_c = f32_of("HVAC_outsideTemp").or_else(|| self.name("outside_temp_c").and_then(f32_of));
+        let inside_c = if said("HVAC_insideTempValid").and_then(yes) == Some(true) {
+            f32_of("HVAC_insideTemp")
+        } else {
+            self.name("inside_temp_c").and_then(f32_of)
+        };
+        let power_kw = f32_of("VAPI_hvBatteryPower")
+            .or_else(|| f32_of("VAPI_power"))
+            .or_else(|| self.name("drive_power_kw").and_then(f32_of))
+            .filter(|&v| (-200.0..=600.0).contains(&v))
+            .map(|v| v.round() as i16);
+
+        let bt_a2dp_state = match said("BLUETOOTH_A2DPState").map(|s| s.strip_prefix("BT").unwrap_or(s)) {
+            Some("Disconnected") => "off",
+            Some("AttemptingConnect") => "connecting",
+            Some("Connected") => "on",
+            _ => "unknown",
+        }
+        .to_owned();
+        let bt_a2dp_name = if bt_a2dp_state == "on" {
+            said("BLUETOOTH_A2DPSourceName").unwrap_or_default().to_owned()
+        } else {
+            String::new()
+        };
+        let media_source = parse_cabin_media_source(said("GUI_mediaNowPlayingSource").unwrap_or_default()).to_owned();
+        let phone_plays = said("PARROT_playerState").is_some_and(|p| p == "Play" || p == "2");
+        let native_media_playing = said("MEDIA_playbackState").is_some_and(is_native_playing);
+
+        CabinFeed {
+            drive_rail_on: said("VAPI_driveRailOn").and_then(yes),
+            camera_showing: backup || front || (blind_spot && !blind_spot_left),
+            camera_on_the_left: blind_spot && blind_spot_left,
+            gear_strip: bool_of("GUI_gearStripShowingRequest"),
+            left_turn_signal: bool_of("GUI_leftTurnSignal") || bool_of("VAPI_turnSignalLeft"),
+            right_turn_signal: bool_of("GUI_rightTurnSignal") || bool_of("VAPI_turnSignalRight"),
+            right_hand_drive,
+            speed_unit_mph,
+            autopilot_active,
+            cruise_set_kph,
+            speed_limit_kph,
+            rated_range_km,
+            energy_wh,
+            capacity_wh,
+            charging,
+            outside_c,
+            inside_c,
+            power_kw,
+            bt_a2dp_state,
+            bt_a2dp_name,
+            media_source,
+            phone_plays,
+            native_media_playing,
+        }
     }
 
     async fn obey(&mut self, order: &Value) -> Result<Value> {
@@ -619,6 +821,93 @@ impl Car {
 /// `Off`, or one of several ways to keep watch.
 fn is_watching(t: &str) -> bool {
     t != "Off"
+}
+
+fn blind_spot_on_the_left(positions: &str) -> bool {
+    if positions.contains(|c: char| !c.is_ascii_digit() && !matches!(c, ',' | ';' | ' ' | '[' | ']' | '(' | ')' | '"')) {
+        return false;
+    }
+    let mut numbers = positions.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).peekable();
+    numbers.peek().is_some() && numbers.all(|n| n == "0" || n == "1")
+}
+
+fn is_autopilot_engaged(raw: &str) -> bool {
+    let t = raw.trim();
+    if let Ok(code) = t.parse::<i32>() {
+        return matches!(code, 2..=6);
+    }
+    let lower = t.to_ascii_lowercase();
+    lower.contains("active") || lower.contains("autosteer") || lower.contains("tacc") || lower.contains("engaged")
+}
+
+fn resolve_display_or_mph_kph(gui: Option<f32>, vapi_mph: Option<f32>, speed_unit_mph: bool, min_val: f32, max_kph: f32) -> Option<u16> {
+    if let Some(v) = gui.filter(|&v| v.is_finite() && v >= min_val && v <= max_kph) {
+        let kph = if speed_unit_mph { v * 1.609_344 } else { v };
+        if kph <= max_kph {
+            return Some(kph.round() as u16);
+        }
+    }
+    vapi_mph
+        .filter(|&v| v.is_finite() && v >= min_val && v * 1.609_344 <= max_kph)
+        .map(|v| (v * 1.609_344).round() as u16)
+}
+
+fn parse_cabin_media_source(source: &str) -> &'static str {
+    let s = source.trim();
+    if s == PHONE_MEDIA_SOURCE {
+        "phone"
+    } else if (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())) || NAMED_MEDIA_SOURCES.contains(&s) {
+        "other"
+    } else {
+        "unknown"
+    }
+}
+
+fn is_native_playing(raw: &str) -> bool {
+    let t = raw.trim();
+    t.eq_ignore_ascii_case("Playing") || t.eq_ignore_ascii_case("Play") || t == "2"
+}
+
+/// Switches Tesla's media player input to phone Bluetooth (`"8"`) via `com.tesla.CenterDisplayDbus`.
+pub async fn switch_bluetooth_audio(root: &Path) -> bool {
+    let Ok(mut bus) = in_time(Bus::connect(&root.join(SOCKET))).await else {
+        return false;
+    };
+    in_time(bus.ask(&SCREEN_DBUS, "handleBrowseMediaSourceChanged", &[&[PHONE_MEDIA_SOURCE]]))
+        .await
+        .ok()
+        .and_then(|mut v| v.pop())
+        .flatten()
+        .is_some()
+}
+
+/// Safely pauses Tesla's native media player ONLY when positively playing on a non-Bluetooth source (`"other"`).
+/// Never calls a toggle method that could accidentally resume paused audio.
+pub async fn pause_native_media(root: &Path) -> bool {
+    let Ok(mut bus) = in_time(Bus::connect(&root.join(SOCKET))).await else {
+        return false;
+    };
+    let Ok(vals) = in_time(bus.ask(&CAR, "get_data_value", &[&["GUI_mediaNowPlayingSource"], &["MEDIA_playbackState"]])).await else {
+        return false;
+    };
+    let src = vals.first().and_then(Option::as_ref).filter(|a| a.yes).map(|a| a.text.as_str()).unwrap_or_default();
+    let state = vals.get(1).and_then(Option::as_ref).filter(|a| a.yes).map(|a| a.text.as_str()).unwrap_or_default();
+    if parse_cabin_media_source(src) != "other" || !is_native_playing(state) {
+        return false;
+    }
+    for endpoint in [&MEDIA_DBUS, &MPRIS_DBUS] {
+        if in_time(bus.ask(endpoint, "Pause", &[&[]]))
+            .await
+            .ok()
+            .and_then(|mut v| v.pop())
+            .flatten()
+            .is_some()
+        {
+            tracing::info!(service = endpoint.service, "paused Tesla native media for cabin audio focus");
+            return true;
+        }
+    }
+    false
 }
 
 // The same as in `qtcar-bridge/evuios_hub_view.cpp`. What nobody can make sense of is not known.
