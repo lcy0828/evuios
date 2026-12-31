@@ -2762,12 +2762,22 @@ async fn appearance_workshop_uploads_oem_car_models_reload_policies_and_stealth_
     let ov1 = w.system("overview", json!({})).await["result"].clone();
     assert_eq!(ov1["appearance"]["has_wallpaper"], true);
 
-    // 4. Switching OEM 3D car model in simulator/dev does not require spurious reload, whereas uploading a global font does!
+    // 4. Placeholder OEM 3D car model swap is rejected honestly, while uploading a global font works and sets reload_needed!
     let model_res = w
         .system("appearance.apply_package", json!({"app_id": "oem:model_3_highland_perf", "parts": ["car_model"]}))
         .await;
-    assert_eq!(model_res["ok"], true, "{model_res}");
-    assert_eq!(model_res["result"]["requires_reload"], false, "{model_res}");
+    assert_eq!(model_res["ok"], false, "{model_res}");
+
+    // Switching theme records an undo snapshot and `appearance.undo` restores the previous theme cleanly.
+    let t_set = w.system("theme.set", json!({"theme_id": "theme.hyperos-dark"})).await;
+    assert_eq!(t_set["ok"], true, "{t_set}");
+    let v_after_theme = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_after_theme["active_theme"], "theme.hyperos-dark");
+    assert_eq!(v_after_theme["can_undo"], true);
+    let undo_res = w.system("appearance.undo", json!({})).await;
+    assert_eq!(undo_res["ok"], true, "{undo_res}");
+    let v_undone = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_undone["active_theme"], "theme.hyperos");
 
     let mut min_ttf = Vec::with_capacity(4200);
     min_ttf.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
@@ -2834,7 +2844,7 @@ async fn appearance_workshop_uploads_oem_car_models_reload_policies_and_stealth_
 
     let st_off = w.system("appearance.configure", json!({"stealth_clean_mode": false})).await;
     assert_eq!(st_off["ok"], true, "{st_off}");
-    assert_eq!(st_off["result"]["config"]["car_model_source"], "oem:model_3_highland_perf");
+    assert_eq!(st_off["result"]["config"]["font_source"], "custom");
     let ov_back = w.system("overview", json!({})).await["result"].clone();
     assert_eq!(ov_back["appearance"]["has_wallpaper"], true);
 
@@ -2874,11 +2884,147 @@ async fn appearance_workshop_uploads_oem_car_models_reload_policies_and_stealth_
     assert_eq!(rec1.expected, 1, "{rec1:?}");
     assert_eq!(rec1.repaired.len(), 1, "{rec1:?}");
     assert_eq!(rec1.intact, 1, "{rec1:?}");
-    let webapp_json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(drawer_root.join(DEMO).join("webapp.json")).unwrap()).unwrap();
-    assert_eq!(webapp_json[DEMO]["title"], "我的极客工具");
+    let webapp_raw = std::fs::read_to_string(drawer_root.join(DEMO).join("webapp.json")).unwrap();
+    assert!(webapp_raw.is_ascii() && !webapp_raw.contains("\\u"), "webapp.json must stay pure ASCII: {webapp_raw}");
+    let webapp_json: serde_json::Value = serde_json::from_str(&webapp_raw).unwrap();
+    assert_eq!(webapp_json[DEMO]["title"], "Demo");
+    let loc_zh: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(drawer_root.join(DEMO).join("webappLocData_zh-CN.json")).unwrap()).unwrap();
+    assert_eq!(loc_zh[DEMO]["title"], "我的极客工具");
 
     let rec2 = evuios_daemon::launcher::reconcile_in(&w.core, &[drawer_root.as_path()]);
     assert!(rec2.repaired.is_empty(), "second reconcile must not loop: {rec2:?}");
     assert_eq!(rec2.intact, rec2.expected, "{rec2:?}");
+}
+
+#[tokio::test]
+async fn appearance_theme_store_draft_commit_history_presets_and_scoped_reset() {
+    let w = World::new("theme_store").await;
+
+    // 1. Atomic commit #1: switch theme, layout, radius, accent, and statusbar power_bar together.
+    let c1 = w
+        .system(
+            "appearance.commit_draft",
+            json!({
+                "label": "星夜极简初版",
+                "draft": {
+                    "theme": "theme.hyperos-dark",
+                    "ui_layout": "zen",
+                    "grid_columns": 4,
+                    "radius_preset": "pill",
+                    "accent_override": "#10b981",
+                    "statusbar": {
+                        "style": "glass",
+                        "power_bar": {"enabled": true, "height_px": 5}
+                    }
+                }
+            }),
+        )
+        .await;
+    assert_eq!(c1["ok"], true, "{c1}");
+    assert!(c1["result"]["changed"].as_array().unwrap().len() >= 3, "{c1}");
+    assert_eq!(c1["result"]["requires_reload"], false, "{c1}");
+
+    let v1 = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v1["active_theme"], "theme.hyperos-dark");
+    assert_eq!(v1["config"]["ui_layout"], "zen");
+    assert_eq!(v1["config"]["accent_override"], "#10b981");
+    assert_eq!(v1["statusbar"]["config"]["style"], "glass");
+    assert_eq!(v1["statusbar"]["config"]["power_bar"]["enabled"], true);
+    let hist_initial_id = v1["history"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(v1["history"][0]["theme"], "theme.hyperos");
+
+    // 2. Atomic commit #2: try another theme + rail layout; verify multi-step history preserves both!
+    let c2 = w
+        .system(
+            "appearance.commit_draft",
+            json!({
+                "draft": {
+                    "theme": "theme.v12-obsidian",
+                    "ui_layout": "rail"
+                }
+            }),
+        )
+        .await;
+    assert_eq!(c2["ok"], true, "{c2}");
+    let v2 = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v2["active_theme"], "theme.v12-obsidian");
+    assert!(v2["history"].as_array().unwrap().len() >= 2, "{v2}");
+
+    // 3. Save a custom preset directly from a staged draft, apply it, then delete it.
+    let saved = w
+        .system(
+            "appearance.save_preset",
+            json!({
+                "name": "跑山暗夜",
+                "draft": {
+                    "theme": "theme.hyperos-dark",
+                    "ui_layout": "cockpit",
+                    "accent_override": "#e11d48"
+                }
+            }),
+        )
+        .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let preset_id = saved["result"]["id"].as_str().unwrap().to_owned();
+    let applied = w.system("appearance.apply_preset", json!({"id": preset_id})).await;
+    assert_eq!(applied["ok"], true, "{applied}");
+    let v_preset = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_preset["active_theme"], "theme.hyperos-dark");
+    assert_eq!(v_preset["config"]["accent_override"], "#e11d48");
+    assert_eq!(v_preset["presets"].as_array().unwrap().len(), 1);
+
+    // 4. Granular reset ("desktop" keeps statusbar.power_bar intact; "factory_all" resets everything & pushes history).
+    let rd = w.system("appearance.reset_scope", json!({"scope": "desktop"})).await;
+    assert_eq!(rd["ok"], true, "{rd}");
+    let v_rd = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_rd["active_theme"], "theme.hyperos");
+    assert_eq!(v_rd["config"]["ui_layout"], "cockpit");
+    assert_eq!(v_rd["statusbar"]["config"]["power_bar"]["enabled"], true, "desktop reset must keep HUD");
+
+    let rf = w.system("appearance.reset_scope", json!({"scope": "factory_all"})).await;
+    assert_eq!(rf["ok"], true, "{rf}");
+    let v_rf = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_rf["statusbar"]["config"]["power_bar"]["enabled"], false);
+    assert_eq!(v_rf["statusbar"]["config"]["style"], "native");
+
+    // 5. Multi-step history restore: jump directly back to the very first snapshot or the preset state!
+    let rh = w.system("appearance.restore_history", json!({"id": hist_initial_id})).await;
+    assert_eq!(rh["ok"], true, "{rh}");
+    let v_rh = w.system("appearance.view", json!({})).await["result"].clone();
+    assert_eq!(v_rh["active_theme"], "theme.hyperos");
+
+    // 6. Delete preset cleanly.
+    let del = w.system("appearance.delete_preset", json!({"id": preset_id})).await;
+    assert_eq!(del["ok"], true, "{del}");
+    let v_end = w.system("appearance.view", json!({})).await["result"].clone();
+    assert!(v_end["presets"].as_array().unwrap().is_empty());
+
+    // 7. Regression: restoring a preset/history referencing a deleted custom font sanitizes cleanly without breaking sync_all.
+    let mut font_bytes = Vec::with_capacity(4200);
+    font_bytes.extend_from_slice(&[0x00, 0x01, 0x00, 0x00, 0, 4, 0, 64, 0, 2, 0, 0]);
+    let base_off = 12 + 4 * 16;
+    for (i, tag) in [b"cmap", b"glyf", b"head", b"maxp"].into_iter().enumerate() {
+        font_bytes.extend_from_slice(tag);
+        font_bytes.extend_from_slice(&0u32.to_be_bytes());
+        font_bytes.extend_from_slice(&((base_off + i * 64) as u32).to_be_bytes());
+        font_bytes.extend_from_slice(&64u32.to_be_bytes());
+    }
+    font_bytes.resize(4200, 0);
+    let b64_font = base64::engine::general_purpose::STANDARD.encode(&font_bytes);
+    assert_eq!(w.system("appearance.upload", json!({"slot": "font", "base64": b64_font})).await["ok"], true);
+    let f_preset = w.system("appearance.save_preset", json!({"name": "带自定义字体"})).await;
+    assert_eq!(f_preset["ok"], true, "{f_preset}");
+    let f_preset_id = f_preset["result"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(w.system("appearance.reset_slot", json!({"slot": "font"})).await["ok"], true);
+    let f_apply = w.system("appearance.apply_preset", json!({"id": f_preset_id})).await;
+    assert_eq!(f_apply["ok"], true, "deleted custom font must be sanitized on preset apply: {f_apply}");
+    let v_san = w.system("appearance.view", json!({})).await["result"].clone();
+    assert!(v_san["config"]["font_source"].is_null(), "dangling font_source must be cleared: {v_san}");
+
+    // 8. Regression: system.car_popup validates #RRGGBB color and succeeds when parked in car.
+    let bad_col = w.system("system.car_popup", json!({"message": "hi", "color": "red"})).await;
+    assert_eq!(bad_col["ok"], false, "{bad_col}");
+    let ok_pop = w.system("system.car_popup", json!({"message": "测试原生弹窗", "color": "#34d399"})).await;
+    assert_eq!(ok_pop["ok"], true, "{ok_pop}");
 }

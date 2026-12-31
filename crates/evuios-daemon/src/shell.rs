@@ -16,6 +16,7 @@ use crate::{engine, store, themes};
 
 const HOME: &str = include_str!("../../../ui/home.html");
 const SETTINGS: &str = include_str!("../../../ui/settings.html");
+const THEME: &str = include_str!("../../../ui/theme.html");
 const DESK: &str = include_str!("../../../ui/desk.html");
 const GO: &str = include_str!("../../../ui/go.html");
 const LOCK: &str = include_str!("../../../ui/lock.html");
@@ -123,6 +124,10 @@ pub async fn home(s: &mut TcpStream, core: &Core, in_car: bool) {
 
 pub async fn settings(s: &mut TcpStream, core: &Core, in_car: bool) {
     send_system(s, core, SETTINGS, json!({}), in_car, true).await;
+}
+
+pub async fn theme(s: &mut TcpStream, core: &Core, in_car: bool) {
+    send_system(s, core, THEME, json!({}), in_car, true).await;
 }
 
 /// `/go/<app>/<id>`: what a website's icon on the car's own launcher opens.
@@ -296,8 +301,12 @@ pub async fn system_file(s: &mut TcpStream, path: &str) -> bool {
     true
 }
 
-/// Of EvuiOS and of its settings.
-const ICONS: [(&str, &str); 2] = [("evuios", include_str!("../../../ui/icon.svg")), ("settings", include_str!("../../../ui/settings.svg"))];
+/// Of EvuiOS, its settings, and its standalone theme studio.
+const ICONS: [(&str, &str); 3] = [
+    ("evuios", include_str!("../../../ui/icon.svg")),
+    ("settings", include_str!("../../../ui/settings.svg")),
+    ("theme", include_str!("../../../ui/theme.svg")),
+];
 
 /// `/icon/<app>`: the app's own picture, the one from its source, or its first letter.
 pub async fn icon(s: &mut TcpStream, req: &Request, core: &Core, app_id: &str) {

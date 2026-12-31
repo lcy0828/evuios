@@ -25,7 +25,7 @@ const AP_SUBNET: &str = "192.168.49.0/24";
 const AP_HOST_IP: &str = "192.168.49.1";
 const AP_SAMPLE_CLIENT: &str = "192.168.49.10";
 const RULE_PRIORITY: &str = "18220";
-const ROUTE_PROBE_DST: &str = "223.5.5.5";
+const ROUTE_PROBE_DST: &str = "1.1.1.1";
 
 const BIT_ROUTE: u8 = 1 << 0;
 const BIT_NAT: u8 = 1 << 1;

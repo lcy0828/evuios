@@ -201,6 +201,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px
   .address { padding-inline: 14px; gap: 8px; }
   .address .url { font-size: 19px; }
 }
+.remote-empty-wrap {
+  display: grid; place-items: center; min-height: calc(100dvh - 110px); padding: 24px;
+}
+.remote-empty-card {
+  width: min(560px, 100%); display: grid; gap: 12px; padding: 28px 30px;
+}
 @media (prefers-reduced-motion: reduce) {
   .road .go { animation: none; offset-distance: 50%; }
   .road .line, .road .stop, .watch .bar { transition: none; }

@@ -169,10 +169,21 @@ fn app_card(core: &Core, a: &evuios_apps::InstalledApp) -> Value {
 }
 
 fn appearance_overview(core: &Core) -> Value {
-    let (cfg, stealth) = core.settings.read(|s| (s.appearance.clone(), s.statusbar.stealth_clean_mode));
+    let (cfg, stealth, prev_label) = core.settings.read(|s| {
+        (
+            s.appearance.clone(),
+            s.statusbar.stealth_clean_mode,
+            s.appearance_history
+                .first()
+                .map(|h| h.label.clone())
+                .or_else(|| s.previous_appearance.as_ref().map(|p| p.label.clone())),
+        )
+    });
     json!({
         "config": cfg,
         "stealth_clean_mode": stealth,
+        "can_undo": prev_label.is_some(),
+        "undo_label": prev_label,
         "has_wallpaper": !stealth && car_skin::read_active_asset(core, "wallpaper").is_some(),
         "has_car_wrap": !stealth && car_skin::read_active_asset(core, "car_wrap").is_some(),
         "has_car_plate": !stealth && car_skin::read_active_asset(core, "car_plate").is_some(),
@@ -183,12 +194,22 @@ fn appearance_overview(core: &Core) -> Value {
 }
 
 fn appearance_workshop_view(core: &Core) -> Value {
-    let (theme, follow, cfg, stealth) = core.settings.read(|s| {
+    let (theme, follow, cfg, stealth, prev_label, history, presets) = core.settings.read(|s| {
         (
             s.theme.clone(),
             s.theme_follows_day_night,
             s.appearance.clone(),
             s.statusbar.stealth_clean_mode,
+            s.appearance_history
+                .first()
+                .map(|h| h.label.clone())
+                .or_else(|| s.previous_appearance.as_ref().map(|p| p.label.clone())),
+            if s.appearance_history.is_empty() {
+                s.previous_appearance.iter().cloned().collect()
+            } else {
+                s.appearance_history.clone()
+            },
+            s.appearance_presets.clone(),
         )
     });
     let car = core.vehicle.snapshot();
@@ -215,6 +236,7 @@ fn appearance_workshop_view(core: &Core) -> Value {
                 "version": m.version,
                 "summary": m.summary,
                 "official": a.official,
+                "removable": store::why_it_stays(core, &m.app_id).is_none(),
                 "has_theme": m.theme.is_some(),
                 "tokens": m.theme,
                 "tags": tags,
@@ -276,6 +298,59 @@ fn appearance_workshop_view(core: &Core) -> Value {
             })
         })
         .collect();
+    let mut best_offers: std::collections::BTreeMap<String, evuios_apps::Offer> = std::collections::BTreeMap::new();
+    for o in core.sources.offers().into_iter().filter(|o| {
+        let m = &o.entry.manifest;
+        (m.theme.is_some() || m.appearance.is_some()) && !core.is_app_hidden(&m.app_id)
+    }) {
+        let id = o.entry.manifest.app_id.clone();
+        let here = snap.apps.get(&id);
+        let replace = match best_offers.get(&id) {
+            None => true,
+            Some(prev) => {
+                let prev_upd = here.is_some_and(|a| prev.updates(a));
+                let cur_upd = here.is_some_and(|a| o.updates(a));
+                if cur_upd != prev_upd {
+                    cur_upd
+                } else {
+                    evuios_apps::newer(&prev.entry.manifest.version, &o.entry.manifest.version)
+                }
+            }
+        };
+        if replace {
+            best_offers.insert(id, o);
+        }
+    }
+    let store_offers: Vec<Value> = best_offers
+        .into_values()
+        .map(|o| {
+            let m = &o.entry.manifest;
+            let here = snap.apps.get(&m.app_id);
+            let tags = m
+                .appearance
+                .as_ref()
+                .map(|ap| ap.tags(m.theme.is_some()))
+                .unwrap_or_else(|| if m.theme.is_some() { vec!["theme"] } else { Vec::new() });
+            json!({
+                "app_id": m.app_id,
+                "name": m.name,
+                "author": m.publisher_name(),
+                "version": m.version,
+                "summary": m.summary,
+                "description": m.store.description,
+                "official": o.official,
+                "source_url": o.source_url,
+                "size": o.entry.size_bytes,
+                "has_theme": m.theme.is_some(),
+                "tokens": m.theme,
+                "tags": tags,
+                "appearance": m.appearance,
+                "installed": here.map(|a| a.manifest().version.clone()),
+                "update": here.is_some_and(|a| o.updates(a)),
+                "removable": here.is_some_and(|_| store::why_it_stays(core, &m.app_id).is_none()),
+            })
+        })
+        .collect();
     json!({
         "themes": themes::list(core),
         "active_theme": theme,
@@ -284,6 +359,14 @@ fn appearance_workshop_view(core: &Core) -> Value {
         "day_active": follow && day,
         "config": cfg,
         "stealth_clean_mode": stealth,
+        "can_undo": prev_label.is_some(),
+        "undo_label": prev_label,
+        "history": history,
+        "presets": presets,
+        "custom_uploads": car_skin::custom_uploads_present(core),
+        "store_offers": store_offers,
+        "usb_ready": car_skin::usb_ready(&core.cfg.system_root),
+        "font_targets_count": car_skin::count_system_font_targets(&core.cfg.system_root),
         "statusbar": crate::statusbar::snapshot(core),
         "skin_status": core.car_skin.status(),
         "pending_phone": core.car_skin.pending_phone_view(),
@@ -678,12 +761,52 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             ok()
         }
         "audit.list" => {
-            let title = |c: Option<Cap>| c.map(|c| c.title_zh());
             let list: Vec<Value> = core
                 .audit_log()
                 .list()
                 .into_iter()
-                .map(|e| json!({"at": e.at, "app_name": e.app_name, "cap": title(e.cap), "decision": e.decision, "detail": e.detail, "times": e.times}))
+                .map(|e| {
+                    let cap_level = e.cap.map(|c| match c.level() {
+                        evpkg_spec::Level::Normal => "normal",
+                        evpkg_spec::Level::Sensitive => "sensitive",
+                        evpkg_spec::Level::Danger => "danger",
+                    });
+                    let is_privacy_or_danger_cap = e.cap.is_some_and(|c| {
+                        c.level() == evpkg_spec::Level::Danger
+                            || matches!(
+                                c,
+                                Cap::CameraLive
+                                    | Cap::Dashcam
+                                    | Cap::Location
+                                    | Cap::Vin
+                                    | Cap::VehicleRawRead
+                            )
+                    });
+                    let is_critical_sys = e.detail.contains("远程查看")
+                        || e.detail.contains("工厂模式")
+                        || e.detail.contains("恢复车辆原厂");
+                    let is_alert = matches!(e.decision.as_str(), "denied" | "cancelled" | "waiting" | "fuzzy")
+                        || is_critical_sys
+                        || (e.decision != "system" && is_privacy_or_danger_cap);
+                    let kind = if is_alert {
+                        "alert"
+                    } else if e.decision == "system" {
+                        "system"
+                    } else {
+                        "access"
+                    };
+                    json!({
+                        "at": e.at,
+                        "app_id": e.app_id,
+                        "app_name": e.app_name,
+                        "cap": e.cap.map(|c| c.title_zh()),
+                        "cap_level": cap_level,
+                        "decision": e.decision,
+                        "kind": kind,
+                        "detail": e.detail,
+                        "times": e.times,
+                    })
+                })
                 .collect();
             Ok(json!({"entries": list}))
         }
@@ -704,6 +827,10 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             if !themes::list(core).iter().any(|t| t.theme_id == id) {
                 return Err("主题没有安装".into());
             }
+            let cur = core.settings.read(|s| s.theme.clone());
+            if cur != id {
+                car_skin::snapshot_for_undo(core, "切换配色前");
+            }
             core.settings.change(|s| s.theme = id).map_err(saved)?;
             core.theme_changed();
             ok()
@@ -723,6 +850,17 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             let mut theme_dirty = false;
             let mut skin_dirty = false;
             let mut bar_dirty = false;
+            let style_keys = [
+                "wallpaper_source",
+                "accent_override",
+                "radius_preset",
+                "ui_layout",
+                "grid_columns",
+                "screensaver",
+            ];
+            if style_keys.iter().any(|k| p.get(*k).is_some()) {
+                car_skin::snapshot_for_undo(core, "调整布局与样式前");
+            }
             core.settings
                 .change(|s| {
                     if let Some(stealth) = p["stealth_clean_mode"].as_bool() {
@@ -767,6 +905,12 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
                         && matches!(rp, "theme" | "sharp" | "tesla" | "pill")
                     {
                         s.appearance.radius_preset = rp.to_owned();
+                        theme_dirty = true;
+                    }
+                    if let Some(ul) = p["ui_layout"].as_str()
+                        && matches!(ul, "cockpit" | "zen" | "rail")
+                    {
+                        s.appearance.ui_layout = ul.to_owned();
                         theme_dirty = true;
                     }
                     if let Some(cols) = p["grid_columns"].as_u64() {
@@ -873,6 +1017,41 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             let parts: Vec<String> = serde_json::from_value(p["parts"].clone()).unwrap_or_default();
             let c = core.clone();
             blocking(move || car_skin::apply_package_parts(&c, &id, &parts)).await?
+        }
+        "appearance.undo" => {
+            let c = core.clone();
+            blocking(move || car_skin::undo_last(&c)).await?
+        }
+        "appearance.commit_draft" => {
+            let draft = p["draft"].clone();
+            let label = p["label"].as_str().map(str::to_owned);
+            let c = core.clone();
+            blocking(move || car_skin::commit_draft(&c, &draft, label.as_deref())).await?
+        }
+        "appearance.restore_history" => {
+            let id = p["id"].as_str().unwrap_or_default().to_owned();
+            let c = core.clone();
+            blocking(move || car_skin::restore_history(&c, &id)).await?
+        }
+        "appearance.reset_scope" => {
+            let scope: String = get(&p, "scope")?;
+            let c = core.clone();
+            blocking(move || car_skin::reset_scope(&c, &scope)).await?
+        }
+        "appearance.save_preset" => {
+            let name: String = get(&p, "name")?;
+            let draft = (!p["draft"].is_null()).then(|| p["draft"].clone());
+            let c = core.clone();
+            blocking(move || car_skin::save_preset(&c, &name, draft.as_ref())).await?
+        }
+        "appearance.apply_preset" => {
+            let id: String = get(&p, "id")?;
+            let c = core.clone();
+            blocking(move || car_skin::apply_preset(&c, &id)).await?
+        }
+        "appearance.delete_preset" => {
+            let id: String = get(&p, "id")?;
+            car_skin::delete_preset(core, &id)
         }
         "appearance.reload_ui" => {
             let mode = p["mode"].as_str().unwrap_or("immediate").to_owned();
@@ -1488,6 +1667,30 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             core.audit("evuios", None, "system", &message);
             Ok(json!({"message": message}))
         }
+        "system.car_popup" => {
+            only_in_car("向车机屏幕发送原生弹窗")?;
+            let snap = core.vehicle.snapshot();
+            if snap.is_driving() || (snap.connected && !snap.is_parked(Instant::now())) {
+                return Err("请先挂入 P 挡并停稳后再发送原车弹窗".into());
+            }
+            let msg: String = get(&p, "message")?;
+            let color = p["color"].as_str().unwrap_or("#e2e8f0").trim().to_owned();
+            if !(color.len() == 7 && color.starts_with('#') && color.bytes().skip(1).all(|b| b.is_ascii_hexdigit())) {
+                return Err("弹窗颜色格式应为 #RRGGBB".into());
+            }
+            let popup = p["popup"].as_bool().unwrap_or(true);
+            if msg.trim().is_empty() {
+                return Err("弹窗内容不能为空".into());
+            }
+            core.audit("evuios", None, "system", "向原车中控屏发送了原生提示弹窗");
+            if use_sim_resources(core) {
+                tracing::info!(message = %msg, color = %color, popup, "simulated Tesla native popup");
+                Ok(json!({"sent": true, "simulated": true}))
+            } else {
+                let sent = evuios_vehicle::bus::display_message(&core.cfg.system_root, &msg, &color, popup).await;
+                Ok(json!({"sent": sent, "simulated": false}))
+            }
+        }
         "system.restart" => {
             only_in_car("重启车机")?;
             if p["confirmed"] != true {
@@ -1581,6 +1784,28 @@ fn use_sim_resources(core: &Core) -> bool {
         && (cfg!(not(target_os = "linux")) || core.cfg.dev || core.vehicle.is_connected())
 }
 
+/// Non-blocking native Tesla `QtCar` modal popup notification via `com.tesla.CenterDisplayDbus.displayMessage`.
+/// Silently no-ops outside a real car environment or whenever the vehicle is driving / not confirmed parked.
+pub fn notify_car_popup(core: &Arc<Core>, message: impl Into<String>, color: &'static str) {
+    let msg = message.into();
+    if msg.trim().is_empty() {
+        return;
+    }
+    if !crate::sys_resources::is_real_car_env(&core.cfg.system_root) {
+        tracing::debug!(message = %msg, color, "skipping native Tesla popup outside real car");
+        return;
+    }
+    let snap = core.vehicle.snapshot();
+    if snap.is_driving() || (snap.connected && !snap.is_parked(Instant::now())) {
+        tracing::debug!(message = %msg, "suppressing native Tesla popup while driving or not parked");
+        return;
+    }
+    let root = core.cfg.system_root.clone();
+    tokio::spawn(async move {
+        let _ = evuios_vehicle::bus::display_message(&root, &msg, color, true).await;
+    });
+}
+
 /// Nothing but the store and the settings may run any more, until the owner says otherwise.
 pub async fn hold_back(core: &Arc<Core>, why: &str) {
     *core.safe_mode.lock().unwrap() = Some(why.into());
@@ -1590,6 +1815,7 @@ pub async fn hold_back(core: &Arc<Core>, why: &str) {
     let _ = tokio::task::spawn_blocking(move || car_skin::sync_all(&c_skin)).await;
     core.native.stop_channels();
     core.audit("evuios", None, "system", &format!("{why}，暂停了全部应用"));
+    notify_car_popup(core, format!("EvuiOS 已进入安全模式（{why}），已暂停全部应用与换肤保护车机"), "#fbbf24");
     restart_background(core).await;
 }
 

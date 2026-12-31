@@ -54,22 +54,27 @@ function say(title, text, ...buttons) {
   stop.dataset.said = title + text;
   stop.hidden = false;
   $('offline').hidden = true;
-  stop.replaceChildren(h('div.say', h('h1', title), h('p', text), h('div.buttons', buttons)));
+  stop.replaceChildren(h('div.say.evui-card', h('h1', title), text && h('p', text), buttons.length > 0 && h('div.buttons', buttons)));
 }
 let waiting;
 /** 没有连上：是没有同意，还是没有运行。 */
 async function why() {
   const s = await evuios.native.status().catch(() => null);
   if (now.on) return;
-  const start = (text) => h('button.evui-btn', { onclick: async (e) => { e.target.disabled = true; try { await evuios.native.control('start'); } catch (x) { if (x.code !== 'cancelled_by_owner') say('没有启动', x.message, start('再试一次')); } e.target.disabled = false; look(1500); } }, text);
+  const start = (text) => h('button.evui-btn.evui-btn-primary', { onclick: async (e) => { e.target.disabled = true; try { await evuios.native.control('start'); } catch (x) { if (x.code !== 'cancelled_by_owner') say('没有启动', x.message, start('再试一次')); } e.target.disabled = false; look(1500); } }, text);
   const { root } = await evuios.permissions.status().catch(() => ({}));
   if (now.on) return;
-  if (s?.waiting) say('需要最高权限', '允许后才能看文件、用终端。', start('去允许'));
+  if (s?.waiting) say('需要最高权限', '允许后才能浏览车机与 U 盘文件、使用终端。', start('去允许'));
   // 选了不允许以后，系统不会再问。
-  else if (root === 'deny') say('没有最高权限', '要用的话，点右上角的“应用设置”，把“最高权限”改成“始终允许”。');
-  else if (s && !s.running) say('后台程序没有运行', s.reason ?? '文件和终端都靠它。', start('启动'));
+  else if (root === 'deny') say('没有最高权限', '要用的话，点右上角的「应用设置」，把「最高权限」改成「始终允许」。');
+  else if (s && !s.running) {
+    const cleanReason = !s.reason || /异常退出\s*[（(]\d+[）)]/.test(s.reason)
+      ? '文件和终端后台服务当前未在运行，点击下方按钮可重新启动。'
+      : s.reason;
+    say('文件和终端服务未启动', cleanReason, start('启动服务'));
+  }
   // 已经看得到东西时，只在上面说一句“断开了”。
-  else if (s && (!stop.hidden || !files.here())) say('正在启动…', '');
+  else if (s && (!stop.hidden || !files.here())) say('正在启动…', '正在拉起文件与终端后台服务…');
   look(2500);
 }
 function look(ms) { clearTimeout(waiting); waiting = setTimeout(why, ms); }

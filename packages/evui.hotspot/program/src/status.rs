@@ -10,7 +10,7 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
 
 use crate::ap::{ApSnapshot, ApState};
-use crate::config::HotspotSettings;
+use crate::config::{DnsMode, HotspotSettings, WifiBand, WifiSecurity};
 use crate::dhcp::{ClientLease, SOFTAP_IPV4};
 use crate::firewall::SOFTAP_IFACE;
 use crate::sim_share::SimShareState;
@@ -68,7 +68,20 @@ pub enum UiRequest {
     },
     UpdateWifi {
         ssid: String,
+        #[serde(default)]
         passphrase: String,
+        #[serde(default)]
+        security: Option<WifiSecurity>,
+        #[serde(default)]
+        band: Option<WifiBand>,
+        #[serde(default)]
+        channel: Option<u8>,
+        #[serde(default)]
+        dns_mode: Option<DnsMode>,
+        #[serde(default)]
+        dns_primary: Option<String>,
+        #[serde(default)]
+        dns_secondary: Option<String>,
     },
     RegeneratePassword,
 }
@@ -118,9 +131,20 @@ pub struct UiStatus {
     pub ip: String,
     pub ssid: String,
     pub passphrase: String,
+    pub security: WifiSecurity,
+    pub effective_security: WifiSecurity,
+    pub wpa3_supported: bool,
+    pub band: WifiBand,
+    pub preferred_channel: u8,
     pub channel: u8,
     pub frequency_mhz: u32,
     pub degraded_to_24g: bool,
+    pub available_channels_5g: Vec<u8>,
+    pub available_channels_24g: Vec<u8>,
+    pub dns_mode: DnsMode,
+    pub dns_primary: String,
+    pub dns_secondary: String,
+    pub active_dns: Vec<String>,
     pub station_ssid: Option<String>,
     pub station_channel: u8,
     pub station_frequency_mhz: u32,
@@ -144,6 +168,7 @@ pub struct SharedHotspotState {
     pub ip: Ipv4Addr,
     pub ssid: String,
     pub passphrase: String,
+    pub security: WifiSecurity,
     pub channel: u8,
     pub frequency_mhz: u32,
     pub degraded_to_24g: bool,
@@ -161,21 +186,23 @@ pub fn build_statuses(
     snap: &ApSnapshot,
     notice: Option<String>,
 ) -> (UiStatus, SharedHotspotState) {
-    let (state, message, ssid, passphrase, channel, frequency_mhz, qr) = match &snap.ap {
+    let (state, message, ssid, passphrase, effective_security, channel, frequency_mhz, qr) = match &snap.ap {
         ApState::Off => (
             "off",
             "车机热点已关闭".to_owned(),
             cfg.ssid.clone(),
             cfg.passphrase.clone(),
+            cfg.security,
             0,
             0,
             String::new(),
         ),
         ApState::Starting => (
             "starting",
-            "正在启动 5 GHz 车机热点…".to_owned(),
+            "正在启动车机热点…".to_owned(),
             cfg.ssid.clone(),
             cfg.passphrase.clone(),
+            cfg.security,
             0,
             0,
             String::new(),
@@ -183,26 +210,29 @@ pub fn build_statuses(
         ApState::Ready {
             ssid,
             passphrase,
+            security,
             channel,
             frequency_mhz,
         } => {
             let band = if *frequency_mhz >= 5000 { "5 GHz" } else { "2.4 GHz" };
-            let msg = if *frequency_mhz < 5000 && snap.radio.station_is_dfs {
+            let msg = if *frequency_mhz < 5000 && cfg.band != WifiBand::Band24g && snap.radio.station_is_dfs {
                 format!(
-                    "热点运行中（2.4 GHz · 信道 {channel} · 因车机 Wi-Fi 位于 DFS 信道 {} 已自动降频，断开或切换非 DFS Wi-Fi 可恢复 5 GHz）",
+                    "热点运行中（2.4 GHz · 信道 {channel} · {} · 因车机 Wi-Fi 位于 DFS 信道 {} 已自动降频）",
+                    security.label(),
                     snap.radio.station_channel
                 )
             } else {
-                format!("热点运行中（{band} · 信道 {channel}）")
+                format!("热点运行中（{band} · 信道 {channel} · {}）", security.label())
             };
             (
                 "ready",
                 msg,
                 ssid.clone(),
                 passphrase.clone(),
+                *security,
                 *channel,
                 *frequency_mhz,
-                qr_rows(ssid, passphrase),
+                qr_rows(ssid, passphrase, *security),
             )
         }
         ApState::Waiting(why) => (
@@ -210,6 +240,7 @@ pub fn build_statuses(
             why.clone(),
             cfg.ssid.clone(),
             cfg.passphrase.clone(),
+            cfg.security,
             0,
             0,
             String::new(),
@@ -219,6 +250,7 @@ pub fn build_statuses(
             why.clone(),
             cfg.ssid.clone(),
             cfg.passphrase.clone(),
+            cfg.security,
             0,
             0,
             String::new(),
@@ -233,7 +265,13 @@ pub fn build_statuses(
         SimShareState::Error => "当前车机不支持蜂窝转发，已自动回退为纯局域网模式".to_owned(),
     };
 
-    let degraded_to_24g = state == "ready" && frequency_mhz > 0 && frequency_mhz < 5000;
+    let degraded_to_24g = state == "ready" && frequency_mhz > 0 && frequency_mhz < 5000 && cfg.band != WifiBand::Band24g;
+    let active_dns_addrs = if snap.active_dns.is_empty() {
+        cfg.resolve_dns_servers()
+    } else {
+        snap.active_dns.clone()
+    };
+    let active_dns: Vec<String> = active_dns_addrs.into_iter().map(|ip| ip.to_string()).collect();
     let leases: Vec<Ipv4Addr> = snap.clients.iter().map(|c| c.ip).collect();
     let ui = UiStatus {
         state,
@@ -246,9 +284,20 @@ pub fn build_statuses(
         ip: SOFTAP_IPV4.to_string(),
         ssid: ssid.clone(),
         passphrase: passphrase.clone(),
+        security: cfg.security,
+        effective_security,
+        wpa3_supported: snap.wpa3_supported,
+        band: cfg.band,
+        preferred_channel: cfg.channel,
         channel,
         frequency_mhz,
         degraded_to_24g,
+        available_channels_5g: snap.radio.available_channels_5g.clone(),
+        available_channels_24g: snap.radio.available_channels_24g.clone(),
+        dns_mode: cfg.dns_mode,
+        dns_primary: cfg.dns_primary.clone(),
+        dns_secondary: cfg.dns_secondary.clone(),
+        active_dns,
         station_ssid: snap.radio.station_ssid.clone(),
         station_channel: snap.radio.station_channel,
         station_frequency_mhz: snap.radio.station_freq_mhz,
@@ -269,6 +318,7 @@ pub fn build_statuses(
         ip: SOFTAP_IPV4,
         ssid,
         passphrase,
+        security: effective_security,
         channel,
         frequency_mhz,
         degraded_to_24g,
@@ -311,7 +361,7 @@ pub fn write_json_0600<T: Serialize>(path: &Path, value: &T) -> std::io::Result<
     std::fs::rename(&tmp, path)
 }
 
-fn wifi_qr_payload(ssid: &str, passphrase: &str) -> String {
+fn wifi_qr_payload(ssid: &str, passphrase: &str, security: WifiSecurity) -> String {
     let esc = |s: &str| {
         s.chars()
             .flat_map(|c| match c {
@@ -320,11 +370,15 @@ fn wifi_qr_payload(ssid: &str, passphrase: &str) -> String {
             })
             .collect::<String>()
     };
-    format!("WIFI:T:WPA;S:{};P:{};;", esc(ssid), esc(passphrase))
+    match security {
+        WifiSecurity::Open => format!("WIFI:T:nopass;S:{};;", esc(ssid)),
+        WifiSecurity::Wpa3 => format!("WIFI:T:SAE;S:{};P:{};;", esc(ssid), esc(passphrase)),
+        _ => format!("WIFI:T:WPA;S:{};P:{};;", esc(ssid), esc(passphrase)),
+    }
 }
 
-fn qr_rows(ssid: &str, passphrase: &str) -> String {
-    let Ok(code) = QrCode::encode_text(&wifi_qr_payload(ssid, passphrase), QrCodeEcc::Medium) else {
+fn qr_rows(ssid: &str, passphrase: &str, security: WifiSecurity) -> String {
+    let Ok(code) = QrCode::encode_text(&wifi_qr_payload(ssid, passphrase, security), QrCodeEcc::Medium) else {
         return String::new();
     };
     (0..code.size())
@@ -351,12 +405,15 @@ mod tests {
             passphrase: "1234567890".into(),
             share_cellular: true,
             carplay_port: 7000,
+            ..HotspotSettings::default()
         };
         let (_ui, shared) = build_statuses(&cfg, &ApSnapshot::default(), None);
         assert_eq!(shared.control_path, shared_request_path().to_string_lossy());
         assert_eq!(shared.state, "off");
         assert!(!shared.enabled);
         assert!(shared.share_cellular);
+        assert_eq!(wifi_qr_payload("CarNet", "", WifiSecurity::Open), "WIFI:T:nopass;S:CarNet;;");
+        assert_eq!(wifi_qr_payload("CarNet", "12345678", WifiSecurity::Wpa3), "WIFI:T:SAE;S:CarNet;P:12345678;;");
 
         let dir = std::env::temp_dir().join(format!("evui-hs-req-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -89,7 +89,7 @@ pub const MODE_SPECS: &[ModeSpec] = &[
     ModeSpec {
         id: "developer_mode",
         title: "原车开发者模式",
-        subtitle: "启用原车界面开发者选项（GUI_developerMode）",
+        subtitle: "启用原车隐藏的开发者选项，便于查看系统调试开关",
         group: "engineering",
         kind: "bool",
         persistable: true,
@@ -101,7 +101,7 @@ pub const MODE_SPECS: &[ModeSpec] = &[
     ModeSpec {
         id: "debug_tools",
         title: "诊断与调试菜单",
-        subtitle: "显示原车隐藏诊断工具菜单（GUI_debugToolsMenu）",
+        subtitle: "在原车界面显示隐藏的诊断与调试工具菜单",
         group: "engineering",
         kind: "bool",
         persistable: true,
@@ -173,7 +173,7 @@ pub const MODE_SPECS: &[ModeSpec] = &[
     ModeSpec {
         id: "factory_mode",
         title: "临时工厂模式",
-        subtitle: "仅改内存变量不碰 EEPROM；开启前先校验防限速覆盖生效，QtCar 将黑屏重载约 5 秒，可从顶栏或手机随时退出",
+        subtitle: "仅改内存变量不碰出厂数据；开启前先校验防限速保护生效，原车界面将黑屏重载约 5 秒，可从顶栏或手机随时退出",
         group: "danger",
         kind: "bool",
         persistable: false,

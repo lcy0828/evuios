@@ -13,7 +13,31 @@
   body:not(.filled):has(#filming:not([hidden])) { --b-film: 52px; }
   body:has(#todo:not([hidden])) { --b-todo: 58px; }
   body:has(#player:not([hidden])) { --b-play: 58px; }
-  #desk { display: grid; gap: 6px; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--evui-border); }
+  #workspace { display: flex; min-height: 0; min-width: 0; }
+  #rail {
+    width: 78px; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: 16px 8px; gap: 10px; z-index: 8;
+    background: color-mix(in srgb, var(--evui-surface) 88%, transparent);
+    backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+    border-right: 1px solid var(--evui-border);
+  }
+  #rail[hidden] { display: none; }
+  .rail-brand { font-size: 14px; font-weight: 800; color: var(--evui-primary); letter-spacing: -.3px; padding: 4px 0; }
+  .rail-nav { display: flex; flex-direction: column; gap: 6px; width: 100%; align-items: center; }
+  .rail-btn {
+    position: relative; width: 100%; min-height: 54px; padding: 6px 4px; border: 0; border-radius: 16px;
+    background: transparent; color: var(--evui-muted); font-size: 12px; font-weight: 600;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    cursor: pointer; transition: background .14s ease, color .14s ease, transform .1s ease;
+  }
+  .rail-btn:hover { background: color-mix(in srgb, var(--evui-card-active) 72%, transparent); color: var(--evui-text); }
+  .rail-btn:active { transform: scale(.95); }
+  .rail-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--evui-primary) 14%, transparent); color: var(--evui-primary); }
+  .rail-btn .rail-dot { position: absolute; top: 8px; right: 11px; width: 7px; height: 7px; border-radius: 50%; background: var(--evui-success); }
+  .rail-soc { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 4px 0 6px; font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .rail-soc-bar { width: 34px; height: 5px; border-radius: 999px; background: var(--evui-card-active); overflow: hidden; }
+  .rail-soc-bar i { display: block; height: 100%; background: var(--evui-success); border-radius: 999px; }
+  #desk { flex: 1; min-width: 0; display: grid; gap: 6px; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); background: var(--evui-border); }
   #desk.stacked { grid-auto-flow: row; grid-auto-rows: minmax(0, 1fr); grid-template-rows: none; grid-template-columns: minmax(0, 1fr); }
   .pane { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; background: var(--evui-bg); }
   .pane[hidden] { display: none; }
@@ -86,7 +110,10 @@
 </style>
 </head>
 <body>
-<main id="desk"></main>
+<div id="workspace">
+  <aside id="rail" hidden aria-label="座舱常驻切换栏"></aside>
+  <main id="desk"></main>
+</div>
 <div id="screensaver" hidden role="dialog" aria-label="驻车屏保"></div>
 <div id="watching" hidden role="status"></div>
 <footer id="filming" hidden></footer>
@@ -133,10 +160,10 @@ class SystemPane {
   el = h('section', { class: 'pane system' });
   frame = h('iframe', { title: 'EvuiOS' });
   constructor() { this.el.append(shield(this.frame)); desk.append(this.el); }
-  /** `/`、`/#updates`、`/settings#app/…` */
+  /** `/`、`/#updates`、`/theme#…`、`/settings#app/…` */
   go(url) {
     const [path, hash = ''] = url.split('#');
-    const inner = path === '/settings' ? '/ui/settings' : '/ui/home';
+    const inner = path === '/settings' ? '/ui/settings' : path === '/theme' ? '/ui/theme' : '/ui/home';
     const w = this.frame.contentWindow;
     this.url = url;
     if (this.inner !== inner) w.location.replace(`${inner}${hash && `#${hash}`}`);
@@ -239,9 +266,16 @@ class AppPane {
       if (this.isShown) await go(this.cameFrom, this.key);
       close(this);
     } else if (m.type === 'evuios:settings' && this.isShown) {
-      const allowed = new Set(['bluetooth', 'devices', 'wifi', 'privacy', 'remote', 'network', 'car', 'theme', 'overlay', 'car-skin', 'car-modules', 'apps', 'sources', 'about']);
+      if (m.section === 'theme') return void (await go('/theme', this.key));
+      if (m.section === 'overlay') return void (await go('/theme#catalog/hud', this.key));
+      if (m.section === 'car-skin') return void (await go('/theme#catalog/wrap', this.key));
+      const allowed = new Set(['bluetooth', 'devices', 'wifi', 'privacy', 'remote', 'network', 'car', 'car-modules', 'apps', 'sources', 'about']);
       const sec = typeof m.section === 'string' && allowed.has(m.section) ? `#${m.section}` : '';
       await go(`/settings${sec}`, this.key);
+    } else if (m.type === 'evuios:theme' && this.isShown) {
+      const s = typeof m.section === 'string' ? m.section : '';
+      const valid = /^(discover|catalog|mixer|mine|style|packs|hud|car)$|^catalog\/(theme|layout|wallpaper|hud|wrap|chime|font|drawer)$/.test(s);
+      await go(`/theme${valid ? `#${s}` : ''}`, this.key);
     } else if (m.type === 'evuios:share-open' && this.isShown && !SYS.in_car && typeof m.path === 'string' && /^\/share\/[0-9a-f]{24,64}$/i.test(m.path)) {
       window.open(m.path, '_blank', 'noopener');
     } else if (m.type === 'evuios:open' && this.isShown && /^https?:\/\//.test(m.url)) {
@@ -380,6 +414,7 @@ function layout() {
     if (p.split) { p.split.hidden = !direction() || !!p.ask; p.split.textContent = slots.length > 1 ? '占满' : '分屏'; }
   }
   tidy();
+  drawRail();
   drawPlayer();
   drawFilming();
   drawTodo();
@@ -443,8 +478,8 @@ function unfill() {
 }
 /** 打开 `/`、`/settings#…` 或 `/open/<应用>`，放在 `from` 现在的位置。 */
 async function go(path, from = full || slots[0], { fresh = false, push = true, preserveReturn = false, returnTo = null } = {}) {
-  const isSettings = path === '/settings' || path.startsWith('/settings#');
-  if (isSettings) {
+  const isSettingsOrTheme = path === '/settings' || path.startsWith('/settings#') || path === '/theme' || path.startsWith('/theme#');
+  if (isSettingsOrTheme) {
     const [, rawHash = ''] = path.split('#');
     Desk.returnOrigin = from && from !== SYSTEM && panes.has(from)
       ? { app: from, hash: rawHash ? `#${rawHash}` : '', returnTo: panes.get(from)?.returnTo ?? null }
@@ -580,6 +615,8 @@ async function look(changed) {
     if (!now) { if (p.isShown) await go('/', p.key); close(p); } else p.app.driving = now.driving; // 新版本可能换了要求
   }
   notices = o.notices;
+  railApps = o.apps || [];
+  railHotspotOn = !!(o.hotspot?.available && (o.hotspot?.state === 'ready' || o.hotspot?.enabled));
   syncAppearanceState(o.appearance);
   things = [
     o.damaged.length > 0 && `${o.damaged.join('、')}文件损坏，已用安全的默认值代替`,
@@ -614,6 +651,7 @@ const pageOf = (page) => [...panes.values()].find((p) => p.page === page);
 Sys.isMine = (page) => page === SYS.page || !!pageOf(page);
 const lockAll = () => {
   panes.forEach((p) => p.lock?.());
+  drawRail();
   checkScreensaverSafety();
 };
 Sys.on('car.view', lockAll);
@@ -697,14 +735,71 @@ window.Desk = {
   go: (path, opts) => go(path, SYSTEM, opts),
   shows: () => shows(SYSTEM),
   hasInnerVeil: () => { try { return !!system.frame.contentDocument?.querySelector('.veil'); } catch { return false; } },
-  /** 首页和设置里自己换了页。 */
-  moved: (hash) => { system.url = system.inner === '/ui/settings' ? `/settings${hash}` : `/${hash || (homeId() ? '#apps' : '')}`; if (slots.includes(SYSTEM)) remember(false); },
+  /** 首页、主题与设置里自己换了页。 */
+  moved: (hash) => {
+    system.url = system.inner === '/ui/settings' ? `/settings${hash}`
+      : system.inner === '/ui/theme' ? `/theme${hash}`
+      : `/${hash || (homeId() ? '#apps' : '')}`;
+    if (slots.includes(SYSTEM)) remember(false);
+    drawRail();
+  },
   /** 车主选作首页的应用在这里没有正常打开的原因。 */
   trouble: () => trouble,
   retry: () => { trouble = null; go('/', SYSTEM); },
   openScreensaver: (styleOverride) => openScreensaver(styleOverride),
   noteActivity: () => { lastUserActiveAt = Date.now(); },
 };
+
+// ------------------------------------------------ 左侧常驻毛玻璃栏（布局 C：rail）
+let railApps = [];
+let railHotspotOn = false;
+const RAIL_SVGS = {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5Z"/>',
+  connect: '<rect x="3" y="5" width="12" height="14" rx="2.5"/><rect x="17" y="8" width="4" height="8" rx="1"/>',
+  sentry: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
+  remote: '<path d="M5 12.5a9.5 9.5 0 0 1 14 0"/><path d="M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/>',
+  files: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
+  store: '<path d="M6 8h12l1 11H5L6 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+  theme: '<circle cx="12" cy="12" r="8"/><path d="M12 4v16"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+};
+function railSvg(key) {
+  const s = h('span', { 'aria-hidden': 'true', style: 'display:grid;place-items:center' });
+  s.innerHTML = `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${RAIL_SVGS[key] || RAIL_SVGS.home}</svg>`;
+  return s;
+}
+function drawRail() {
+  const rail = $('#rail');
+  if (!rail) return;
+  const uiLayout = appearanceOverview?.config?.ui_layout || 'cockpit';
+  const showRail = uiLayout === 'rail' && !full && innerWidth >= 900 && !appearanceOverview?.stealth_clean_mode;
+  rail.hidden = !showRail;
+  if (!showRail) return;
+  const hasApp = (id) => railApps.some((a) => a.app_id === id && !a.hidden);
+  const activeSlot = slots[0];
+  const isSettings = activeSlot === SYSTEM && system.inner === '/ui/settings';
+  const isTheme = activeSlot === SYSTEM && system.inner === '/ui/theme';
+  const items = [
+    { key: 'home', label: '桌面', active: activeSlot === SYSTEM && !isSettings && !isTheme, dot: false, action: () => go('/', activeSlot) },
+    hasApp('evui.connect') && { key: 'connect', label: '投屏', active: activeSlot === 'evui.connect', dot: panes.has('evui.connect'), action: () => go('/open/evui.connect', activeSlot) },
+    hasApp('evui.sentry-viewer') && { key: 'sentry', label: '哨兵', active: activeSlot === 'evui.sentry-viewer', dot: !!Sys.car?.sentry, action: () => go('/open/evui.sentry-viewer', activeSlot) },
+    hasApp('evui.remote') && { key: 'remote', label: '远程', active: activeSlot === 'evui.remote', dot: railHotspotOn, action: () => go('/open/evui.remote', activeSlot) },
+    hasApp('evui.files') && { key: 'files', label: '文件', active: activeSlot === 'evui.files', dot: false, action: () => go('/open/evui.files', activeSlot) },
+    hasApp('evui.store') && { key: 'store', label: '商店', active: activeSlot === 'evui.store', dot: false, action: () => go('/open/evui.store', activeSlot) },
+    { key: 'theme', label: '主题', active: isTheme, dot: false, action: () => go('/theme', activeSlot) },
+    { key: 'settings', label: '设置', active: isSettings, dot: false, action: () => go('/settings', activeSlot) },
+  ].filter(Boolean);
+  const soc = Sys.car?.soc;
+  rail.replaceChildren(
+    h('div', { class: 'rail-brand' }, 'Evui'),
+    h('nav', { class: 'rail-nav' }, ...items.map((it) => h('button', {
+      class: 'rail-btn', 'aria-pressed': String(it.active), onclick: it.action,
+    }, railSvg(it.key), h('span', {}, it.label), it.dot && h('span', { class: 'rail-dot' })))),
+    soc != null
+      ? h('div', { class: 'rail-soc' }, h('span', {}, `${soc}%`), h('span', { class: 'rail-soc-bar' }, h('i', { style: `width:${Math.min(100, Math.max(0, soc))}%` })))
+      : h('div', { class: 'rail-soc evui-muted' }, 'P'),
+  );
+}
 
 // ------------------------------------------------ 驻车 / 充电全屏屏保
 let appearanceOverview = null;
@@ -715,7 +810,6 @@ let ssRenderedStyle = null;
 let ssRenderedWpKey = '';
 let ssWpVersion = Date.now();
 let ssTick = null;
-let ssStageAngle = 24;
 let lastUserActiveAt = Date.now();
 
 function syncAppearanceState(ap) {
@@ -723,6 +817,7 @@ function syncAppearanceState(ap) {
   const prevHas = appearanceOverview?.has_wallpaper;
   appearanceOverview = ap || null;
   if (ap?.config?.wallpaper_source !== prevSrc || ap?.has_wallpaper !== prevHas) ssWpVersion = Date.now();
+  drawRail();
   if (ap?.stealth_clean_mode && ssActive) closeScreensaver();
   else if (ssActive) updateScreensaverTelemetry();
 }
@@ -778,79 +873,15 @@ function closeScreensaver(immediate = false) {
   }
   drawFilming();
 }
-function drawScreensaverCarCanvas(canvas, paintHex) {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const w = canvas.width, h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-  ssStageAngle = (ssStageAngle + 0.8) % 360;
-  const rad = (ssStageAngle * Math.PI) / 180;
-  const cx = w / 2, cy = h * 0.62;
-  const grad = ctx.createRadialGradient(cx, cy + 16, 12, cx, cy + 16, 210);
-  grad.addColorStop(0, 'rgba(59, 130, 246, 0.28)');
-  grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.ellipse(cx, cy + 18, 210, 48, 0, 0, Math.PI * 2);
-  ctx.fill();
-  const yawX = Math.cos(rad) * 18;
-  ctx.save();
-  ctx.translate(cx + yawX * 0.35, cy - 12);
-  ctx.fillStyle = paintHex || '#dbe4f0';
-  ctx.strokeStyle = 'rgba(255,255,255,0.48)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-152, 22);
-  ctx.quadraticCurveTo(-148, -6, -98, -14);
-  ctx.quadraticCurveTo(-48, -46, 24, -44);
-  ctx.quadraticCurveTo(88, -40, 126, -10);
-  ctx.quadraticCurveTo(156, -2, 154, 22);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.76)';
-  ctx.beginPath();
-  ctx.moveTo(-82, -13);
-  ctx.quadraticCurveTo(-40, -39, 22, -37);
-  ctx.quadraticCurveTo(72, -33, 102, -11);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = '#60a5fa';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(-146, 6);
-  ctx.lineTo(-114, 2);
-  ctx.stroke();
-  ctx.strokeStyle = '#ef4444';
-  ctx.beginPath();
-  ctx.moveTo(124, 2);
-  ctx.lineTo(150, 5);
-  ctx.stroke();
-  for (const wx of [-96, 98]) {
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.arc(wx, 24, 23, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(wx, 24, 15, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-function startScreensaverTimer(style) {
+function startScreensaverTimer() {
   if (ssTick) clearInterval(ssTick);
-  const period = style === 'car_stage' ? 80 : 1000;
   ssTick = setInterval(() => {
     if (!ssActive) return;
     if (!isSafeForManualScreensaver()) return closeScreensaver(true);
     if (document.visibilityState !== 'visible') return;
-    const cv = $('#screensaver canvas');
-    if (cv) drawScreensaverCarCanvas(cv, appearanceOverview?.config?.preview_paint_hex);
     const clk = $('#screensaver .ss-clock');
     if (clk) clk.textContent = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-  }, period);
+  }, 1000);
 }
 function updateScreensaverTelemetry() {
   if (!ssActive) return;
@@ -902,16 +933,12 @@ function mountScreensaverDom(style) {
   const host = $('#screensaver');
   const cfg = appearanceOverview?.config || {};
   let stageEl = null;
-  if (style === 'energy_gauge') {
+  if (style === 'energy_gauge' || style === 'car_stage') {
     stageEl = h('div', { class: 'ss-ring' },
       h('div', { class: 'ss-ring-in' },
         h('div', { class: 'ss-soc-val', style: 'font-size:52px;font-weight:800;font-variant-numeric:tabular-nums' }),
         h('div', { class: 'ss-chg-val', style: 'font-size:15px;color:#34d399;font-weight:600' }),
         h('div', { class: 'ss-rng-val', style: 'font-size:14px;color:rgba(226,232,240,.65)' })));
-  } else if (style === 'car_stage') {
-    const cv = h('canvas', { width: 520, height: 180, style: 'width:min(520px,90vw);height:auto' });
-    drawScreensaverCarCanvas(cv, cfg.preview_paint_hex);
-    stageEl = cv;
   }
   const bg = appearanceOverview?.has_wallpaper
     ? h('div', { class: 'ss-bg', style: `background-image:url("/appearance/asset/wallpaper?v=${ssWpVersion}")` })
@@ -925,7 +952,7 @@ function mountScreensaverDom(style) {
       h('div', { class: 'ss-pills' })),
     h('div', { class: 'ss-hint' }, '轻触屏幕任意位置或踩刹车立即返回'),
   );
-  startScreensaverTimer(style);
+  startScreensaverTimer();
   updateScreensaverTelemetry();
 }
 function openScreensaver(styleOverride = null) {
@@ -997,8 +1024,16 @@ Sys.on('hello', visible);
 window.addEventListener('resize', () => layout());
 // 从浏览器的后退缓存回来时，旧的连接已经断开。
 window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+// 外壳地址栏哈希直接变化时（如 /settings#wifi → /settings#devices 或 /theme#car），同步通知内层系统窗格。
+window.addEventListener('hashchange', () => {
+  if (!slots.includes(SYSTEM)) return;
+  if (location.pathname === '/settings' || location.pathname === '/theme' || location.pathname === '/') {
+    const target = `${location.pathname}${location.hash}`;
+    if (system.url !== target) system.go(target);
+  }
+});
 Sys.connect();
-go(location.pathname.startsWith('/open/') || location.pathname === '/settings' ? location.pathname + location.hash : `/${location.hash}`, SYSTEM, { push: false });
+go(location.pathname.startsWith('/open/') || location.pathname === '/settings' || location.pathname === '/theme' ? location.pathname + location.hash : `/${location.hash}`, SYSTEM, { push: false });
 </script>
 </body>
 </html>

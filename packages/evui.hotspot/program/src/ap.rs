@@ -3,6 +3,7 @@
 //! Reacts immediately to settings changes (enabled toggle, SSID/passphrase edits, cellular
 //! sharing toggle) and automatically rebuilds the AP after vehicle sleep/wake cycles.
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep};
 use zbus::Connection;
 
-use crate::config::HotspotSettings;
+use crate::config::{HotspotSettings, WifiBand, WifiSecurity};
 use crate::dhcp::{self, ClientLease, DhcpPool, SOFTAP_IPV4};
 use crate::firewall::{SOFTAP_IFACE, install_input_firewall, remove_input_firewall, run_cmd};
 use crate::radio::{self, RadioDiagnostics};
@@ -32,6 +33,7 @@ pub enum ApState {
     Ready {
         ssid: String,
         passphrase: String,
+        security: WifiSecurity,
         channel: u8,
         frequency_mhz: u32,
     },
@@ -45,6 +47,8 @@ pub struct ApSnapshot {
     pub sim_share: SimShareState,
     pub clients: Vec<ClientLease>,
     pub radio: RadioDiagnostics,
+    pub wpa3_supported: bool,
+    pub active_dns: Vec<Ipv4Addr>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +84,7 @@ pub async fn run(
     let mut sim_share = SimShareController::new(journal_path);
     let share_flag = Arc::new(AtomicBool::new(false));
     let cell_mtu = Arc::new(AtomicU16::new(0));
+    let dns_servers = Arc::new(Mutex::new(Vec::<Ipv4Addr>::new()));
     let pool = Arc::new(Mutex::new(DhcpPool::new()));
     let (clients_tx, mut clients_rx) = watch::channel(Vec::<ClientLease>::new());
     let mut failures = 0usize;
@@ -88,7 +93,9 @@ pub async fn run(
         if *stop.borrow() {
             break;
         }
-        let cfg = settings_rx.borrow_and_update().clone();
+        let mut cfg = settings_rx.borrow_and_update().clone();
+        let active_dns = cfg.resolve_dns_servers();
+        *dns_servers.lock().unwrap() = active_dns.clone();
         if !cfg.enabled {
             let share_st = sim_share.sync(false, false).await;
             share_flag.store(false, Ordering::Release);
@@ -96,11 +103,14 @@ pub async fn run(
             remove_everything().await;
             pool.lock().unwrap().clear();
             clients_tx.send_replace(Vec::new());
+            let (idle_diag, wpa3_supported) = probe_idle_capabilities().await;
             snapshot_tx.send_replace(ApSnapshot {
                 ap: ApState::Off,
                 sim_share: share_st,
                 clients: Vec::new(),
-                radio: RadioDiagnostics::default(),
+                radio: idle_diag,
+                wpa3_supported,
+                active_dns,
             });
             tokio::select! {
                 r = settings_rx.changed() => { if r.is_err() { break; } }
@@ -115,11 +125,14 @@ pub async fn run(
             cell_mtu.store(0, Ordering::Release);
             pool.lock().unwrap().clear();
             clients_tx.send_replace(Vec::new());
+            let (idle_diag, wpa3_supported) = probe_idle_capabilities().await;
             snapshot_tx.send_replace(ApSnapshot {
                 ap: ApState::Waiting(why.to_owned()),
                 sim_share: share_st,
                 clients: Vec::new(),
-                radio: RadioDiagnostics::default(),
+                radio: idle_diag,
+                wpa3_supported,
+                active_dns,
             });
             tokio::select! {
                 r = settings_rx.changed() => { if r.is_err() { break; } }
@@ -136,6 +149,8 @@ pub async fn run(
             sim_share: share_st,
             clients: Vec::new(),
             radio: RadioDiagnostics::default(),
+            wpa3_supported: false,
+            active_dns: active_dns.clone(),
         });
 
         let mut wait = Duration::from_secs(RETRY_DELAYS[failures.min(RETRY_DELAYS.len() - 1)]);
@@ -147,22 +162,27 @@ pub async fn run(
             break;
         };
         match start_result {
-            Ok((live, sock, channel, freq_mhz, diag)) => {
+            Ok((live, sock, channel, freq_mhz, effective_security, wpa3_supported, diag)) => {
                 let since = Instant::now();
                 let mut cur_share_req = cfg.share_cellular;
                 let mut cur_share = sim_share.sync(cur_share_req, true).await;
                 share_flag.store(cur_share.is_active(), Ordering::Release);
                 cell_mtu.store(if cur_share.is_active() { sim_share.cellular_mtu() } else { 0 }, Ordering::Release);
+                let mut cur_dns = cfg.resolve_dns_servers();
+                *dns_servers.lock().unwrap() = cur_dns.clone();
                 snapshot_tx.send_replace(ApSnapshot {
                     ap: ApState::Ready {
                         ssid: cfg.ssid.clone(),
                         passphrase: cfg.passphrase.clone(),
+                        security: effective_security,
                         channel,
                         frequency_mhz: freq_mhz,
                     },
                     sim_share: cur_share,
                     clients: clients_rx.borrow().clone(),
                     radio: diag,
+                    wpa3_supported,
+                    active_dns: cur_dns.clone(),
                 });
 
                 let dhcp_task = tokio::spawn(dhcp::serve(
@@ -170,6 +190,7 @@ pub async fn run(
                     pool.clone(),
                     share_flag.clone(),
                     cell_mtu.clone(),
+                    dns_servers.clone(),
                     clients_tx.clone(),
                 ));
                 let mut share_tick = tokio::time::interval(Duration::from_secs(5));
@@ -200,9 +221,27 @@ pub async fn run(
                                 break;
                             }
                             let next = settings_rx.borrow_and_update().clone();
-                            if !next.enabled || next.ssid != cfg.ssid || next.passphrase != cfg.passphrase || next.carplay_port != cfg.carplay_port {
-                                tracing::info!("hotspot settings changed; applying immediately");
+                            if !next.enabled
+                                || next.ssid != cfg.ssid
+                                || next.passphrase != cfg.passphrase
+                                || next.security != cfg.security
+                                || next.band != cfg.band
+                                || next.channel != cfg.channel
+                                || next.carplay_port != cfg.carplay_port
+                            {
+                                tracing::info!("hotspot radio settings changed; applying immediately");
                                 break;
+                            }
+                            if next.dns_mode != cfg.dns_mode
+                                || next.dns_primary != cfg.dns_primary
+                                || next.dns_secondary != cfg.dns_secondary
+                            {
+                                cfg.dns_mode = next.dns_mode;
+                                cfg.dns_primary = next.dns_primary.clone();
+                                cfg.dns_secondary = next.dns_secondary.clone();
+                                cur_dns = cfg.resolve_dns_servers();
+                                *dns_servers.lock().unwrap() = cur_dns.clone();
+                                snapshot_tx.send_modify(|s| s.active_dns = cur_dns.clone());
                             }
                             if next.share_cellular != cur_share_req {
                                 cur_share_req = next.share_cellular;
@@ -222,6 +261,12 @@ pub async fn run(
                                 if next_st.is_active() { sim_share.cellular_mtu() } else { 0 },
                                 Ordering::Release,
                             );
+                            let next_dns = cfg.resolve_dns_servers();
+                            if next_dns != cur_dns {
+                                cur_dns = next_dns;
+                                *dns_servers.lock().unwrap() = cur_dns.clone();
+                                snapshot_tx.send_modify(|s| s.active_dns = cur_dns.clone());
+                            }
                             if next_st != cur_share {
                                 cur_share = next_st;
                                 snapshot_tx.send_modify(|s| s.sim_share = cur_share);
@@ -266,6 +311,8 @@ pub async fn run(
                             sim_share: SimShareState::Off,
                             clients: Vec::new(),
                             radio: RadioDiagnostics::default(),
+                            wpa3_supported: false,
+                            active_dns: active_dns.clone(),
                         });
                         tokio::select! {
                             r = settings_rx.changed() => { if r.is_err() { break; } }
@@ -296,11 +343,19 @@ pub async fn run(
                     }
                 }
                 let share_st = sim_share.sync(cfg.share_cellular, false).await;
+                let (idle_diag, wpa3_supported) = probe_idle_capabilities().await;
+                let radio_diag = if err_diag.available_channels_5g.is_empty() && err_diag.available_channels_24g.is_empty() {
+                    idle_diag
+                } else {
+                    err_diag
+                };
                 snapshot_tx.send_replace(ApSnapshot {
                     ap: ApState::Waiting(text),
                     sim_share: share_st,
                     clients: Vec::new(),
-                    radio: err_diag,
+                    radio: radio_diag,
+                    wpa3_supported,
+                    active_dns: active_dns.clone(),
                 });
             }
         }
@@ -321,11 +376,33 @@ pub async fn describe_hardware() -> Result<String, String> {
         return Err("这台车的 Wi-Fi 由独立通信模块管理，暂不支持车机虚拟热点".to_owned());
     }
     let phy = wireless_phy().ok_or("未检测到无线网卡，或车机 Wi-Fi 已关闭")?;
-    let (list, diag) = frequencies(&phy).await.map_err(|e| e.to_string())?;
+    let (list, diag) = frequencies(&phy, WifiBand::Auto, 0).await.map_err(|e| e.to_string())?;
     Ok(format!(
-        "Hotspot supported=true phy={phy} iface={SOFTAP_IFACE} concurrent_channels={} station_dfs={} frequencies_mhz={list:?} subnet={SOFTAP_IPV4}/24",
-        diag.concurrent_channels, diag.station_is_dfs
+        "Hotspot supported=true phy={phy} iface={SOFTAP_IFACE} concurrent_channels={} station_dfs={} channels_5g={:?} channels_24g={:?} frequencies_mhz={list:?} subnet={SOFTAP_IPV4}/24",
+        diag.concurrent_channels, diag.station_is_dfs, diag.available_channels_5g, diag.available_channels_24g
     ))
+}
+
+async fn probe_idle_capabilities() -> (RadioDiagnostics, bool) {
+    let diag = if let Some(phy) = wireless_phy() {
+        let station = run_cmd("iw", &["dev", STATION_IFACE, "link"]).await.unwrap_or_default();
+        let info = run_cmd("iw", &["phy", &phy, "info"]).await.unwrap_or_default();
+        if !info.is_empty() {
+            radio::diagnose(&station, &info)
+        } else {
+            RadioDiagnostics::default()
+        }
+    } else {
+        RadioDiagnostics::default()
+    };
+    let wpa3 = if let Ok(bus) = supplicant::system_bus().await
+        && let Ok(Some(owner)) = supplicant::owner(&bus).await
+    {
+        supplicant::supports_sae(&bus, &owner).await
+    } else {
+        false
+    };
+    (diag, wpa3)
 }
 
 struct LiveAp {
@@ -354,23 +431,32 @@ impl LiveAp {
 
 async fn start_ap(
     cfg: &HotspotSettings,
-) -> Result<(LiveAp, tokio::net::UdpSocket, u8, u32, RadioDiagnostics), StartError> {
+) -> Result<(LiveAp, tokio::net::UdpSocket, u8, u32, WifiSecurity, bool, RadioDiagnostics), StartError> {
     if Path::new("/sys/bus/platform/devices/TCU0001:00").exists() {
         return Err(StartError::Unsupported("这台车的 Wi-Fi 由独立通信模块管理，暂不支持车机虚拟热点"));
     }
     let phy = wireless_phy().ok_or(StartError::WifiOff)?;
     let bus = supplicant::system_bus().await?;
     let owner = supplicant::owner(&bus).await?.ok_or(StartError::WifiOff)?;
+    let wpa3_supported = supplicant::supports_sae(&bus, &owner).await;
+    let effective_security = if cfg.security == WifiSecurity::Wpa3 && !wpa3_supported {
+        tracing::warn!("wpa_supplicant on this car lacks SAE/WPA3; falling back to WPA2-PMF");
+        WifiSecurity::Wpa2Pmf
+    } else {
+        cfg.security
+    };
     remove_everything().await;
 
-    let (candidates, diag) = frequencies(&phy).await?;
+    let (candidates, diag) = frequencies(&phy, cfg.band, cfg.channel).await?;
     install_input_firewall(cfg.carplay_port)
         .await
         .map_err(StartError::Failed)?;
     let mut last = StartError::NoChannel(diag.clone());
     for freq in candidates {
-        match start_on(cfg, &bus, &owner, &phy, freq).await {
-            Ok((live, sock, channel, actual_freq)) => return Ok((live, sock, channel, actual_freq, diag)),
+        match start_on(cfg, effective_security, &bus, &owner, &phy, freq).await {
+            Ok((live, sock, channel, actual_freq)) => {
+                return Ok((live, sock, channel, actual_freq, effective_security, wpa3_supported, diag));
+            }
             Err(e) => {
                 tracing::warn!("no hotspot on {freq} MHz: {e}");
                 remove_interface(Some(&bus)).await;
@@ -382,7 +468,7 @@ async fn start_ap(
     Err(last)
 }
 
-async fn frequencies(phy: &str) -> Result<(Vec<u32>, RadioDiagnostics), StartError> {
+async fn frequencies(phy: &str, band: WifiBand, preferred_channel: u8) -> Result<(Vec<u32>, RadioDiagnostics), StartError> {
     let station = run_cmd("iw", &["dev", STATION_IFACE, "link"])
         .await
         .map_err(StartError::Failed)?;
@@ -390,7 +476,7 @@ async fn frequencies(phy: &str) -> Result<(Vec<u32>, RadioDiagnostics), StartErr
         .await
         .map_err(StartError::Failed)?;
     let diag = radio::diagnose(&station, &info);
-    let list = radio::plan(&station, &info).map_err(|e| match e {
+    let list = radio::plan_with_prefs(&station, &info, band, preferred_channel).map_err(|e| match e {
         radio::PlanError::NoConcurrency => StartError::Unsupported("这台车的 Wi-Fi 芯片不支持同时开启热点"),
         radio::PlanError::NoChannel => StartError::NoChannel(diag.clone()),
     })?;
@@ -399,6 +485,7 @@ async fn frequencies(phy: &str) -> Result<(Vec<u32>, RadioDiagnostics), StartErr
 
 async fn start_on(
     cfg: &HotspotSettings,
+    effective_security: WifiSecurity,
     bus: &Connection,
     owner: &str,
     phy: &str,
@@ -434,6 +521,7 @@ async fn start_on(
         &cfg.ssid,
         &cfg.passphrase,
         frequency,
+        effective_security,
     )
     .await?;
     let deadline = Instant::now() + RADIO_TIMEOUT;

@@ -464,7 +464,7 @@ pub fn snapshot(core: &Core) -> Value {
     let gear = car.live_gear(now);
     let parked = car.is_parked(now);
     let driving = car.is_driving();
-    let light = car.day_mode.unwrap_or_else(|| core.is_light());
+    let light = car.day_mode.unwrap_or(false);
     let display_on = effective_display_on(&car);
     let rhd = car.extended.get("right_hand_drive").and_then(Value::as_bool).unwrap_or(false);
     let blind_spot = car.extended.get("blind_spot_showing").and_then(Value::as_bool).unwrap_or(false);

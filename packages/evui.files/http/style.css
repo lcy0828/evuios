@@ -48,10 +48,10 @@ button:disabled { opacity: .38; cursor: default; }
 #split i { width: 5px; height: 56px; border-radius: 9px; background: var(--evui-border); }
 #split::after { content: ""; position: absolute; inset: 0 -14px; }
 body:has(#stop:not([hidden])) #keys { display: none; }
-#stop { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: var(--evui-bg); }
-.say { display: grid; justify-items: center; gap: 12px; max-width: 620px; padding: 24px; text-align: center; color: var(--evui-muted); }
-.say h1 { color: var(--evui-text); font-size: 22px; font-weight: 600; }
-.say .buttons { margin-top: 12px; }
+#stop { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px; background: var(--evui-bg); }
+.say { display: grid; justify-items: center; gap: 12px; max-width: 560px; width: 100%; padding: 28px 32px; text-align: center; color: var(--evui-muted); }
+.say h1 { color: var(--evui-text); font-size: 22px; font-weight: 700; }
+.say .buttons { margin-top: 8px; }
 .say .d { width: 76px; height: 76px; }
 /* 图标在正中间，和左右换一个的按钮在一条线上，播放条在它们下面。 */
 .say audio { position: absolute; top: min(50% + 60px, 100% - 66px); width: min(440px, 80cqw); }

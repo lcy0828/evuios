@@ -28,6 +28,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocator-api2"
+version = "0.2.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -157,6 +163,15 @@ name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
+
+[[package]]
+name = "core_maths"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "cpufeatures"
@@ -298,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "evpkg-cli"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "base64",
  "evpkg-spec",
@@ -318,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "evpkg-spec"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -333,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-api"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "evpkg-spec",
  "serde",
@@ -342,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-apps"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "evpkg-spec",
  "evuios-scanner",
@@ -357,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-daemon"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "base64",
  "bytes",
@@ -371,6 +386,7 @@ dependencies = [
  "evuios-store",
  "evuios-vehicle",
  "flate2",
+ "fontdue",
  "getrandom 0.2.17",
  "hex",
  "libc",
@@ -393,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-plugin-host"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "base64",
  "getrandom 0.2.17",
@@ -406,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-policy"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "evpkg-spec",
  "evuios-api",
@@ -415,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-scanner"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "evpkg-spec",
  "evuios-api",
@@ -429,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-store"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "evpkg-spec",
  "libc",
@@ -440,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "evuios-vehicle"
-version = "0.2.4"
+version = "0.2.6"
 dependencies = [
  "evpkg-spec",
  "evuios-api",
@@ -556,6 +572,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
+name = "fontdue"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e796cb6894e6418daacea84b28dd4f98d3b32c74d5bb452ba1ecfbf5ad8e84ca"
+dependencies = [
+ "hashbrown 0.15.5",
+ "ttf-parser",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -624,6 +650,8 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash",
 ]
 
@@ -1450,6 +1478,15 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+dependencies = [
+ "core_maths",
 ]
 
 [[package]]

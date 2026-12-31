@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "evui-hotspot"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "getrandom 0.2.17",

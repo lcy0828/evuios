@@ -84,11 +84,12 @@ fn encode(side: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The car shows an icon as large as it is and leaves the space around it to the picture: its own fill the
-/// middle 82 of 160 points. One that goes to the edges is twice as large as all the others.
-const SIDE: usize = 160;
-const FILLED: usize = 82;
-const CORNER: f32 = 18.0;
+/// Tesla V12 (2026.26+) native app-drawer icons (`icon_apple_music.png`, `tesla.vohico`, `tesla.fsd`)
+/// use a 180×180 RGBA canvas with the visible glyph centered at ~84–88 px (47–49%), leaving generous
+/// transparent padding around it. A 160×160 or full-bleed PNG gets scaled up and looks oversized.
+const SIDE: usize = 180;
+const FILLED: usize = 84;
+const CORNER: f32 = 19.0;
 
 /// The picture of an app, which may be any PNG, made to look like the car's own icons.
 fn for_the_drawer(own: &[u8]) -> Option<Vec<u8>> {
@@ -157,38 +158,34 @@ fn for_the_drawer(own: &[u8]) -> Option<Vec<u8>> {
     encode(SIDE as u32, &out)
 }
 
-/// Generate a crisp 160×160 rounded-squircle RGBA PNG icon without external image dependencies.
+/// Generate a crisp 180×180 rounded-squircle RGBA PNG icon matching Tesla's native 84×84 optical fill.
 fn render_squircle_icon_png(rgb: (u8, u8, u8)) -> Vec<u8> {
-    const W: u32 = 160;
-    const H: u32 = 160;
-    let mut raw = Vec::with_capacity((H * W * 4) as usize);
+    const W: u32 = SIDE as u32;
+    let center = (SIDE as f32 - 1.0) / 2.0; // 89.5
+    let half = FILLED as f32 / 2.0; // 42.0
+    let inner = half - CORNER; // 23.0
+    let mut raw = Vec::with_capacity(SIDE * SIDE * 4);
 
-    for y in 0..H {
-        for x in 0..W {
-            let dx = ((x as f32 - 79.5).abs() - 46.0).max(0.0);
-            let dy = ((y as f32 - 79.5).abs() - 46.0).max(0.0);
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist > 28.0 {
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let ox = ((x as f32 - center).abs() - inner).max(0.0);
+            let oy = ((y as f32 - center).abs() - inner).max(0.0);
+            let dist = ox.hypot(oy);
+            let alpha_cov = (CORNER + 0.5 - dist).clamp(0.0, 1.0);
+            if alpha_cov <= 0.0 {
                 raw.extend_from_slice(&[0, 0, 0, 0]);
             } else {
-                // Clean inner white geometric emblem
-                let cx = (x as f32 - 79.5).abs();
-                let cy = (y as f32 - 79.5).abs();
-                let ring = ((cx * cx + cy * cy).sqrt() - 26.0).abs() < 5.5
-                    || (cx < 7.0 && cy < 7.0);
+                let cx = (x as f32 - center).abs();
+                let cy = (y as f32 - center).abs();
+                let ring = (cx.hypot(cy) - 16.0).abs() < 3.4 || (cx < 4.5 && cy < 4.5);
                 if ring {
-                    raw.extend_from_slice(&[246, 248, 252, 255]);
+                    raw.extend_from_slice(&[246, 248, 252, (alpha_cov * 255.0).round() as u8]);
                 } else {
-                    let t = (y as f32) / (H as f32);
-                    let r = ((rgb.0 as f32) * (1.08 - 0.25 * t)).clamp(0.0, 255.0) as u8;
-                    let g = ((rgb.1 as f32) * (1.08 - 0.25 * t)).clamp(0.0, 255.0) as u8;
-                    let b = ((rgb.2 as f32) * (1.08 - 0.25 * t)).clamp(0.0, 255.0) as u8;
-                    let a = if dist < 26.5 {
-                        255
-                    } else {
-                        ((28.0 - dist) / 1.5 * 255.0) as u8
-                    };
-                    raw.extend_from_slice(&[r, g, b, a]);
+                    let t = ((y as f32 - (center - half)) / FILLED as f32).clamp(0.0, 1.0);
+                    let r = ((rgb.0 as f32) * (1.08 - 0.24 * t)).clamp(0.0, 255.0) as u8;
+                    let g = ((rgb.1 as f32) * (1.08 - 0.24 * t)).clamp(0.0, 255.0) as u8;
+                    let b = ((rgb.2 as f32) * (1.08 - 0.24 * t)).clamp(0.0, 255.0) as u8;
+                    raw.extend_from_slice(&[r, g, b, (alpha_cov * 255.0).round() as u8]);
                 }
             }
         }
@@ -231,18 +228,57 @@ struct Icon<'a> {
     png: Vec<u8>,
 }
 
-/// The car takes the file for one byte per letter before it reads it, so anything but plain ASCII comes out
-/// as nonsense. Written as an escape, the same letter goes through.
-fn ascii_json(v: &serde_json::Value) -> String {
-    let mut out = String::new();
-    for c in serde_json::to_string_pretty(v).unwrap_or_default().chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            c.encode_utf16(&mut [0; 2]).iter().for_each(|u| out.push_str(&format!("\\u{u:04x}")));
+/// Pure-ASCII fallback title for `webapp.json`.
+///
+/// Tesla's QtCar reads `webapp.json` as Latin-1/ASCII and loads localized UTF-8 titles from
+/// `webappLocData_zh-CN.json` (matching native Chinese apps such as `tesla.vohico` and
+/// `tesla.cncustomerboarding`). Putting Chinese or `\uXXXX` directly in `webapp.json` without
+/// `webappLocData_zh-CN.json` causes garbled text in the car's app drawer.
+fn ascii_fallback_title(icon_id: &str, title: &str) -> String {
+    match icon_id {
+        "evui.connect" => return "EVUI Connect".into(),
+        "evui.sentry-viewer" => return "Sentry Viewer".into(),
+        "evui.hotspot" => return "Car Hotspot".into(),
+        "evui.files" => return "Evui Files".into(),
+        "evui.remote" => return "Evui Remote".into(),
+        "evui.store" => return "Evui Store".into(),
+        "evui.automation" => return "Automation".into(),
+        "evui.trips" => return "Trips".into(),
+        _ => {}
+    }
+    let clean: String = title
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !clean.is_empty() {
+        clean
+    } else {
+        let slug = icon_id.rsplit('.').next().unwrap_or("App").replace('-', " ");
+        let mut chars = slug.chars();
+        match chars.next() {
+            Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+            None => "EvuiOS App".into(),
         }
     }
-    out
+}
+
+/// Standard UTF-8 `webappLocData_<locale>.json` matching Tesla's native CN web-apps.
+fn loc_json(icon_id: &str, title: &str) -> String {
+    serde_json::to_string_pretty(&json!({ icon_id: { "title": title } })).unwrap_or_default()
+}
+
+/// Check that a PNG file on disk matches our current 180×180 drawer canvas size.
+fn png_matches_drawer_size(path: &Path) -> bool {
+    let Ok(hdr) = fs::read(path) else { return false };
+    if hdr.len() < 24 || !hdr.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let w = u32::from_be_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
+    let h = u32::from_be_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]);
+    w == SIDE as u32 && h == SIDE as u32
 }
 
 /// The address ends up inside double quotes in a shell script.
@@ -252,8 +288,9 @@ fn shell_safe(url: &str) -> String {
 
 fn write(i: &Icon<'_>, roots: &[&Path]) {
     let url = shell_safe(i.url);
+    let ascii_title = ascii_fallback_title(i.id, i.title);
     let webapp = json!({ i.id: {
-        "title": i.title, "url": url, "platforms": ["ice", "infoz", "krk2e"], "useBrowserDeepLink": false,
+        "title": ascii_title, "url": url, "platforms": ["ice", "infoz", "krk2e"], "useBrowserDeepLink": false,
         // From an app the owner can get to any website. What the app itself may do there is decided elsewhere.
         "allowedUrls": ["^https?://.*"],
         "showLoading": false, "iconImage": "./icon.png", "buttonImage": "", "showInLauncher": true,
@@ -262,7 +299,9 @@ fn write(i: &Icon<'_>, roots: &[&Path]) {
         "isBackgroundMainlyDark": true, "appWindowBackgroundColorDefinition": "#111215 #111215 #111215",
         "verticalOffsetForTopAppWindowBar": 60, "allowedWithBaseConnectivity": true, "zoom": {"default": 0.0}
     }});
-    let webapp = ascii_json(&webapp);
+    let webapp = serde_json::to_string_pretty(&webapp).unwrap_or_default();
+    let zh_loc = loc_json(i.id, i.title);
+    let en_loc = loc_json(i.id, &ascii_title);
     let drawer = for_the_drawer(&i.png);
     let config = format!(
         "#!/bin/bash\n\
@@ -296,6 +335,10 @@ fn write(i: &Icon<'_>, roots: &[&Path]) {
                 .clone()
                 .unwrap_or_else(|| render_squircle_icon_png((59, 130, 246)));
             let _ = fs::write(dir.join("webapp.json"), &webapp);
+            for loc in ["webappLocData_zh-CN.json", "webappLocData_zh-HK.json", "webappLocData_zh-TW.json", "webappLocData_zh-US.json"] {
+                let _ = fs::write(dir.join(loc), &zh_loc);
+            }
+            let _ = fs::write(dir.join("webappLocData_en.json"), &en_loc);
             let _ = fs::write(dir.join("config"), &config);
             let _ = fs::write(dir.join("websocket.json"), ws);
             let _ = fs::write(dir.join("icon.png"), &drawer_png);
@@ -511,7 +554,10 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
                 let port_needle = format!("127.0.0.1:{port}");
                 let port_ok = port == 49600
                     || fs::read_to_string(dst.join("webapp.json")).is_ok_and(|s| s.contains(&port_needle));
-                if !icon_files_intact(&dst, false) || !port_ok {
+                let hub_icon_ok = fs::read(hub_src.join("icon.png"))
+                    .ok()
+                    .is_none_or(|src_b| fs::read(dst.join("icon.png")).ok().as_ref() == Some(&src_b));
+                if !icon_files_intact(&dst, false) || !port_ok || !hub_icon_ok {
                     if copy_tree(&hub_src, &dst).is_ok() {
                         if port != 49600 {
                             for rel in ["config", "webapp.json", "http/index.html"] {
@@ -576,14 +622,18 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
                 foreign = true;
                 continue;
             }
-            let title_ok = fs::read_to_string(dir.join("webapp.json"))
+            let title_ok = fs::read_to_string(dir.join("webappLocData_zh-CN.json"))
                 .ok()
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
                 .and_then(|v| v.get(&icon_id)?.get("title")?.as_str().map(|t| t == expected_title))
-                .unwrap_or(false);
-            let icon_ok = fs::read(dir.join("store_icon.png"))
-                .map(|b| b == expected_src_png)
-                .unwrap_or(false);
+                .unwrap_or(false)
+                && fs::read_to_string(dir.join("webapp.json"))
+                    .ok()
+                    .is_some_and(|s| s.is_ascii() && !s.contains("\\u"));
+            let icon_ok = png_matches_drawer_size(&dir.join("icon.png"))
+                && fs::read(dir.join("store_icon.png"))
+                    .map(|b| b == expected_src_png)
+                    .unwrap_or(false);
             if !icon_files_intact(&dir, true) || !title_ok || !icon_ok {
                 need_repair.push(*root);
             }
@@ -627,7 +677,12 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
                     foreign = true;
                     continue;
                 }
-                if !icon_files_intact(&dir, true) {
+                let loc_ok = fs::read_to_string(dir.join("webappLocData_zh-CN.json"))
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| v.get(&icon_id)?.get("title")?.as_str().map(|t| t == s.title))
+                    .unwrap_or(false);
+                if !icon_files_intact(&dir, true) || !loc_ok || !png_matches_drawer_size(&dir.join("icon.png")) {
                     need_repair.push(*root);
                 }
             }
@@ -700,8 +755,11 @@ mod tests {
         let m = Manifest::parse(m.to_string().as_bytes()).unwrap();
         put_app_in(&m, &tmp, 49600, &roots);
         let v: serde_json::Value = serde_json::from_slice(&fs::read(tmp.join("evui.trips/webapp.json")).unwrap()).unwrap();
-        assert_eq!(v["evui.trips"]["title"], "行程");
-        assert!(fs::read(tmp.join("evui.trips/webapp.json")).unwrap().is_ascii());
+        assert_eq!(v["evui.trips"]["title"], "Trips");
+        let raw_webapp = fs::read_to_string(tmp.join("evui.trips/webapp.json")).unwrap();
+        assert!(raw_webapp.is_ascii() && !raw_webapp.contains("\\u"));
+        let loc_zh: serde_json::Value = serde_json::from_slice(&fs::read(tmp.join("evui.trips/webappLocData_zh-CN.json")).unwrap()).unwrap();
+        assert_eq!(loc_zh["evui.trips"]["title"], "行程");
         assert_eq!(v["evui.trips"]["url"], "http://127.0.0.1:49600/open/evui.trips");
 
         let s = Shortcut { id: "x".into(), title: "站点".into(), url: "https://a.com/".into(), color: "#112233".into(), driving: DrivingRule::ParkOnly };
@@ -727,8 +785,8 @@ mod tests {
         let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
         let mut raw = vec![0; r.output_buffer_size().unwrap()];
         let i = r.next_frame(&mut raw).unwrap();
-        assert_eq!((i.width, i.height, i.color_type), (160, 160, png::ColorType::Rgba));
-        let all: Vec<_> = (0..160 * 160).filter(|p| raw[p * 4 + 3] > 24).map(|p| (p % 160, p / 160)).collect();
+        assert_eq!((i.width, i.height, i.color_type), (SIDE as u32, SIDE as u32, png::ColorType::Rgba));
+        let all: Vec<_> = (0..SIDE * SIDE).filter(|p| raw[p * 4 + 3] > 24).map(|p| (p % SIDE, p / SIDE)).collect();
         let x = || all.iter().map(|p| p.0);
         let y = || all.iter().map(|p| p.1);
         [x().min().unwrap(), x().max().unwrap(), y().min().unwrap(), y().max().unwrap()]
@@ -736,7 +794,8 @@ mod tests {
 
     #[test]
     fn every_icon_is_as_large_as_the_cars_own() {
-        let full = [39, 120, 39, 120];
+        let full = [48, 131, 48, 131];
+        assert_eq!(seen(&render_squircle_icon_png((1, 2, 3))), full);
         assert_eq!(seen(&for_the_drawer(&render_squircle_icon_png((1, 2, 3))).unwrap()), full);
         // To the edges, without any see-through part, much smaller than the car's.
         let mut small = Vec::new();

@@ -482,6 +482,16 @@ async fn system_origin(s: &mut TcpStream, req: &Request, core: &Arc<Core>, way: 
         return not_found(s).await;
     }
     if req.is_get()
+        && let Some(slot) = path.strip_prefix("/appearance/custom/")
+    {
+        let c = core.clone();
+        let slot_owned = slot.to_owned();
+        if let Ok(Some((mime, bytes))) = tokio::task::spawn_blocking(move || crate::car_skin::read_custom_asset(&c, &slot_owned)).await {
+            return http::send(s, "200 OK", &mime, "Cache-Control: private, no-cache\r\n", &bytes).await;
+        }
+        return not_found(s).await;
+    }
+    if req.is_get()
         && let Some(rest) = path.strip_prefix("/appearance/pkg/")
         && let Some((app_id, rel)) = rest.split_once('/')
     {
@@ -498,9 +508,10 @@ async fn system_origin(s: &mut TcpStream, req: &Request, core: &Arc<Core>, way: 
     }
     let mut parts = path.trim_start_matches('/').splitn(3, '/');
     match (parts.next().unwrap_or(""), parts.next(), parts.next()) {
-        ("" | "index.html" | "settings", None | Some(""), _) => shell::desk(s, core, in_car).await,
+        ("" | "index.html" | "settings" | "theme", None | Some(""), _) => shell::desk(s, core, in_car).await,
         ("ui", Some("home"), None) => shell::home(s, core, in_car).await,
         ("ui", Some("settings"), None) => shell::settings(s, core, in_car).await,
+        ("ui", Some("theme"), None) => shell::theme(s, core, in_car).await,
         ("open", Some(id), None | Some("")) => shell::open_app(s, core, id, in_car).await,
         ("go", Some(app), Some(id)) => shell::go(s, core, app, id, in_car).await,
         ("icon", Some(id), None) => shell::icon(s, req, core, id).await,

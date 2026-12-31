@@ -424,7 +424,7 @@ async fn serve_client(
                                         let t = c
                                             .bluetooth
                                             .cached_topology()
-                                            .unwrap_or_else(|| crate::bluetooth::BtTopology::default());
+                                            .unwrap_or_default();
                                         (r, t)
                                     }
                                     None => (

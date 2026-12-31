@@ -1,10 +1,10 @@
 {
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.theme-cyber",
-  "name": "赛博赛道 · 3D 车模与涂装套装",
-  "version": "1.0.0",
+  "name": "赛博赛道 · 主题与涂装套装",
+  "version": "1.0.2",
   "author": "EvuiOS",
-  "summary": "含焕新 Performance 3D 车模、赛道拉花车衣、16:10 机甲壁纸、双音和弦锁车音与能量条预设",
+  "summary": "暗夜霓虹配色、16:10 赛道壁纸、原车 U 盘拉花车衣、双音和弦锁车音与顶部功率能量条预设",
   "icon": "icon.svg",
   "category": "外观套装",
   "platform": { "api": 1 },
@@ -26,14 +26,7 @@
     "dim_percent": 40,
     "car_wrap": {
       "wrap_png": "assets/wrap.png",
-      "plate_png": "assets/plate.png",
-      "base_color": "#1e293b",
-      "wheel_style": "uberturbine",
       "badge": "赛道涂装"
-    },
-    "car_model": {
-      "kind": "oem_variant",
-      "variant": "model_3_highland_perf"
     },
     "sounds": {
       "lock_chime": "assets/lock_chime.wav"
@@ -45,7 +38,7 @@
     }
   },
   "store": {
-    "description": "官方零代码、零权限声明式外观示范套装。安装后可在「设置 → 外观与定制」整套一键启用，也可以自由混搭单独启用其中的 3D Performance 尾翼车模、赛道拉花车衣、机甲暗夜壁纸、双音电子锁车音或顶部动态功率能量条。\n\n所有资源均经过二进制校验与内存无损挂载，绝不改动原车只读系统分区，随时可一键开启「进店纯净原厂模式」恢复原车素颜。",
-    "changelog": "首发赛博赛道全套主题：含 Performance 3D 车型映射、赛道双色拉花 UV 车衣、16:10 桌面壁纸与和弦锁车音效"
+    "description": "官方零代码、零权限声明式外观套装。安装后可在桌面打开「主题商店」整套一键启用，也可在自由混搭台实时预览暗夜赛道配色、机甲桌面壁纸、U 盘涂装车衣 PNG（在原车玩具箱涂装车间选用）、双音电子锁车音 WAV 或顶部动态功率能量条。\n\n所有部件均自动留存历史快照，支持一键回到出厂默认或开启「进店纯净原厂模式」无损还原。",
+    "changelog": "移除不可生效的 3D 车模占位项，专注 100% 实车真实生效的暗夜配色、壁纸、U 盘涂装车衣、锁车音效与功率能量条预设"
   }
 }

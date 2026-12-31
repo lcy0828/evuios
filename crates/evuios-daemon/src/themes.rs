@@ -33,9 +33,71 @@ pub struct BuiltinStyleSpec {
 pub fn builtin_style_specs() -> Vec<BuiltinStyleSpec> {
     vec![
         BuiltinStyleSpec {
+            id: "theme.hyperos",
+            name: "晨雾银",
+            summary: "日间默认 · 柔雾银浅底、通透白卡与圆润胶囊",
+            style_badge: "日间默认",
+            preview_wallpaper: "linear-gradient(145deg, #e8edf5 0%, #f1f4f9 100%)",
+            tokens: ThemeTokens {
+                is_light: true,
+                bg: "#eaeef5".into(),
+                surface: "rgba(255, 255, 255, 0.90)".into(),
+                card: "rgba(255, 255, 255, 0.94)".into(),
+                card_active: "#dfe6f1".into(),
+                border: "rgba(15, 23, 42, 0.08)".into(),
+                text: "#0f172a".into(),
+                muted: "#5b6b82".into(),
+                primary: "#0066ff".into(),
+                radius_card: "22px".into(),
+                radius_btn: "999px".into(),
+            },
+            extra_css: r#"
+html, body {
+  background-image:
+    radial-gradient(ellipse 75% 45% at 14% 0%, rgba(0, 102, 255, 0.08), transparent 60%),
+    radial-gradient(ellipse 65% 45% at 88% 100%, rgba(56, 189, 248, 0.09), transparent 58%),
+    linear-gradient(160deg, #e8eef7 0%, #f3f6fb 54%, #e9eff7 100%);
+}
+.evui-card, .evui-list, .dash-card {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+"#,
+        },
+        BuiltinStyleSpec {
+            id: "theme.hyperos-dark",
+            name: "星夜蓝",
+            summary: "夜间配套 · 深空星夜毛玻璃与柔光胶囊，不刺眼",
+            style_badge: "夜间配套",
+            preview_wallpaper: "linear-gradient(145deg, #0c111b 0%, #152034 100%)",
+            tokens: ThemeTokens {
+                is_light: false,
+                bg: "#0c111b".into(),
+                surface: "rgba(18, 25, 38, 0.90)".into(),
+                card: "rgba(25, 34, 50, 0.88)".into(),
+                card_active: "#243147".into(),
+                border: "rgba(255, 255, 255, 0.09)".into(),
+                text: "#f1f5fb".into(),
+                muted: "#93a4be".into(),
+                primary: "#3b8bff".into(),
+                radius_card: "22px".into(),
+                radius_btn: "999px".into(),
+            },
+            extra_css: r#"
+html, body {
+  background-image:
+    radial-gradient(ellipse 75% 45% at 14% 0%, rgba(59, 139, 255, 0.16), transparent 58%),
+    radial-gradient(ellipse 65% 45% at 88% 100%, rgba(14, 165, 233, 0.11), transparent 56%),
+    linear-gradient(160deg, #0b1019 0%, #111827 56%, #0b1019 100%);
+}
+.evui-card, .evui-list, .dash-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 10px 28px rgba(0, 0, 0, 0.30);
+}
+"#,
+        },
+        BuiltinStyleSpec {
             id: "theme.v12-daylight",
-            name: "极昼纯白",
-            summary: "白色卡片、浅灰底，白天看得清",
+            name: "极昼白",
+            summary: "利落白卡与浅灰底，强光下清晰易读",
             style_badge: "纯净浅色",
             preview_wallpaper: "#f3f5f8",
             tokens: ThemeTokens {
@@ -59,8 +121,8 @@ pub fn builtin_style_specs() -> Vec<BuiltinStyleSpec> {
         },
         BuiltinStyleSpec {
             id: "theme.v12-obsidian",
-            name: "原厂曜石黑",
-            summary: "接近原厂的深灰底，夜间不刺眼",
+            name: "曜石黑",
+            summary: "贴近原厂中控的深灰底，沉稳护眼",
             style_badge: "原厂深色",
             preview_wallpaper: "#111215",
             tokens: ThemeTokens {
@@ -80,8 +142,8 @@ pub fn builtin_style_specs() -> Vec<BuiltinStyleSpec> {
         },
         BuiltinStyleSpec {
             id: "theme.evui-projection",
-            name: "EVUI 深空蓝",
-            summary: "和 EVUI 互联一致的深蓝底",
+            name: "深空蓝",
+            summary: "深海蓝暗底，科技感强",
             style_badge: "深邃科技",
             preview_wallpaper: "linear-gradient(145deg, #0b111e 0%, #101a2e 100%)",
             tokens: ThemeTokens {
@@ -107,37 +169,9 @@ html, body {
 "#,
         },
         BuiltinStyleSpec {
-            id: "theme.hyperos",
-            name: "澎湃雾银胶囊",
-            summary: "浅灰底，圆角胶囊按钮",
-            style_badge: "柔雾胶囊",
-            preview_wallpaper: "linear-gradient(145deg, #e8edf5 0%, #f1f4f9 100%)",
-            tokens: ThemeTokens {
-                is_light: true,
-                bg: "#eaeef5".into(),
-                surface: "rgba(255, 255, 255, 0.92)".into(),
-                card: "rgba(255, 255, 255, 0.95)".into(),
-                card_active: "#ffffff".into(),
-                border: "rgba(15, 23, 42, 0.06)".into(),
-                text: "#111827".into(),
-                muted: "#64748b".into(),
-                primary: "#0066ff".into(),
-                radius_card: "22px".into(),
-                radius_btn: "999px".into(),
-            },
-            extra_css: r#"
-html, body {
-  background-image: linear-gradient(160deg, #e7edf6 0%, #f2f5fa 55%, #e9eef6 100%);
-}
-.evui-card, .evui-list {
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);
-}
-"#,
-        },
-        BuiltinStyleSpec {
             id: "theme.carplay",
-            name: "CarPlay 深色毛玻璃",
-            summary: "深色半透明卡片，大圆角",
+            name: "极光玻璃",
+            summary: "深色通透毛玻璃与流光渐变，大圆角",
             style_badge: "深色毛玻璃",
             preview_wallpaper: "linear-gradient(145deg, #15192b 0%, #1d2036 55%, #131726 100%)",
             tokens: ThemeTokens {
@@ -167,8 +201,8 @@ html, body {
         },
         BuiltinStyleSpec {
             id: "theme.banyan-sand",
-            name: "温润暖砂白",
-            summary: "暖白底，傍晚看着更柔和",
+            name: "暖砂白",
+            summary: "柔和暖白底色，傍晚与长途驾驶更护眼",
             style_badge: "护眼暖白",
             preview_wallpaper: "#f3efe8",
             tokens: ThemeTokens {
@@ -227,12 +261,12 @@ pub fn list(core: &Core) -> Vec<ThemeCatalogItem> {
     out
 }
 
-/// Returns the theme ID currently in effect (honoring user-chosen light themes during daytime).
+/// Returns the theme ID currently in effect (supporting paired day/night switching).
 pub fn effective_id(core: &Core) -> String {
     let (theme, follow) = core.settings.read(|s| (s.theme.clone(), s.theme_follows_day_night));
     let car = core.vehicle.snapshot();
-    let day = car.is_fresh(Instant::now()) && car.day_mode == Some(true);
-    let (_, _, id) = pick_with_id(&theme, follow && day, |id| core.apps.manifest(id).and_then(|m| m.theme));
+    let car_day_mode = if follow && car.is_fresh(Instant::now()) { car.day_mode } else { None };
+    let (_, _, id) = pick_with_id(&theme, car_day_mode, |id| core.apps.manifest(id).and_then(|m| m.theme));
     id
 }
 
@@ -240,8 +274,8 @@ pub fn effective_id(core: &Core) -> String {
 pub fn effective(core: &Core) -> (ThemeTokens, &'static str) {
     let (theme, follow, app_cfg) = core.settings.read(|s| (s.theme.clone(), s.theme_follows_day_night, s.appearance.clone()));
     let car = core.vehicle.snapshot();
-    let day = car.is_fresh(Instant::now()) && car.day_mode == Some(true);
-    let (mut tokens, extra) = pick(&theme, follow && day, |id| core.apps.manifest(id).and_then(|m| m.theme));
+    let car_day_mode = if follow && car.is_fresh(Instant::now()) { car.day_mode } else { None };
+    let (mut tokens, extra, _) = pick_with_id(&theme, car_day_mode, |id| core.apps.manifest(id).and_then(|m| m.theme));
     if let Some(hex) = &app_cfg.accent_override
         && hex.len() == 7
         && hex.starts_with('#')
@@ -295,29 +329,46 @@ fn apply_card_opacity(color: &str, pct: u8) -> Option<String> {
     None
 }
 
-fn pick(theme: &str, day: bool, installed: impl Fn(&str) -> Option<ThemeTokens>) -> (ThemeTokens, &'static str) {
-    let (tokens, extra, _) = pick_with_id(theme, day, installed);
-    (tokens, extra)
-}
-
-fn pick_with_id(theme: &str, day: bool, installed: impl Fn(&str) -> Option<ThemeTokens>) -> (ThemeTokens, &'static str, String) {
+fn pick_with_id(
+    theme: &str,
+    car_day_mode: Option<bool>,
+    installed: impl Fn(&str) -> Option<ThemeTokens>,
+) -> (ThemeTokens, &'static str, String) {
     let chosen_is_light = builtin_style_specs()
         .iter()
         .find(|s| s.id == theme)
         .map(|s| s.tokens.is_light)
         .or_else(|| installed(theme).filter(ThemeTokens::is_safe_css).map(|t| t.is_light))
         .unwrap_or(false);
-    // Keep the owner's chosen light theme (e.g. HyperOS / Banyan Sand) during daytime instead of forcing V12 Daylight.
-    let id = if day && !chosen_is_light { "theme.v12-daylight" } else { theme };
+    let id = match car_day_mode {
+        Some(true) if !chosen_is_light => {
+            if theme == "theme.hyperos-dark" {
+                "theme.hyperos"
+            } else {
+                "theme.v12-daylight"
+            }
+        }
+        Some(false) if chosen_is_light => {
+            if theme == "theme.hyperos" {
+                "theme.hyperos-dark"
+            } else {
+                "theme.v12-obsidian"
+            }
+        }
+        _ => theme,
+    };
     if let Some(s) = builtin_style_specs().into_iter().find(|s| s.id == id) {
         return (s.tokens, s.extra_css, id.to_owned());
     }
     if let Some(t) = installed(id).filter(ThemeTokens::is_safe_css) {
         return (t, "", id.to_owned());
     }
-    let first = builtin_style_specs().swap_remove(1);
-    let fallback_id = first.id.to_owned();
-    (first.tokens, first.extra_css, fallback_id)
+    let fallback = builtin_style_specs()
+        .into_iter()
+        .find(|s| s.id == "theme.v12-obsidian")
+        .unwrap_or_else(|| builtin_style_specs().remove(0));
+    let fallback_id = fallback.id.to_owned();
+    (fallback.tokens, fallback.extra_css, fallback_id)
 }
 
 pub fn css(core: &Core) -> String {
@@ -349,12 +400,15 @@ mod tests {
 
     #[test]
     fn day_mode_and_missing_themes_have_a_defined_look() {
-        assert_eq!(pick("theme.hyperos", false, |_| None).0.radius_btn, "999px");
-        assert!(pick("theme.v12-obsidian", true, |_| None).0.is_light);
-        assert!(!pick("theme.uninstalled", false, |_| None).0.is_light);
-        let mut own = pick("theme.v12-daylight", false, |_| None).0;
+        assert_eq!(pick_with_id("theme.hyperos", None, |_| None).0.radius_btn, "999px");
+        assert!(pick_with_id("theme.hyperos", Some(true), |_| None).0.is_light);
+        assert_eq!(pick_with_id("theme.hyperos", Some(false), |_| None).2, "theme.hyperos-dark");
+        assert_eq!(pick_with_id("theme.hyperos-dark", Some(true), |_| None).2, "theme.hyperos");
+        assert!(pick_with_id("theme.v12-obsidian", Some(true), |_| None).0.is_light);
+        assert!(!pick_with_id("theme.uninstalled", None, |_| None).0.is_light);
+        let mut own = pick_with_id("theme.v12-daylight", None, |_| None).0;
         own.bg = "red;} body{display:none".into();
-        assert_eq!(pick("a.theme", false, |_| Some(own.clone())).0.bg, "#111215", "unsafe values are not used");
-        assert!(render_css(&pick("theme.v12-daylight", false, |_| None).0, "").contains("--evui-bg: #f3f5f8;"));
+        assert_eq!(pick_with_id("a.theme", None, |_| Some(own.clone())).0.bg, "#111215", "unsafe values are not used");
+        assert!(render_css(&pick_with_id("theme.v12-daylight", None, |_| None).0, "").contains("--evui-bg: #f3f5f8;"));
     }
 }

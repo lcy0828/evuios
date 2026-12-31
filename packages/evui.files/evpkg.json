@@ -2,7 +2,7 @@
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.files",
   "name": "文件和终端",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "EvuiOS",
   "summary": "看、改、复制车上和 U 盘里的文件，也能直接执行命令",
   "icon": "icon.svg",

@@ -24,20 +24,78 @@ usage() {
   probe       检查车机并在当前目录保存诊断报告
   browser     用 --program 指定车机提示的浏览器路径
 check、install 和 update 支持 --file <整机包>，同目录需有 repo.json 和 repo.json.sig.json。
+安装、升级、启停、回退与卸载默认会在车机屏幕弹出原厂进度卡片，可加 --no-popup 关闭。
 HELP
 }
 
-die() { echo "错误：$*" >&2; exit 1; }
+POPUP="${EVUIOS_POPUP:-1}"
+POPUP_ON_ERR=0
+car_is_moving() {
+    if [ -x /usr/local/bin/get-local-dv ] && command -v timeout >/dev/null 2>&1; then
+        local gear speed
+        gear="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_shiftState 2>/dev/null | cut -d"'" -f2 || true)"
+        speed="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_vehicleSpeed 2>/dev/null | cut -d"'" -f2 || true)"
+        case "$gear" in
+            D|R|N|Drive|Reverse|Neutral|*_[DRN]|*DRIVE|*REVERSE|*NEUTRAL) return 0 ;;
+        esac
+        if [[ "$speed" =~ ^[-+]?[0-9]+([.][0-9]+)?$ ]] && ! awk -v s="$speed" 'BEGIN {exit !(s+0==0)}'; then
+            return 0
+        fi
+    fi
+    return 1
+}
+car_popup() { # <message> [color]
+    [ "${POPUP:-1}" = 1 ] || return 0
+    [ "${STORE:-/opt/games/usr/evuios}" = "/opt/games/usr/evuios" ] || [ "${EVUIOS_POPUP_FORCE:-0}" = 1 ] || return 0
+    command -v dbus-send >/dev/null 2>&1 || return 0
+    ! car_is_moving || return 0
+    local msg="$1" color="${2:-#e2e8f0}" cache="${EVUIOS_RUN_ROOT:-/run/evuios}/dbus_popup_arity" arity=""
+    [ -r "$cache" ] && arity="$(tr -d ' \r\n' <"$cache" 2>/dev/null || true)"
+    if [ "$arity" = 2 ]; then
+        dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+            --print-reply --reply-timeout=1200 /CenterDisplayDbus \
+            com.tesla.CenterDisplayDbus.displayMessage \
+            "string:${msg}" "string:${color}" >/dev/null 2>&1 && return 0
+        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+            --print-reply --reply-timeout=1200 /CenterDisplayDbus \
+            com.tesla.CenterDisplayDbus.displayMessage \
+            "string:${msg}" "string:${color}" "string:popup" >/dev/null 2>&1; then
+            [ -d "${EVUIOS_RUN_ROOT:-/run/evuios}" ] && printf '3\n' >"$cache" 2>/dev/null || true
+            return 0
+        fi
+    else
+        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+            --print-reply --reply-timeout=1200 /CenterDisplayDbus \
+            com.tesla.CenterDisplayDbus.displayMessage \
+            "string:${msg}" "string:${color}" "string:popup" >/dev/null 2>&1; then
+            [ -d "${EVUIOS_RUN_ROOT:-/run/evuios}" ] && printf '3\n' >"$cache" 2>/dev/null || true
+            return 0
+        fi
+        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+            --print-reply --reply-timeout=1200 /CenterDisplayDbus \
+            com.tesla.CenterDisplayDbus.displayMessage \
+            "string:${msg}" "string:${color}" >/dev/null 2>&1; then
+            [ -d "${EVUIOS_RUN_ROOT:-/run/evuios}" ] && printf '2\n' >"$cache" 2>/dev/null || true
+            return 0
+        fi
+    fi
+    return 0
+}
+die() {
+    echo "错误：$*" >&2
+    [ "${POPUP_ON_ERR:-0}" != 1 ] || car_popup "[错误] EvuiOS：$*" "#ef4444"
+    exit 1
+}
 info() { echo "==> $*"; }
 confirm() {
     printf '%s [y/N] ' "$1" >&2
     local answer
     if [ -t 0 ]; then
-        read -r answer || die "已取消"
+        read -r answer || { echo "已取消" >&2; exit 1; }
     elif ! read -r answer </dev/tty; then
         die "需要在车机的交互式 root shell 中确认"
     fi
-    case "$answer" in y|Y|yes) ;; *) die "已取消" ;; esac
+    case "$answer" in y|Y|yes) ;; *) echo "已取消" >&2; exit 1 ;; esac
 }
 
 COMMAND="${1:-install}"
@@ -53,12 +111,14 @@ while [ $# -gt 0 ]; do
         check:--file|install:--file|update:--file) FILE="${2:?请指定整机包路径}"; shift 2 ;;
         install:--parked|update:--parked|start:--parked) PARKED=1; shift ;;
         install:--no-start|update:--no-start) START=0; shift ;;
+        install:--no-popup|update:--no-popup|start:--no-popup|stop:--no-popup|rollback:--no-popup|uninstall:--no-popup) POPUP=0; shift ;;
         uninstall:--purge) PURGE=1; shift ;;
         uninstall:--force) FORCE=1; shift ;;
         browser:--program) PROGRAM="${2:?请指定程序路径}"; shift 2 ;;
         *) die "无效选项 $1。请在车机 root shell 直接运行，无需 --host 或 --port" ;;
     esac
 done
+export EVUIOS_POPUP="$POPUP"
 [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] ||
     die "请在 AMD 车机的 Linux root shell 中运行"
 
@@ -131,12 +191,16 @@ prepare_package() {
         save_manager
         if on_car healthy; then
             info "EvuiOS $version 已在运行，无需重启"
+            car_popup "✓ EvuiOS v${version} 已在运行中，无需重启" "#34d399"
         elif [ "$START" = 1 ]; then
             info "已安装 $version，直接从本地恢复"
             parked
+            POPUP_ON_ERR=1
+            car_popup "EvuiOS v${version} · 检测到本地完整，跳过下载直接恢复..." "#60a5fa"
             on_car start
         else
             info "已安装 $version"
+            car_popup "✓ 本地已安装 EvuiOS v${version}" "#34d399"
         fi
         return 0
     fi
@@ -153,19 +217,25 @@ prepare_package() {
         info "投屏和热点默认以 root 权限运行，可在应用权限中关闭"
     fi
     parked
+    POPUP_ON_ERR=1
+    car_popup "EvuiOS 正在安装/更新至 v${version}（零根分区修改）..." "#60a5fa"
+    car_popup "[1/4] ✓ 官方签名索引校验通过（目标 v${version}）" "#34d399"
     mkdir -p "$STORE"
     [ "$(df -Pk "$STORE" | awk 'NR==2 {print $4}')" -ge 102400 ] || die "至少需要 100 MB 可用空间"
     STAGE="$(mktemp -d "$STORE/.install.XXXXXXXX")"
     if [ -n "$FILE" ]; then
+        car_popup "[2/4] 正在校验本地签名整机包 (v${version})..." "#e2e8f0"
         cp "$FILE" "$STAGE/package"
     else
         info "正在下载 EvuiOS $version"
+        car_popup "[2/4] 正在拉取官方签名整机包 (v${version})..." "#e2e8f0"
         fetch "$DOWNLOAD/releases/v$version/$PACKAGE" "$STAGE/package" || die "整机包下载失败"
     fi
     [ "$(wc -c <"$STAGE/package")" -eq "$bytes" ] || die "安装包大小不匹配"
     actual="$(sha256sum "$STAGE/package" | cut -d' ' -f1)"
     [ "$actual" = "$digest" ] || die "整机包与签名索引不符"
     info "官方签名和整机包校验通过"
+    car_popup "[2/4] ✓ 整机包下载与 Ed25519 签名校验通过" "#34d399"
     check_motion
     cp "$0" "$STAGE/evuios.sh"
     on_car preflight "$bytes"
@@ -188,8 +258,66 @@ ICON_ROOTS="${EVUIOS_ICON_ROOTS:-/run/appstore/merged-webapps /usr/tesla/UI/asse
 PARTS="bin scripts local-repos apps/evuios.hub apps/EvuiOSHub"
 # Same as qtcar-bridge/car_table.json; a test compares them.
 PLUGIN_FIRMWARE="2026.26.200.11"
+POPUP_ON_ERR=0
 
-die() { echo "错误：$*" >&2; exit 1; }
+car_is_moving() {
+    if [ -x /usr/local/bin/get-local-dv ] && command -v timeout >/dev/null 2>&1; then
+        local gear speed
+        gear="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_shiftState 2>/dev/null | cut -d"'" -f2 || true)"
+        speed="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_vehicleSpeed 2>/dev/null | cut -d"'" -f2 || true)"
+        case "$gear" in
+            D|R|N|Drive|Reverse|Neutral|*_[DRN]|*DRIVE|*REVERSE|*NEUTRAL) return 0 ;;
+        esac
+        if [[ "$speed" =~ ^[-+]?[0-9]+([.][0-9]+)?$ ]] && ! awk -v s="$speed" 'BEGIN {exit !(s+0==0)}'; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+car_popup() { # <message> [color]
+    [ "${EVUIOS_POPUP:-1}" = 1 ] || return 0
+    [ "$STORE" = "/opt/games/usr/evuios" ] || [ "${EVUIOS_POPUP_FORCE:-0}" = 1 ] || return 0
+    command -v dbus-send >/dev/null 2>&1 || return 0
+    ! car_is_moving || return 0
+    local msg="$1" color="${2:-#e2e8f0}" cache="$RUN/dbus_popup_arity" arity=""
+    [ -r "$cache" ] && arity="$(tr -d ' \r\n' <"$cache" 2>/dev/null || true)"
+    if [ "$arity" = 2 ]; then
+        dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+            --print-reply --reply-timeout=1200 /CenterDisplayDbus \
+            com.tesla.CenterDisplayDbus.displayMessage \
+            "string:${msg}" "string:${color}" >/dev/null 2>&1 && return 0
+        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+            --print-reply --reply-timeout=1200 /CenterDisplayDbus \
+            com.tesla.CenterDisplayDbus.displayMessage \
+            "string:${msg}" "string:${color}" "string:popup" >/dev/null 2>&1; then
+            [ -d "$RUN" ] && printf '3\n' >"$cache" 2>/dev/null || true
+            return 0
+        fi
+    else
+        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+            --print-reply --reply-timeout=1200 /CenterDisplayDbus \
+            com.tesla.CenterDisplayDbus.displayMessage \
+            "string:${msg}" "string:${color}" "string:popup" >/dev/null 2>&1; then
+            [ -d "$RUN" ] && printf '3\n' >"$cache" 2>/dev/null || true
+            return 0
+        fi
+        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+            --print-reply --reply-timeout=1200 /CenterDisplayDbus \
+            com.tesla.CenterDisplayDbus.displayMessage \
+            "string:${msg}" "string:${color}" >/dev/null 2>&1; then
+            [ -d "$RUN" ] && printf '2\n' >"$cache" 2>/dev/null || true
+            return 0
+        fi
+    fi
+    return 0
+}
+
+die() {
+    echo "错误：$*" >&2
+    [ "${POPUP_ON_ERR:-0}" != 1 ] || car_popup "[错误] EvuiOS：$*" "#ef4444"
+    exit 1
+}
 
 case "$STORE" in */evuios) ;; *) die "安装目录无效：$STORE" ;; esac
 
@@ -401,28 +529,38 @@ put_back() {
 
 restore_previous() {
     echo "启动失败，正在恢复安装前的版本" >&2
+    car_popup "✗ 新版本启动失败，正在自动回滚至安装前版本..." "#ef4444"
     failed="$(cat "$STORE/bin/version" 2>/dev/null || true)"
     put_back
     [ ! -d "$STORE/bin" ] || record restored "$failed"
-    if [ "$1" = 1 ] && start_daemon; then die "安装失败，已恢复并启动原来的版本"; fi
+    if [ "$1" = 1 ] && start_daemon; then
+        car_popup "✓ 已自动恢复并启动安装前版本" "#fbbf24"
+        die "安装失败，已恢复并启动原来的版本"
+    fi
     die "安装失败，已恢复到安装前的状态"
 }
 
 do_roll_back() { # [crashed]: the keeper gave up on this version
+    POPUP_ON_ERR=1
     [ -f "$STORE/.previous/version" ] || die "没有保留上一个版本"
+    car_popup "EvuiOS 正在退回上一个版本（保留个人数据）..." "#fbbf24"
     left="$(cat "$STORE/bin/version" 2>/dev/null || true)"
     put_back
     record "${1:-rolled_back}" "$left"
     start_daemon || die "已退回上一个版本，但没有启动成功，日志见上"
-    echo "已退回，版本 $("$RUN/bin/evuios-daemon" --version)"
+    ver="$("$RUN/bin/evuios-daemon" --version)"
+    echo "已退回，版本 ${ver}"
+    car_popup "✓ EvuiOS 已退回至 v${ver} 并启动就绪" "#34d399"
 }
 
 do_activate() { # <start: 0|1> <package size in bytes>
+    POPUP_ON_ERR=1
     incoming="$STORE/.incoming"
     [ "$(wc -c <"$incoming/package" | tr -d ' ')" = "$2" ] || die "上传不完整，请重试"
     if [ -n "${3:-}" ]; then
         [ "$(sha256sum "$incoming/package" | cut -d' ' -f1)" = "$3" ] || die "暂存的安装包发生变化"
     fi
+    car_popup "[3/4] 正在写入持久化目录（保留已装应用，零根分区修改）..." "#e2e8f0"
     tar -xzf "$incoming/package" -C "$incoming"
     for part in $PARTS; do [ -d "$incoming/evuios/$part" ] || die "安装包不完整，缺少 $part"; done
 
@@ -449,15 +587,21 @@ do_activate() { # <start: 0|1> <package size in bytes>
         mv "$incoming/evuios/$part" "$STORE/$part"
     done
     rm -rf "$incoming"
-    [ ! -f "$STORE/.previous/version" ] || record done "$(cat "$STORE/bin/version")"
+    new_ver="$(cat "$STORE/bin/version" 2>/dev/null || true)"
+    [ ! -f "$STORE/.previous/version" ] || record done "$new_ver"
+    car_popup "[3/4] ✓ 持久化组件部署完成 (v${new_ver})" "#34d399"
     if [ "$1" = 1 ]; then
+        car_popup "[4/4] 正在启动本地守护进程、顶栏与车机应用图标..." "#e2e8f0"
         start_daemon || restore_previous "$was_running"
         # From here on the keeper goes back by itself if the new version keeps crashing.
         [ ! -f "$STORE/.previous/version" ] || touch "$STORE/.previous/ready"
-        echo "已启动，版本 $("$RUN/bin/evuios-daemon" --version)"
+        ver="$("$RUN/bin/evuios-daemon" --version)"
+        echo "已启动，版本 ${ver}"
         entry_note
+        car_popup "✓ EvuiOS v${ver} 安装并启动完成！可从车机应用抽屉打开" "#34d399"
     else
         take_icons_down
+        car_popup "✓ EvuiOS v${new_ver} 已部署（未启动，可稍后运行 start 启动）" "#34d399"
     fi
     # Kept for going back later; EvuiOS removes it after two weeks. Nothing to keep after a first install.
     if [ ! -f "$STORE/.previous/version" ]; then
@@ -467,20 +611,27 @@ do_activate() { # <start: 0|1> <package size in bytes>
 }
 
 do_start() {
+    POPUP_ON_ERR=1
     [ -f "$STORE/scripts/run_evuios_on_car.sh" ] || die "还没有安装，请先运行 install"
+    car_popup "EvuiOS 正在启动守护进程、顶栏与应用抽屉图标..." "#60a5fa"
     check_safe_mode_usb
     stop_daemon 1
     start_daemon || die "启动失败，日志见上"
-    echo "已启动，版本 $("$RUN/bin/evuios-daemon" --version)"
+    ver="$("$RUN/bin/evuios-daemon" --version)"
+    echo "已启动，版本 ${ver}"
     entry_note
+    car_popup "✓ EvuiOS v${ver} 已启动就绪" "#34d399"
 }
 
 do_stop() {
+    POPUP_ON_ERR=1
+    car_popup "EvuiOS 正在停止服务并卸载内存挂载..." "#fbbf24"
     stop_daemon
     uncover || die "没有清理 ${RUN}"
     take_icons_down
     rm -rf "${RUN:?}"
     echo "已停止。应用和设置都已保留"
+    car_popup "✓ EvuiOS 已停止，所有应用与设置均已保留" "#34d399"
 }
 
 do_pair() {
@@ -850,7 +1001,9 @@ do_probe() {
 }
 
 do_uninstall() { # <purge: 0|1> <force: 0|1>
+    POPUP_ON_ERR=1
     [ -d "$STORE" ] || { echo "没有安装 EvuiOS"; return; }
+    car_popup "EvuiOS 正在卸载并还原原厂挂载..." "#fbbf24"
     if [ "$2" = 0 ]; then
         [ -z "$(active_changes)" ] ||
             die "仍有未恢复的车辆设置。请先启动 EvuiOS，在“设置 → 车辆与系统”里点“恢复原厂默认”，再卸载。确定不需要恢复时可以加 --force"
@@ -870,10 +1023,12 @@ do_uninstall() { # <purge: 0|1> <force: 0|1>
     if [ "$1" = 1 ]; then
         rm -rf "${STORE:?}"
         echo "已卸载，所有数据已删除"
+        car_popup "✓ EvuiOS 已彻底卸载（含个人数据），系统已恢复原厂状态" "#34d399"
     else
         rm -rf "$STORE/bin" "$STORE/sdk" "$STORE/scripts" "$STORE/local-repos" "$STORE/apps" \
             "$STORE/rollbacks" "$STORE/.incoming" "$STORE/.previous" "$STORE/receiving" "$STORE/car-table"
         echo "已卸载。设置、应用数据和抓拍保留在 ${STORE}，要一并删除请加 --purge"
+        car_popup "✓ EvuiOS 已卸载并还原原厂状态（个人设置与数据已保留）" "#34d399"
     fi
 }
 

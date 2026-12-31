@@ -277,6 +277,10 @@ pub mod fake {
         pub turns: BTreeMap<u32, u32>,
         /// It takes a while until the camera follows.
         pub switches_late: bool,
+        /// Recorded native CenterDisplayDbus.displayMessage calls `(msg, color, mode)`.
+        pub popups: Vec<(String, String, Option<String>)>,
+        /// Simulate legacy firmware whose `displayMessage` only accepts 2 string arguments.
+        pub popup_arity_two_only: bool,
     }
 
     impl Signals {
@@ -385,6 +389,17 @@ pub mod fake {
                             g.written.push(("sentry".into(), state.into()));
                         }
                         reply(serial, can.then_some(("", false, "")))
+                    }
+                    "displayMessage" => {
+                        let msg = args.text().unwrap().to_owned();
+                        let color = args.text().unwrap().to_owned();
+                        let mode = args.text().map(str::to_owned);
+                        if mode.is_some() && g.popup_arity_two_only {
+                            reply(serial, None)
+                        } else {
+                            g.popups.push((msg, color, mode));
+                            reply(serial, Some(("", false, "")))
+                        }
                     }
                     other => panic!("{other}"),
                 }

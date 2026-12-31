@@ -240,6 +240,8 @@ pub struct AppearanceConfig {
     pub card_opacity_percent: u8,
     /// `"theme"`, `"sharp"`, `"tesla"`, or `"pill"`.
     pub radius_preset: String,
+    /// Cockpit UI layout style: `"cockpit"` (澎湃双栏座舱, default), `"zen"` (澎湃极简沉浸), or `"rail"` (澎湃左侧常驻栏).
+    pub ui_layout: String,
     /// Home app grid density (`4`, `5`, or `6` columns).
     pub grid_columns: u8,
     /// Ordered dashboard status cards shown on EvuiOS Home (`hotspot`, `car`, `tires`, `sentry`, `lv_system`, `climate`).
@@ -276,6 +278,7 @@ impl Default for AppearanceConfig {
             accent_override: None,
             card_opacity_percent: 100,
             radius_preset: "theme".into(),
+            ui_layout: "cockpit".into(),
             grid_columns: 5,
             dashboard_cards: vec!["hotspot".into(), "car".into(), "tires".into(), "sentry".into()],
             screensaver: ScreensaverConfig::default(),
@@ -315,6 +318,67 @@ pub struct PersistedModeEntry {
     pub expires_at: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceRollback {
+    pub id: String,
+    pub saved_at: u64,
+    pub label: String,
+    pub theme: String,
+    pub theme_follows_day_night: bool,
+    pub appearance: AppearanceConfig,
+    pub power_bar: PowerBarConfig,
+    pub widgets: Vec<HudWidgetConfig>,
+    pub statusbar_enabled: bool,
+    pub statusbar_hidden: bool,
+    pub statusbar_style: StatusBarStyle,
+    pub statusbar_position: StatusBarAnchor,
+    pub statusbar_offset_x: i16,
+    pub statusbar_compact: bool,
+    pub statusbar_auto_avoid: bool,
+    pub statusbar_hide_in_fullscreen: bool,
+    pub statusbar_hide_when_locked: bool,
+    pub statusbar_show_hud_lv: bool,
+    pub statusbar_show_hud_sys: bool,
+    pub statusbar_long_press_action: String,
+}
+
+impl Default for AppearanceRollback {
+    fn default() -> Self {
+        let sb = StatusBarConfig::default();
+        Self {
+            id: String::new(),
+            saved_at: 0,
+            label: String::new(),
+            theme: "theme.hyperos".into(),
+            theme_follows_day_night: false,
+            appearance: AppearanceConfig::default(),
+            power_bar: sb.power_bar,
+            widgets: sb.widgets,
+            statusbar_enabled: sb.enabled,
+            statusbar_hidden: sb.hidden,
+            statusbar_style: sb.style,
+            statusbar_position: sb.position,
+            statusbar_offset_x: sb.offset_x,
+            statusbar_compact: sb.compact,
+            statusbar_auto_avoid: sb.auto_avoid,
+            statusbar_hide_in_fullscreen: sb.hide_in_fullscreen,
+            statusbar_hide_when_locked: sb.hide_when_locked,
+            statusbar_show_hud_lv: sb.show_hud_lv,
+            statusbar_show_hud_sys: sb.show_hud_sys,
+            statusbar_long_press_action: sb.long_press_action,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppearancePreset {
+    pub id: String,
+    pub name: String,
+    pub created_at: u64,
+    pub snapshot: AppearanceRollback,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -324,6 +388,15 @@ pub struct Settings {
     pub theme_follows_day_night: bool,
     pub statusbar: StatusBarConfig,
     pub appearance: AppearanceConfig,
+    /// Last appearance snapshot before a theme/layout/skin change, enabling 1-tap rollback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_appearance: Option<AppearanceRollback>,
+    /// Multi-step rolling history of committed appearance snapshots (newest first, max 8).
+    #[serde(default)]
+    pub appearance_history: Vec<AppearanceRollback>,
+    /// Owner-saved favorite theme/layout/skin combos (max 12).
+    #[serde(default)]
+    pub appearance_presets: Vec<AppearancePreset>,
     pub developer_mode: bool,
     /// Unlock writing `Critical` raw vehicle signals (steering, brakes, gear, autopilot, auth)
     /// on the car screen while parked, with mandatory per-write red confirmation.
@@ -361,10 +434,13 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             home: None,
-            theme: "theme.evui-projection".into(),
+            theme: "theme.hyperos".into(),
             theme_follows_day_night: false,
             statusbar: StatusBarConfig::default(),
             appearance: AppearanceConfig::default(),
+            previous_appearance: None,
+            appearance_history: Vec::new(),
+            appearance_presets: Vec::new(),
             developer_mode: false,
             allow_critical_raw_write: false,
             maintenance: false,
@@ -422,7 +498,7 @@ impl Settings {
             slot.take_if(|s| s == app_id || s == &format!("package:{app_id}"));
         }
         if self.theme == app_id {
-            self.theme = "theme.evui-projection".into();
+            self.theme = "theme.hyperos".into();
         }
         self.statusbar.hidden_items.remove(app_id);
         self.statusbar.hidden_items.remove(&format!("app:{app_id}"));

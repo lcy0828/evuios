@@ -1,7 +1,7 @@
 //! Dual-mode DHCPv4 server bound to `ve-evui0` (`192.168.49.1/24`).
 //!
 //! - `Local` mode: omits Option 3 (Router) and Option 6 (DNS) so phones keep using their own 5G.
-//! - `Cellular` mode: serves Option 3 (`192.168.49.1`) and Option 6 (`223.5.5.5`, `119.29.29.29`)
+//! - `Cellular` mode: serves Option 3 (`192.168.49.1`) and Option 6 (configured/upstream DNS)
 //!   so connected phones/iPads/laptops share the car's external-antenna 4G SIM connection.
 //! - Short renewal timer (`T1 = 30s`, `Lease = 180s`) lets clients hot-switch between `Local`
 //!   and `Cellular` routing without dropping active CarPlay / EVUI sessions.
@@ -23,8 +23,7 @@ use crate::firewall::SOFTAP_IFACE;
 
 pub const SOFTAP_IPV4: Ipv4Addr = Ipv4Addr::new(192, 168, 49, 1);
 const SOFTAP_NETMASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
-const DNS_PRIMARY: Ipv4Addr = Ipv4Addr::new(223, 5, 5, 5);
-const DNS_SECONDARY: Ipv4Addr = Ipv4Addr::new(119, 29, 29, 29);
+const FALLBACK_DNS: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)];
 
 const DHCP_LEASE_SECONDS: u32 = 180;
 const DHCP_LEASE_EXPIRE_MS: u64 = (DHCP_LEASE_SECONDS as u64) * 1000;
@@ -93,6 +92,7 @@ pub async fn serve(
     pool: Arc<Mutex<DhcpPool>>,
     share_cellular: Arc<AtomicBool>,
     cellular_mtu: Arc<AtomicU16>,
+    dns_servers: Arc<Mutex<Vec<Ipv4Addr>>>,
     clients_tx: watch::Sender<Vec<ClientLease>>,
 ) -> std::io::Result<()> {
     let everyone = SocketAddrV4::new(Ipv4Addr::BROADCAST, 68);
@@ -105,10 +105,11 @@ pub async fn serve(
                 let (n, peer) = recv?;
                 let cellular = share_cellular.load(Ordering::Acquire);
                 let mtu = cellular_mtu.load(Ordering::Acquire);
+                let dns_list = dns_servers.lock().unwrap().clone();
                 let (outcome, snapshot) = {
                     let mut guard = pool.lock().unwrap();
                     let pruned = guard.prune_expired();
-                    let outcome = guard.handle_packet(&buf[..n], cellular, mtu);
+                    let outcome = guard.handle_packet(&buf[..n], cellular, mtu, &dns_list);
                     let snap = (outcome.leases_changed || pruned).then(|| guard.snapshot());
                     (outcome, snap)
                 };
@@ -235,7 +236,7 @@ impl DhcpPool {
     }
 
     /// Process one BOOTP/DHCPv4 request (`:67`).
-    pub fn handle_packet(&mut self, pkt: &[u8], share_cellular: bool, cellular_mtu: u16) -> DhcpOutcome {
+    pub fn handle_packet(&mut self, pkt: &[u8], share_cellular: bool, cellular_mtu: u16, dns_servers: &[Ipv4Addr]) -> DhcpOutcome {
         if pkt.len() < 240 || pkt[0] != 1 || pkt[1] != 1 || pkt[2] != 6 {
             return DhcpOutcome::default();
         }
@@ -356,10 +357,12 @@ impl DhcpPool {
                 // Option 3: Default Gateway (car hotspot)
                 resp.put_slice(&[3, 4]);
                 resp.put_slice(&SOFTAP_IPV4.octets());
-                // Option 6: DNS Servers (China-fast AliDNS + DNSPod)
-                resp.put_slice(&[6, 8]);
-                resp.put_slice(&DNS_PRIMARY.octets());
-                resp.put_slice(&DNS_SECONDARY.octets());
+                // Option 6: DNS Servers (auto upstream / global / CN / custom)
+                let active_dns: &[Ipv4Addr] = if dns_servers.is_empty() { &FALLBACK_DNS } else { &dns_servers[..dns_servers.len().min(2)] };
+                resp.put_slice(&[6, (active_dns.len() * 4) as u8]);
+                for ip in active_dns {
+                    resp.put_slice(&ip.octets());
+                }
                 // Option 26: Interface MTU (matches Tesla cellular uplink e.g. 1430 to prevent PMTUD blackholes)
                 if (576..1500).contains(&cellular_mtu) {
                     resp.put_slice(&[26, 2]);
@@ -414,8 +417,9 @@ mod tests {
     fn local_mode_omits_router_and_dns_while_cellular_mode_includes_them_with_30s_t1_and_mtu() {
         let mut pool = DhcpPool::new();
         let req = make_req(1, DHCP_DISCOVER, &[12, 6, b'i', b'P', b'h', b'o', b'n', b'e']);
+        let dns = vec![Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)];
 
-        let local = pool.handle_packet(&req, false, 1430);
+        let local = pool.handle_packet(&req, false, 1430, &dns);
         let offer_local = local.reply.unwrap();
         assert_eq!(offer_local.leased_ip, Ipv4Addr::new(192, 168, 49, 10));
         let codes_local = option_codes(&offer_local.bytes);
@@ -424,13 +428,14 @@ mod tests {
         assert!(!codes_local.contains(&6));
         assert!(!codes_local.contains(&26));
 
-        let cell = pool.handle_packet(&req, true, 1430);
+        let cell = pool.handle_packet(&req, true, 1430, &dns);
         let offer_cell = cell.reply.unwrap();
         assert_eq!(offer_cell.leased_ip, offer_local.leased_ip);
         let codes_cell = option_codes(&offer_cell.bytes);
         assert!(codes_cell.contains(&3), "Cellular mode must include Option 3 Router");
         assert!(codes_cell.contains(&6), "Cellular mode must include Option 6 DNS");
         assert!(codes_cell.contains(&26), "Cellular mode with MTU < 1500 must include Option 26 MTU");
+        assert!(offer_cell.bytes.windows(8).any(|w| w == [1, 1, 1, 1, 8, 8, 8, 8]));
 
         let snap = pool.snapshot();
         assert_eq!(snap.len(), 1);
@@ -440,9 +445,10 @@ mod tests {
     #[test]
     fn unicast_renew_echoes_ciaddr_and_release_or_expiry_removes_client() {
         let mut pool = DhcpPool::new();
+        let dns = vec![Ipv4Addr::new(1, 1, 1, 1)];
         let mut renew = make_req(2, DHCP_REQUEST, &[]);
         renew[12..16].copy_from_slice(&[192, 168, 49, 10]);
-        let ack = pool.handle_packet(&renew, true, 1430);
+        let ack = pool.handle_packet(&renew, true, 1430, &dns);
         assert!(ack.leases_changed);
         let reply = ack.reply.unwrap();
         assert!(reply.is_ack && reply.allow_unicast);
@@ -454,10 +460,10 @@ mod tests {
         assert!(pool.snapshot().is_empty());
 
         // Re-lease then DHCP_RELEASE immediately marks leases_changed.
-        let _ = pool.handle_packet(&renew, false, 0);
+        let _ = pool.handle_packet(&renew, false, 0, &dns);
         assert_eq!(pool.snapshot().len(), 1);
         let rel = make_req(2, DHCP_RELEASE, &[]);
-        let out = pool.handle_packet(&rel, false, 0);
+        let out = pool.handle_packet(&rel, false, 0, &dns);
         assert!(out.reply.is_none());
         assert!(out.leases_changed);
         assert!(pool.snapshot().is_empty());

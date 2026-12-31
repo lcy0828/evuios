@@ -21,7 +21,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
 use crate::ap::ApSnapshot;
-use crate::config::SettingsStore;
+use crate::config::{SettingsStore, WifiUpdate};
 use crate::status::{
     RequestFile, UiRequest, build_statuses, ensure_private_dir, shared_dir, shared_request_path,
     shared_state_path, write_json_0600,
@@ -133,11 +133,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 settings_tx.send_replace(store.get().clone());
                             }
                         }
-                        UiRequest::UpdateWifi { ssid, passphrase } => {
-                            match store.update_wifi(ssid, passphrase) {
+                        UiRequest::UpdateWifi {
+                            ssid,
+                            passphrase,
+                            security,
+                            band,
+                            channel,
+                            dns_mode,
+                            dns_primary,
+                            dns_secondary,
+                        } => {
+                            let prev = store.get().clone();
+                            match store.update_wifi(WifiUpdate {
+                                ssid,
+                                passphrase,
+                                security,
+                                band,
+                                channel,
+                                dns_mode,
+                                dns_primary,
+                                dns_secondary,
+                            }) {
                                 Ok(true) => {
-                                    settings_tx.send_replace(store.get().clone());
-                                    last_notice = Some("已保存热点名称和密码，热点正在重新生效".to_owned());
+                                    let cur = store.get();
+                                    let radio_changed = cur.ssid != prev.ssid
+                                        || cur.passphrase != prev.passphrase
+                                        || cur.security != prev.security
+                                        || cur.band != prev.band
+                                        || cur.channel != prev.channel;
+                                    settings_tx.send_replace(cur.clone());
+                                    last_notice = Some(if radio_changed {
+                                        "已保存热点配置，热点正在重新生效".to_owned()
+                                    } else {
+                                        "已更新 DNS 配置，设备下次续约（30 秒内）自动生效，不断开连接".to_owned()
+                                    });
                                 }
                                 Ok(false) => {}
                                 Err(why) => last_notice = Some(why.to_owned()),

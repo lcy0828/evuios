@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
+use crate::config::WifiSecurity;
+
 const SERVICE: &str = "fi.w1.wpa_supplicant1";
 const ROOT: &str = "/fi/w1/wpa_supplicant1";
 const INTERFACE: &str = "fi.w1.wpa_supplicant1.Interface";
@@ -32,6 +34,21 @@ async fn find_interface(bus: &Connection, owner: &str, ifname: &str) -> zbus::Re
     }
 }
 
+pub async fn supports_sae(bus: &Connection, owner: &str) -> bool {
+    let args = (SERVICE, "Capabilities");
+    let properties = Some("org.freedesktop.DBus.Properties");
+    let Ok(reply) = bus.call_method(Some(owner), ROOT, properties, "Get", &args).await else {
+        return false;
+    };
+    let Ok(val) = reply.body().deserialize::<OwnedVariant>() else {
+        return false;
+    };
+    let Ok(caps) = Vec::<String>::try_from(val) else {
+        return false;
+    };
+    caps.iter().any(|c| c.eq_ignore_ascii_case("sae"))
+}
+
 pub struct AccessPoint {
     bus: Connection,
     owner: String,
@@ -46,6 +63,7 @@ impl AccessPoint {
         ssid: &str,
         passphrase: &str,
         frequency: u32,
+        security: WifiSecurity,
     ) -> zbus::Result<Self> {
         let args: HashMap<&str, Variant<'_>> = [("Ifname", ifname.into()), ("Driver", "nl80211".into())].into();
         let created = bus.call_method(Some(owner.as_str()), ROOT, Some(SERVICE), "CreateInterface", &args).await;
@@ -53,17 +71,47 @@ impl AccessPoint {
             Ok(reply) => reply.body().deserialize()?,
             Err(e) => find_interface(bus, &owner, ifname).await?.ok_or(e)?,
         };
-        let network: HashMap<&str, Variant<'_>> = [
+        let mut network: HashMap<&str, Variant<'_>> = [
             ("ssid", ssid.into()),
             ("mode", 2i32.into()),
             ("frequency", (frequency as i32).into()),
-            ("key_mgmt", "WPA-PSK".into()),
-            ("proto", "RSN".into()),
-            ("pairwise", "CCMP".into()),
-            ("group", "CCMP".into()),
-            ("psk", passphrase.into()),
         ]
         .into();
+        match security {
+            WifiSecurity::Wpa2 => {
+                network.insert("key_mgmt", "WPA-PSK".into());
+                network.insert("proto", "RSN".into());
+                network.insert("pairwise", "CCMP".into());
+                network.insert("group", "CCMP".into());
+                network.insert("psk", passphrase.into());
+            }
+            WifiSecurity::Wpa2Pmf => {
+                network.insert("key_mgmt", "WPA-PSK WPA-PSK-SHA256".into());
+                network.insert("proto", "RSN".into());
+                network.insert("pairwise", "CCMP".into());
+                network.insert("group", "CCMP".into());
+                network.insert("ieee80211w", 1i32.into());
+                network.insert("psk", passphrase.into());
+            }
+            WifiSecurity::WpaWpa2 => {
+                network.insert("key_mgmt", "WPA-PSK".into());
+                network.insert("proto", "WPA RSN".into());
+                network.insert("pairwise", "CCMP TKIP".into());
+                network.insert("group", "CCMP TKIP".into());
+                network.insert("psk", passphrase.into());
+            }
+            WifiSecurity::Wpa3 => {
+                network.insert("key_mgmt", "SAE".into());
+                network.insert("proto", "RSN".into());
+                network.insert("pairwise", "CCMP".into());
+                network.insert("group", "CCMP".into());
+                network.insert("ieee80211w", 2i32.into());
+                network.insert("psk", passphrase.into());
+            }
+            WifiSecurity::Open => {
+                network.insert("key_mgmt", "NONE".into());
+            }
+        }
         let to = Some(owner.as_str());
         let reply = bus.call_method(to, interface.as_str(), Some(INTERFACE), "AddNetwork", &network).await?;
         let network: ObjectPath<'_> = reply.body().deserialize::<ObjectPath<'_>>()?.into_owned();

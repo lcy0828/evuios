@@ -881,6 +881,86 @@ pub async fn switch_bluetooth_audio(root: &Path) -> bool {
         .is_some()
 }
 
+/// Cached argument arity for `com.tesla.CenterDisplayDbus.displayMessage` (`0` = probe, `2` = `(msg, color)`, `3` = `(msg, color, "popup")`).
+static POPUP_ARITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+enum DisplaySend {
+    Ok,
+    /// Explicit D-Bus ERROR reply (e.g. wrong argument count on older firmware); connection stays healthy.
+    Rejected,
+    /// Timeout or transport/protocol error; connection is poisoned and must not be reused.
+    TransportErr,
+}
+
+async fn send_display_message(bus: &mut Bus, msg: &str, col: &str, three: bool) -> DisplaySend {
+    let res = if three {
+        in_time(bus.ask(&SCREEN_DBUS, "displayMessage", &[&[msg, col, "popup"]])).await
+    } else {
+        in_time(bus.ask(&SCREEN_DBUS, "displayMessage", &[&[msg, col]])).await
+    };
+    match res {
+        Ok(mut v) => {
+            if v.pop().flatten().is_some() {
+                DisplaySend::Ok
+            } else {
+                DisplaySend::Rejected
+            }
+        }
+        Err(_) => DisplaySend::TransportErr,
+    }
+}
+
+/// Displays a native Tesla `QtCar` modal popup line via `com.tesla.CenterDisplayDbus.displayMessage`.
+/// Repeated calls while the popup is open append new lines in place, matching Tesla's native installer/diagnostic modal.
+/// Automatically probes 3-arg `(message, color, "popup")` and falls back to 2-arg `(message, color)` ONLY on an
+/// explicit D-Bus method rejection (never reusing a timed-out/poisoned connection or corrupting the arity cache).
+pub async fn display_message(root: &Path, message: &str, color: &str, popup: bool) -> bool {
+    use std::sync::atomic::Ordering;
+
+    let clean: String = message
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .map(|c| match c {
+            '<' => '‹',
+            '>' => '›',
+            other => other,
+        })
+        .take(600)
+        .collect();
+    let msg = clean.trim();
+    if msg.is_empty() {
+        return false;
+    }
+    let raw_col = color.trim();
+    let col = if raw_col.len() == 7 && raw_col.starts_with('#') && raw_col.bytes().skip(1).all(|b| b.is_ascii_hexdigit()) {
+        raw_col
+    } else {
+        "#e2e8f0"
+    };
+    let Ok(mut bus) = in_time(Bus::connect(&root.join(SOCKET))).await else {
+        return false;
+    };
+    if !popup {
+        return matches!(send_display_message(&mut bus, msg, col, false).await, DisplaySend::Ok);
+    }
+    let cached = POPUP_ARITY.load(Ordering::Relaxed);
+    let first_three = cached != 2;
+    match send_display_message(&mut bus, msg, col, first_three).await {
+        DisplaySend::Ok => {
+            POPUP_ARITY.store(if first_three { 3 } else { 2 }, Ordering::Relaxed);
+            true
+        }
+        DisplaySend::Rejected => match send_display_message(&mut bus, msg, col, !first_three).await {
+            DisplaySend::Ok => {
+                POPUP_ARITY.store(if !first_three { 3 } else { 2 }, Ordering::Relaxed);
+                true
+            }
+            DisplaySend::Rejected | DisplaySend::TransportErr => false,
+        },
+        DisplaySend::TransportErr => false,
+    }
+}
+
 /// Safely pauses Tesla's native media player ONLY when positively playing on a non-Bluetooth source (`"other"`).
 /// Never calls a toggle method that could accidentally resume paused audio.
 pub async fn pause_native_media(root: &Path) -> bool {
@@ -1378,5 +1458,41 @@ mod tests {
 
         b.service.release_all();
         b.until("raw write restored", |_| b.signals.lock().unwrap().now["HVAC_fanSpeed"] == "3").await;
+    }
+
+    #[tokio::test]
+    async fn display_message_sends_popup_and_falls_back_to_two_arg_firmware() {
+        let dir = std::env::temp_dir().join(format!("evui-popup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join(SOCKET);
+        std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        let signals = Arc::new(Mutex::new(crate::dbus::fake::Signals::default()));
+        let server = crate::dbus::fake::start(&sock, signals.clone());
+        POPUP_ARITY.store(0, std::sync::atomic::Ordering::Relaxed);
+
+        assert!(display_message(&dir, "<b>EvuiOS</b> 安装完成", "bad-color", true).await);
+        {
+            let g = signals.lock().unwrap();
+            assert_eq!(g.popups.len(), 1);
+            assert_eq!(g.popups[0], ("‹b›EvuiOS‹/b› 安装完成".into(), "#e2e8f0".into(), Some("popup".into())));
+        }
+
+        // Transient timeout must NOT flip cached arity or poison/duplicate.
+        signals.lock().unwrap().hangs = true;
+        assert!(!display_message(&dir, "超时不改缓存", "#34d399", true).await);
+        assert_eq!(POPUP_ARITY.load(std::sync::atomic::Ordering::Relaxed), 3);
+        signals.lock().unwrap().hangs = false;
+
+        // Switch simulated car to legacy 2-arg firmware and verify automatic fallback on explicit D-Bus ERROR.
+        signals.lock().unwrap().popup_arity_two_only = true;
+        assert!(display_message(&dir, "旧固件兜底", "#fbbf24", true).await);
+        {
+            let g = signals.lock().unwrap();
+            assert_eq!(g.popups.len(), 2);
+            assert_eq!(g.popups[1], ("旧固件兜底".into(), "#fbbf24".into(), None));
+        }
+        assert_eq!(POPUP_ARITY.load(std::sync::atomic::Ordering::Relaxed), 2);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

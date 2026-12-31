@@ -81,7 +81,10 @@ input[type="range"]::-moz-range-thumb { width: 26px; height: 26px; border-radius
 .evui-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .evui-tabs::-webkit-scrollbar, .evui-seg::-webkit-scrollbar { display: none; }
 .evui-tab { min-height: 46px; padding: 0 18px; border: 0; border-radius: 999px; background: transparent; color: var(--evui-muted); font-weight: 600; white-space: nowrap; cursor: pointer; }
-.evui-tab[aria-selected="true"], .evui-tab[aria-pressed="true"] { background: var(--evui-card-active); color: var(--evui-text); }
+.evui-tab[aria-selected="true"], .evui-tab[aria-pressed="true"] {
+  background: var(--evui-primary); color: #fff;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--evui-primary) 28%, transparent);
+}
 
 .evui-tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--evui-card-active); color: var(--evui-muted); font-size: 14px; font-weight: 600; white-space: nowrap; }
 .evui-tag-warning { color: var(--evui-warning); background: color-mix(in srgb, var(--evui-warning) 14%, transparent); }
@@ -92,17 +95,18 @@ input[type="range"]::-moz-range-thumb { width: 26px; height: 26px; border-radius
 /* 分段胶囊选择器：适合 2–4 档车机一触即达切换，替代笨重下拉框。 */
 .evui-seg {
   display: inline-flex; align-items: center; gap: 3px; padding: 3px;
-  max-width: 100%; overflow-x: auto; scrollbar-width: none;
+  width: fit-content; justify-self: start; align-self: flex-start; max-width: 100%; overflow-x: auto; scrollbar-width: none;
   border-radius: calc(var(--evui-radius-btn) + 2px);
   background: var(--evui-card-active); border: 1px solid var(--evui-border);
 }
 .evui-seg-btn {
-  min-height: 44px; padding: 0 14px; border: 0; border-radius: var(--evui-radius-btn);
+  min-height: 44px; padding: 0 15px; border: 0; border-radius: var(--evui-radius-btn);
   background: transparent; color: var(--evui-muted); font-size: 15px; font-weight: 600;
   white-space: nowrap; flex: none; cursor: pointer; transition: background .14s ease, color .14s ease, box-shadow .14s ease;
 }
 .evui-seg-btn[aria-pressed="true"] {
-  background: var(--evui-primary); color: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .2);
+  background: var(--evui-primary); color: #fff;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--evui-primary) 28%, transparent);
 }
 .evui-seg-btn:disabled { opacity: .45; cursor: default; }
 

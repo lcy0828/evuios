@@ -365,12 +365,12 @@ impl Default for SimResources {
             can_switch_bluez: false,
             bt_overridden: false,
             adapter_path: Some("/org/bluez/hci0".into()),
-            adapter_name: Some("Model Y (模拟 BlueZ)".into()),
+            adapter_name: Some("Model Y（模拟蓝牙）".into()),
             adapter_mac: Some("58:55:CA:1A:EE:01".into()),
             hci_adapters: vec!["hci0".into()],
             car_a2dp_state: Some("Connected".into()),
             car_a2dp_device: Some("iPhone 16 Pro".into()),
-            notice: "模拟预览模式：当前展示原生 BlueZ 蓝牙栈可控界面（支持扫描、6 位配对码确认与 CarPlay 手机识别）".into(),
+            notice: "模拟预览模式：当前展示独立可控蓝牙界面（支持扫描、6 位配对码确认与无线 CarPlay 手机识别）".into(),
             pairing: None,
             devices: vec![
                 BluetoothDevice {
@@ -418,7 +418,7 @@ impl Default for SimResources {
             car_media_source: Some("Bluetooth".into()),
             car_playback_state: Some("Paused".into()),
             car_volume_raw: Some("4.5".into()),
-            notice: "PipeWire 音频管线就绪（支持投屏/网页独立音量与导航混音，不拦截原车告警音）".into(),
+            notice: "车机音频通道已就绪（支持投屏与网页独立音量、导航混音，不拦截原车提示音）".into(),
         };
 
         Self { wifi, bluetooth, bt_scan_deadline: None, audio }
@@ -693,7 +693,7 @@ impl SimResources {
         match action {
             "toggle_mute" => {
                 self.audio.muted = !self.audio.muted;
-                Ok(if self.audio.muted { "已静音 PipeWire 媒体输出".into() } else { "已取消静音".into() })
+                Ok(if self.audio.muted { "已静音媒体输出".into() } else { "已取消静音".into() })
             }
             "set_volume" => {
                 let v = volume.unwrap_or(45).min(100);
@@ -1860,7 +1860,7 @@ pub fn query_bluetooth_status(
                 hci_adapters,
                 car_a2dp_state,
                 car_a2dp_device,
-                notice: "当前车机运行标准 BlueZ 蓝牙栈，可直接管理开关、扫描、配对与设备连接。".into(),
+                notice: "当前车机支持独立蓝牙管理，可直接控制开关、扫描、配对与设备连接。".into(),
                 pairing: None,
                 devices: parsed.devices,
             };
@@ -1884,14 +1884,12 @@ pub fn query_bluetooth_status(
             can_switch_bluez,
             bt_overridden,
             adapter_path: None,
-            adapter_name: Some("特斯拉原厂蓝牙（btd）".into()),
+            adapter_name: Some("原车蓝牙系统".into()),
             adapter_mac: None,
             hci_adapters,
             car_a2dp_state,
             car_a2dp_device,
-            notice: format!(
-                "当前车机使用特斯拉私有蓝牙栈（{bt_type}），为保护蓝牙手机钥匙与原车免提通话，默认保持只读不接管；请使用原车蓝牙界面配对，或在「EVUI 投屏」按需切换内置 BlueZ。"
-            ),
+            notice: "当前车机使用原厂蓝牙通道，为保护蓝牙手机钥匙与免提通话，默认保持只读不接管；请使用原车蓝牙界面配对，或在「EVUI 投屏」按需开启兼容蓝牙。".into(),
             pairing: None,
             devices: Vec::new(),
         };
@@ -1917,10 +1915,10 @@ pub fn query_bluetooth_status(
 fn require_bluez_adapter(system: &Path) -> Result<String, String> {
     let st = query_bluetooth_status(system, None, None);
     if st.stack == "tesla_btd" {
-        return Err("当前车机运行特斯拉私有蓝牙栈（btd），为保护蓝牙钥匙与通话不支持直接修改，请通过原车设置管理".into());
+        return Err("当前车机使用原厂蓝牙通道，为保护蓝牙钥匙与通话不支持直接修改，请通过原车设置管理".into());
     }
     st.adapter_path
-        .ok_or_else(|| "未检测到可用的 BlueZ 蓝牙适配器".to_owned())
+        .ok_or_else(|| "未检测到可用的系统蓝牙适配器".to_owned())
 }
 
 pub(crate) fn valid_bluez_device_path(path: &str) -> bool {
@@ -2099,7 +2097,7 @@ pub fn query_audio_status(
             car_media_source,
             car_playback_state,
             car_volume_raw,
-            notice: "PipeWire 音频管线运行中（仅调节媒体/第三方音频通道，不拦截原车提示音与告警音）。".into(),
+            notice: "车机音频通道运行中（仅调节媒体与第三方音频，不拦截原车提示音与告警音）。".into(),
         };
     }
     AudioStatus {
@@ -2111,9 +2109,9 @@ pub fn query_audio_status(
         car_playback_state,
         car_volume_raw,
         notice: if pipewire_running {
-            "检测到 PipeWire 服务运行中（未找到 wpctl 调节工具，仅展示车机媒体状态）。".into()
+            "车机音频服务运行中（当前仅展示媒体状态）。".into()
         } else {
-            "未检测到 PipeWire 音频服务，仅展示车机媒体状态。".into()
+            "未检测到独立音频调节服务，仅展示车机媒体状态。".into()
         },
     }
 }
@@ -2128,7 +2126,7 @@ pub fn audio_control(system: &Path, action: &str, volume_percent: Option<u8>) ->
             let v = volume_percent.unwrap_or(50).min(100);
             let frac = format!("{:.2}", f64::from(v) / 100.0);
             run_wpctl(system, &["set-volume", "@DEFAULT_AUDIO_SINK@", &frac])?;
-            Ok(format!("已将 PipeWire 媒体音量设为 {v}%"))
+            Ok(format!("已将媒体音量设为 {v}%"))
         }
         _ => Err("不支持的音频控制动作".into()),
     }

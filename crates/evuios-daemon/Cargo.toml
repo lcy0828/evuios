@@ -25,6 +25,7 @@ evuios-scanner = { path = "../evuios-scanner" }
 evuios-store = { path = "../evuios-store" }
 evuios-vehicle = { path = "../evuios-vehicle" }
 flate2.workspace = true
+fontdue.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 libc.workspace = true

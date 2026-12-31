@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.4"
+version = "0.2.6"
 edition = "2024"
 license-file = "LICENSE"
 rust-version = "1.88"
@@ -31,6 +31,7 @@ bytes = "1.10"
 chacha20poly1305 = { version = "0.10", features = ["stream"] }
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 flate2 = "1.1"
+fontdue = "0.9"
 getrandom = "0.2"
 hex = "0.4"
 libc = "0.2"

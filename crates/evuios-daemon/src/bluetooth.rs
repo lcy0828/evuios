@@ -31,6 +31,11 @@ use crate::sys_resources::{
 /// Maximum duration of a single Bluetooth discovery scan before auto-stopping.
 pub const SCAN_TIMEOUT_SECS: u64 = 90;
 
+/// Cache TTL for Bluetooth stack topology (`/usr/bin/bt-type` & bind-mount probe).
+/// Kept at 5 minutes (and invalidated immediately on stack switch) to avoid spamming
+/// Tesla's kernel `xpin` execution audit log with frequent `/usr/bin/bt-type` forks.
+const TOPOLOGY_CACHE_TTL: Duration = Duration::from_secs(300);
+
 /// Timeout for fast BlueZ / Tesla D-Bus control & query calls (never applied to `Device1.Pair`).
 #[cfg(target_os = "linux")]
 const FAST_DBUS_TIMEOUT: Duration = Duration::from_secs(8);
@@ -88,7 +93,6 @@ enum AgentOutcome {
 #[derive(Default)]
 struct BtState {
     scan_deadline: Option<Instant>,
-    scan_used_tesla_stack: bool,
     scan_used_bluez: bool,
     scan_adapter_path: Option<String>,
     scan_timer: Option<tokio::task::AbortHandle>,
@@ -251,17 +255,17 @@ impl BluetoothManager {
         }
     }
 
-    /// Fast non-blocking lookup of cached Bluetooth stack topology (TTL 15 s).
+    /// Fast non-blocking lookup of cached Bluetooth stack topology (TTL 5 min).
     pub fn cached_topology(&self) -> Option<BtTopology> {
         self.topology_cache
             .lock()
             .unwrap()
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < Duration::from_secs(15))
+            .filter(|(at, _)| at.elapsed() < TOPOLOGY_CACHE_TTL)
             .map(|(_, t)| t.clone())
     }
 
-    /// Refreshes Bluetooth stack topology off the async runtime (`spawn_blocking`) and updates the 15 s cache.
+    /// Refreshes Bluetooth stack topology off the async runtime (`spawn_blocking`) and updates the cache.
     pub async fn refresh_topology(&self, system_root: &Path) -> BtTopology {
         let root = system_root.to_path_buf();
         let cache = self.topology_cache.clone();
@@ -401,8 +405,27 @@ impl BluetoothManager {
                 )
                 .await;
             }
-            let (adapter_path, _, _) = self.resolve_bluez_adapter(&conn, system_root).await?;
+            let (adapter_path, adapter_mac, _) = self.resolve_bluez_adapter(&conn, system_root).await?;
+            if tesla_stack_coexists(&conn, system_root, adapter_mac.as_deref()).await {
+                if !on {
+                    return Err("当前车机蓝牙电源由原车系统统一管理，请在原车中控蓝牙开关中操作，避免与原车蓝牙冲突".into());
+                }
+                let currently_on = get_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered")
+                    .await
+                    .unwrap_or(true);
+                if currently_on {
+                    return Ok("车机蓝牙已处于开启状态".into());
+                }
+                // Safe recovery path: if a previous version or external tool left `hci0` powered
+                // off while `btd` still thinks BT is on, restore `Powered = true` and `Connectable`.
+                set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered", true).await?;
+                let _ = tesla_set_incoming_phone_mode(&conn, true).await;
+                return Ok("已恢复开启车机蓝牙".into());
+            }
             set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered", on).await?;
+            if on {
+                let _ = set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Pairable", true).await;
+            }
             return Ok(if on { "已打开车机蓝牙".into() } else { "已关闭车机蓝牙".into() });
         }
         let _ = prev_pair;
@@ -417,7 +440,7 @@ impl BluetoothManager {
         if system_root == Path::new("/") {
             let conn = self.get_conn().await?;
             let (adapter_path, adapter_mac, bluez_owner) = self.resolve_bluez_adapter(&conn, system_root).await?;
-            let coexist = tesla_stack_coexists(&conn, adapter_mac.as_deref()).await;
+            let coexist = tesla_stack_coexists(&conn, system_root, adapter_mac.as_deref()).await;
             if on {
                 if coexist {
                     let _ = tesla_set_incoming_phone_mode(&conn, true).await;
@@ -449,47 +472,45 @@ impl BluetoothManager {
         if system_root == Path::new("/") {
             let conn = self.get_conn().await?;
             let (adapter_path, adapter_mac, bluez_owner) = self.resolve_bluez_adapter(&conn, system_root).await?;
-            let coexist = tesla_stack_coexists(&conn, adapter_mac.as_deref()).await;
+            let powered = get_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered")
+                .await
+                .unwrap_or(true);
+            if !powered {
+                return Err("车机蓝牙当前未开启，请先点击「恢复开启蓝牙」或在原车蓝牙界面打开".into());
+            }
+            let coexist = tesla_stack_coexists(&conn, system_root, adapter_mac.as_deref()).await;
 
             // Cancel any previous timer before starting a fresh 90 s scan window.
             self.clear_scan_timer();
 
-            let mut used_tesla = false;
-            let mut used_bluez = false;
             if coexist {
+                // Enable incoming phone discovery/pairing cleanly via Tesla's `btd`, but NEVER
+                // call `com.tesla.BluetoothStack.startDiscovery()`/`stopDiscovery()`: that shares
+                // `btd`'s single D-Bus sender and collides with `qtcar-bluetooth`'s own scan state
+                // machine. Calling `Adapter1.StartDiscovery()` on EvuiOS's own persistent D-Bus
+                // connection uses BlueZ's per-client reference-counted discovery cleanly.
                 let _ = tesla_set_incoming_phone_mode(&conn, true).await;
-                if tesla_discovery(&conn, true).await.is_ok() {
-                    used_tesla = true;
-                }
             } else {
                 self.ensure_agent_registered(&conn, &bluez_owner).await;
             }
 
-            if !used_tesla {
-                // Prefer BR/EDR discovery so phones appear quickly without BLE beacon flood.
-                let mut filter: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
-                filter.insert("Transport", zbus::Variant::from("bredr"));
-                let _ = fast_dbus(conn.call_method(
-                    Some("org.bluez"),
-                    adapter_path.as_str(),
-                    Some("org.bluez.Adapter1"),
-                    "SetDiscoveryFilter",
-                    &(filter,),
-                ))
-                .await;
-                match fast_dbus(conn.call_method(
-                    Some("org.bluez"),
-                    adapter_path.as_str(),
-                    Some("org.bluez.Adapter1"),
-                    "StartDiscovery",
-                    &(),
-                ))
-                .await
-                {
-                    Ok(_) => used_bluez = true,
-                    Err(e) if e.contains("InProgress") => used_bluez = true,
-                    Err(e) => return Err(format!("启动蓝牙扫描失败：{e}")),
-                }
+            // Do NOT call `SetDiscoveryFilter` here: Tesla's `/etc/bluetooth/main.conf` sets
+            // `ControllerMode = bredr` and `btd` leaves `current_discovery_filter == NULL`.
+            // Keeping the adapter filter untouched avoids any filter clash with Tesla's `btd`.
+            match fast_dbus(conn.call_method(
+                Some("org.bluez"),
+                adapter_path.as_str(),
+                Some("org.bluez.Adapter1"),
+                "StartDiscovery",
+                &(),
+            ))
+            .await
+            {
+                Ok(_) => {}
+                // In BlueZ, `InProgress` is per D-Bus sender — our own connection already holds
+                // an active discovery session, so keep `used_bluez = true` and refresh the timer.
+                Err(e) if e.contains("InProgress") => {}
+                Err(e) => return Err(format!("启动蓝牙扫描失败：{e}")),
             }
 
             let state_arc = self.state.clone();
@@ -497,22 +518,16 @@ impl BluetoothManager {
             let adapter_clone = adapter_path.clone();
             let handle = tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(SCAN_TIMEOUT_SECS)).await;
-                if used_tesla {
-                    let _ = tesla_discovery(&conn_clone, false).await;
-                }
-                if used_bluez {
-                    let _ = fast_dbus(conn_clone.call_method(
-                        Some("org.bluez"),
-                        adapter_clone.as_str(),
-                        Some("org.bluez.Adapter1"),
-                        "StopDiscovery",
-                        &(),
-                    ))
-                    .await;
-                }
+                let _ = fast_dbus(conn_clone.call_method(
+                    Some("org.bluez"),
+                    adapter_clone.as_str(),
+                    Some("org.bluez.Adapter1"),
+                    "StopDiscovery",
+                    &(),
+                ))
+                .await;
                 let mut g = state_arc.lock().unwrap();
                 g.scan_deadline = None;
-                g.scan_used_tesla_stack = false;
                 g.scan_used_bluez = false;
                 g.scan_timer = None;
                 g.emit_changed();
@@ -521,12 +536,11 @@ impl BluetoothManager {
             {
                 let mut g = self.state.lock().unwrap();
                 g.scan_deadline = Some(Instant::now() + Duration::from_secs(SCAN_TIMEOUT_SECS));
-                g.scan_used_tesla_stack = used_tesla;
-                g.scan_used_bluez = used_bluez;
+                g.scan_used_bluez = true;
                 g.scan_adapter_path = Some(adapter_path);
                 g.scan_timer = Some(handle.abort_handle());
             }
-            return Ok(format!("已开始扫描附近手机（{SCAN_TIMEOUT_SECS} 秒后自动停止）"));
+            return Ok(format!("已开始扫描附近设备（{SCAN_TIMEOUT_SECS} 秒后自动停止）"));
         }
 
         let sys = system_root.to_path_buf();
@@ -554,7 +568,7 @@ impl BluetoothManager {
             }
             let conn = self.get_conn().await?;
             let (adapter_path, adapter_mac, bluez_owner) = self.resolve_bluez_adapter(&conn, system_root).await?;
-            let coexist = tesla_stack_coexists(&conn, adapter_mac.as_deref()).await;
+            let coexist = tesla_stack_coexists(&conn, system_root, adapter_mac.as_deref()).await;
 
             return match action {
                 "pair" => {
@@ -650,29 +664,25 @@ impl BluetoothManager {
     }
 
     async fn stop_scan_inner(&self, system_root: &Path) -> Result<String, String> {
-        let (used_tesla, used_bluez, adapter_opt) = {
+        let (used_bluez, adapter_opt) = {
             let mut g = self.state.lock().unwrap();
             if let Some(h) = g.scan_timer.take() {
                 h.abort();
             }
             g.scan_deadline = None;
-            let t = std::mem::take(&mut g.scan_used_tesla_stack);
             let b = std::mem::take(&mut g.scan_used_bluez);
             let a = g.scan_adapter_path.take();
-            (t, b, a)
+            (b, a)
         };
 
         #[cfg(target_os = "linux")]
         if system_root == Path::new("/") {
             if let Ok(conn) = self.get_conn().await {
-                if used_tesla {
-                    let _ = tesla_discovery(&conn, false).await;
-                }
                 let adapter = match adapter_opt {
                     Some(a) => Some(a),
                     None => self.resolve_bluez_adapter(&conn, system_root).await.ok().map(|x| x.0),
                 };
-                if (used_bluez || !used_tesla)
+                if used_bluez
                     && let Some(ad) = adapter
                 {
                     let _ = fast_dbus(conn.call_method(
@@ -688,7 +698,7 @@ impl BluetoothManager {
             return Ok("已停止蓝牙扫描".into());
         }
 
-        let _ = (used_tesla, used_bluez, adapter_opt);
+        let _ = (used_bluez, adapter_opt);
         let sys = system_root.to_path_buf();
         tokio::task::spawn_blocking(move || sys_resources::bluetooth_scan(&sys, false))
             .await
@@ -1078,14 +1088,26 @@ impl BluetoothManager {
             }
         })?;
         let objs = fetch_bluez_managed_objects(conn).await?;
-        for (path, ifaces) in objs {
-            if let Some(ad) = ifaces.get("org.bluez.Adapter1") {
+        let preferred = front_adapter_path(system_root);
+        let mut adapters: Vec<(String, Option<String>)> = objs
+            .into_iter()
+            .filter_map(|(path, ifaces)| {
+                let ad = ifaces.get("org.bluez.Adapter1")?;
                 let mac = ad
                     .get("Address")
                     .and_then(|v| <&str>::try_from(v).ok())
                     .map(str::to_owned);
-                return Ok((path.to_string(), mac, owner));
-            }
+                Some((path.to_string(), mac))
+            })
+            .collect();
+        adapters.sort_by(|a, b| a.0.cmp(&b.0));
+        if let Some(pref) = preferred
+            && let Some(hit) = adapters.iter().find(|(p, _)| p == &pref)
+        {
+            return Ok((hit.0.clone(), hit.1.clone(), owner));
+        }
+        if let Some((path, mac)) = adapters.into_iter().next() {
+            return Ok((path, mac, owner));
         }
         Err("未检测到可用的 BlueZ 蓝牙适配器".into())
     }
@@ -1121,20 +1143,40 @@ impl BluetoothManager {
                 }
             }
 
-            let mut devices = Vec::new();
-            let mut cache = HashMap::new();
-            for (path, ifaces) in &objs {
+            let preferred_adapter = front_adapter_path(system_root);
+            let mut sorted_paths: Vec<_> = objs.keys().cloned().collect();
+            sorted_paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            // Choose the exact front-cabin adapter from `/var/run/btd/bt-front` when available,
+            // falling back to the lowest-numbered `Adapter1` (`/org/bluez/hci0`, ...).
+            for path in &sorted_paths {
                 let full_path = path.to_string();
-                if adapter_path.is_none()
-                    && let Some(ad) = ifaces.get("org.bluez.Adapter1")
-                {
+                let Some(ad) = objs.get(path).and_then(|m| m.get("org.bluez.Adapter1")) else {
+                    continue;
+                };
+                if preferred_adapter.as_deref() == Some(full_path.as_str()) || adapter_path.is_none() {
                     adapter_path = Some(full_path.clone());
                     adapter_mac = prop_str(ad, "Address");
                     adapter_name = prop_str(ad, "Alias").or_else(|| prop_str(ad, "Name"));
                     powered = prop_bool(ad, "Powered").unwrap_or(false);
                     discoverable = prop_bool(ad, "Discoverable").unwrap_or(false);
                     discovering = prop_bool(ad, "Discovering").unwrap_or(false);
+                    if preferred_adapter.as_deref() == Some(full_path.as_str()) {
+                        break;
+                    }
                 }
+            }
+
+            let adapter_prefix = adapter_path.as_ref().map(|p| format!("{p}/"));
+            let mut devices = Vec::new();
+            let mut cache = HashMap::new();
+            for path in &sorted_paths {
+                let full_path = path.to_string();
+                if let Some(pref) = &adapter_prefix
+                    && !full_path.starts_with(pref.as_str())
+                {
+                    continue;
+                }
+                let Some(ifaces) = objs.get(path) else { continue };
                 if let Some(dev) = ifaces.get("org.bluez.Device1") {
                     let Some(address) = prop_str(dev, "Address") else {
                         continue;
@@ -1181,16 +1223,15 @@ impl BluetoothManager {
             }
 
             if adapter_path.is_some() {
+                let _ = owner;
                 sort_bluetooth_devices(&mut devices);
-                let coexist = tesla_stack_coexists(&conn, adapter_mac.as_deref()).await;
-                if !coexist {
-                    self.ensure_agent_registered(&conn, &owner).await;
-                }
+                // Read-only status queries MUST NEVER register or steal BlueZ's Default Agent.
+                let coexist = tesla_stack_coexists(&conn, system_root, adapter_mac.as_deref()).await;
                 self.state.lock().unwrap().device_cache = cache;
                 let notice = if coexist {
-                    "当前车机运行标准 BlueZ 并与原车蓝牙栈协同，配对确认将由原车/系统协同完成。".into()
+                    "当前与原车蓝牙协同运行：电源开关由原车中控统一管理，这里可直接查看、连接和扫描附近设备。".into()
                 } else {
-                    "当前车机运行标准 BlueZ 蓝牙栈，可直接开关、扫描、核对 6 位配对码并连接 CarPlay 手机。".into()
+                    "当前支持独立蓝牙管理：可直接开关、扫描、核对 6 位配对码并连接无线 CarPlay 手机。".into()
                 };
                 let can_switch_bluez = sys_resources::can_switch_native_bluez(system_root, &bt_type);
                 let bt_overridden = sys_resources::is_bt_type_bind_mounted(system_root);
@@ -1239,14 +1280,12 @@ impl BluetoothManager {
                 can_switch_bluez: sys_resources::can_switch_native_bluez(system_root, &bt_type),
                 bt_overridden: sys_resources::is_bt_type_bind_mounted(system_root),
                 adapter_path: None,
-                adapter_name: Some("特斯拉原厂蓝牙（btd）".into()),
+                adapter_name: Some("原车蓝牙系统".into()),
                 adapter_mac: None,
                 hci_adapters,
                 car_a2dp_state,
                 car_a2dp_device,
-                notice: format!(
-                    "当前车机使用特斯拉私有蓝牙栈（{bt_type}），为保护蓝牙手机钥匙与原车免提通话，默认保持只读不接管；请使用原车蓝牙界面配对，或在「EVUI 投屏」按需切换内置 BlueZ。"
-                ),
+                notice: "当前车机使用原厂蓝牙通道，为保护蓝牙手机钥匙与免提通话，默认保持只读不接管；请使用原车蓝牙界面配对，或在「EVUI 投屏」按需开启兼容蓝牙。".into(),
                 pairing: None,
                 devices: Vec::new(),
             });
@@ -1531,31 +1570,53 @@ async fn get_dbus_name_owner(conn: &zbus::Connection, name: &str) -> Option<Stri
     reply.body().deserialize::<String>().ok().filter(|s| !s.is_empty())
 }
 
-#[cfg(target_os = "linux")]
-async fn tesla_stack_coexists(conn: &zbus::Connection, bluez_mac: Option<&str>) -> bool {
-    if get_dbus_name_owner(conn, "com.tesla.BluetoothStack").await.is_none() {
-        return false;
-    }
-    let Some(expected_mac) = bluez_mac else {
-        return false;
-    };
-    let Ok(reply) = fast_dbus(conn.call_method(
-        Some("com.tesla.BluetoothStack"),
-        "/BluetoothStack",
-        Some("org.freedesktop.DBus.Properties"),
-        "Get",
-        &("com.tesla.BluetoothStack", "adapterAddress"),
-    ))
-    .await
-    else {
+#[cfg(any(target_os = "linux", test))]
+fn front_adapter_path(system_root: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(system_root.join("var/run/btd/bt-front")).ok()?;
+    let idx: u32 = raw.trim().strip_prefix("hci")?.parse().ok()?;
+    Some(format!("/org/bluez/hci{idx}"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_qtcar_bluetooth_running(system_root: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(system_root.join("proc")) else {
         return false;
     };
-    if let Ok(val) = reply.body().deserialize::<zbus::OwnedVariant>()
-        && let Ok(mac) = <&str>::try_from(&val)
-    {
-        return mac.eq_ignore_ascii_case(expected_mac);
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name.to_str() else { continue };
+        if !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+        let comm = comm.trim();
+        if comm == "qtcar-bluetooth" || comm.starts_with("qtcar-bluetoot") {
+            return true;
+        }
+        if let Ok(cmd) = std::fs::read(e.path().join("cmdline"))
+            && cmd.windows(b"qtcar-bluetooth".len()).any(|w| w == b"qtcar-bluetooth")
+        {
+            return true;
+        }
     }
     false
+}
+
+#[cfg(target_os = "linux")]
+async fn tesla_stack_coexists(
+    conn: &zbus::Connection,
+    system_root: &Path,
+    bluez_mac: Option<&str>,
+) -> bool {
+    // 1. If Tesla's native D-Bus Bluetooth service owns a bus name, treat it as coexisting
+    //    unconditionally — never steal the default BlueZ Agent or power-cycle `Adapter1.Powered`
+    //    even if a firmware revision renames `/BluetoothStack` or `adapterAddress`.
+    if get_dbus_name_owner(conn, "com.tesla.BluetoothStack").await.is_some() {
+        return true;
+    }
+    // 2. If `qtcar-bluetooth` is live on this car, Tesla's native UI owns the radio & pairing UI.
+    let _ = bluez_mac;
+    is_qtcar_bluetooth_running(system_root)
 }
 
 #[cfg(target_os = "linux")]
@@ -1572,17 +1633,26 @@ async fn tesla_set_incoming_phone_mode(conn: &zbus::Connection, allow: bool) -> 
 }
 
 #[cfg(target_os = "linux")]
-async fn tesla_discovery(conn: &zbus::Connection, on: bool) -> Result<(), String> {
-    let method = if on { "startDiscovery" } else { "stopDiscovery" };
-    fast_dbus(conn.call_method(
-        Some("com.tesla.BluetoothStack"),
-        "/BluetoothStack",
-        Some("com.tesla.BluetoothStack"),
-        method,
-        &(),
+async fn get_dbus_bool_prop(
+    conn: &zbus::Connection,
+    path: &str,
+    iface: &str,
+    prop: &str,
+) -> Option<bool> {
+    let reply = fast_dbus(conn.call_method(
+        Some("org.bluez"),
+        path,
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(iface, prop),
     ))
     .await
-    .map(|_| ())
+    .ok()?;
+    reply
+        .body()
+        .deserialize::<zbus::OwnedVariant>()
+        .ok()
+        .and_then(|v| bool::try_from(&v).ok())
 }
 
 #[cfg(target_os = "linux")]
@@ -1745,7 +1815,6 @@ fn stage_and_bind_bt_power_guard(run_root: &Path) {
     }
     let guard = concat!(
         "if is_bluez_bt && [ -d /sys/class/bluetooth/hci0 ]; then\n",
-        "        /sbin/sv force-stop bluetoothd >/dev/null 2>&1 || true;\n",
         "        /sbin/sv force-stop btattach >/dev/null 2>&1 || true;\n",
         "        _w=0;\n",
         "        while [ \"$_w\" -lt 25 ] && [ -d /sys/class/bluetooth/hci0 ]; do\n",
@@ -1833,9 +1902,9 @@ fn enable_native_bluez_ram_bind(run_root: &Path) -> Result<String, String> {
 
     std::thread::sleep(Duration::from_millis(2200));
     let _ = run_sv_cmd(&["start", "bluetoothd"]);
+    let _ = run_sv_cmd(&["up", "dbus-session-btd", "btd-helper", "obexd", "btd"]);
     let _ = run_sv_cmd(&["start", "qtcar-bluetooth"]);
-    let _ = run_sv_cmd(&["up", "btd"]);
-    Ok(format!("已切换至特斯拉内置 BlueZ 蓝牙栈（{} / {hci_name}）", read_bt_type(Path::new("/"))))
+    Ok(format!("已切换至特斯拉内置兼容蓝牙（{} / {hci_name}）", read_bt_type(Path::new("/"))))
 }
 
 #[cfg(target_os = "linux")]
@@ -1857,15 +1926,35 @@ fn restore_stock_bt_ram_unbind(run_root: &Path) -> Result<String, String> {
     let _ = std::fs::remove_file("/run/evui-tesla/bt-power-mcu-bluez");
     if detach_res.is_ok() {
         let _ = run_quiet_cmd("/usr/bin/bt-power", &["cycle"]);
+        let _ = run_sv_cmd(&["up", "dbus-session-btd", "btd-helper", "obexd", "btd"]);
         let _ = run_sv_cmd(&["start", "qtcar-bluetooth"]);
     }
     detach_res?;
-    Ok(format!("已恢复特斯拉原厂蓝牙栈（{}）", read_bt_type(Path::new("/"))))
+    Ok(format!("已恢复特斯拉原厂蓝牙（{}）", read_bt_type(Path::new("/"))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_adapter_and_qtcar_coexistence_probes_work() {
+        let root = std::env::temp_dir().join(format!("evui-bt-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("var/run/btd")).unwrap();
+        std::fs::create_dir_all(root.join("proc/4321")).unwrap();
+        assert_eq!(front_adapter_path(&root), None);
+        assert!(!is_qtcar_bluetooth_running(&root));
+
+        std::fs::write(root.join("var/run/btd/bt-front"), "hci1\n").unwrap();
+        assert_eq!(front_adapter_path(&root).as_deref(), Some("/org/bluez/hci1"));
+        std::fs::write(root.join("var/run/btd/bt-front"), "qca\n").unwrap();
+        assert_eq!(front_adapter_path(&root), None);
+
+        std::fs::write(root.join("proc/4321/comm"), "qtcar-bluetooth\n").unwrap();
+        assert!(is_qtcar_bluetooth_running(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn allowed_service_uuids_cover_carplay_audio_and_hid() {

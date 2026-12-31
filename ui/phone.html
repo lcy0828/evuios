@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="data:,">
-<title>发送到车机 · 外观 DIY 工作台</title>
+<title>发送到车机 · 主题商店 DIY 上传</title>
 <style>
   :root { color-scheme: light dark; --bg: #f3f5f8; --card: #fff; --text: #0f172a; --muted: #64748b; --line: rgba(15,23,42,.1); --primary: #2563eb; }
   @media (prefers-color-scheme: dark) { :root { --bg: #111215; --card: #1e2128; --text: #f3f4f6; --muted: #9aa1ad; --line: rgba(255,255,255,.1); --primary: #3e6ae1; } }
@@ -34,7 +34,7 @@
   <h1>EvuiOS 手机助手</h1>
   <div class="tabs" role="tablist">
     <button class="tab" id="tab-send" type="button" aria-selected="true">网址与应用包</button>
-    <button class="tab" id="tab-diy" type="button" aria-selected="false">外观 DIY 工坊</button>
+    <button class="tab" id="tab-diy" type="button" aria-selected="false">主题 DIY 上传</button>
   </div>
 
   <section id="pane-send" style="display:grid;gap:16px">
@@ -49,8 +49,7 @@
       <h2>选择要定制并传回车机的部件</h2>
       <div class="slots" id="diy-slots">
         <button type="button" class="slot-btn" data-slot="wallpaper" aria-pressed="true">16:10 桌面壁纸</button>
-        <button type="button" class="slot-btn" data-slot="car_wrap" aria-pressed="false">3D 车衣贴图</button>
-        <button type="button" class="slot-btn" data-slot="car_plate" aria-pressed="false">个性车牌贴图</button>
+        <button type="button" class="slot-btn" data-slot="car_wrap" aria-pressed="false">原车涂装车衣</button>
         <button type="button" class="slot-btn" data-slot="lock_chime" aria-pressed="false">锁车音效 (.wav)</button>
         <button type="button" class="slot-btn" data-slot="font" aria-pressed="false">全局字体 (.ttf/.otf)</button>
       </div>
@@ -108,8 +107,7 @@ tabDiy.onclick = () => showPane('diy');
 
 const SLOT_META = {
   wallpaper: { accept: 'image/*', aspect: [1920, 1200], mime: 'image/jpeg', desc: '选择手机相册照片，手指拖动与缩放裁切为车机 16:10 高清壁纸（1920×1200），上传后立即生效。' },
-  car_wrap: { accept: 'image/png,image/*', aspect: [1024, 1024], mime: 'image/png', desc: '选择 1:1 车衣 UV 展开贴图（自动标准化为 1024×1024 PNG），同步到车机 3D 预览台与特斯拉玩具箱车衣目录。' },
-  car_plate: { accept: 'image/png,image/*', aspect: [512, 128], mime: 'image/png', desc: '选择个性车牌图案（自动裁切为 4:1 标准 PNG 贴图），零黑屏即时生效。' },
+  car_wrap: { accept: 'image/png,image/*', aspect: [1024, 1024], mime: 'image/png', desc: '选择透明底车衣 PNG 贴图（自动标准化为 1024×1024 PNG），自动写入 U 盘 /Wraps/ 供原车「玩具箱 → 涂装车间」选用。' },
   lock_chime: { accept: '.wav,audio/wav,audio/*', aspect: null, mime: 'audio/wav', desc: '选择 12 秒以内的标准 PCM .wav 音频（≤ 2 MB），可在下方先试听再传回车机作为锁车音效。' },
   font: { accept: '.ttf,.otf,.ttc,font/*', aspect: null, mime: 'application/octet-stream', desc: '选择 .ttf / .otf / .ttc 字体文件（≤ 32 MB），车机端会执行 OpenType 表完整性校验后安全挂载。' },
 };

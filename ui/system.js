@@ -319,7 +319,7 @@ const toggle = (checked, change, label) => h('input', { type: 'checkbox', class:
 } });
 document.addEventListener('click', (e) => {
   const to = e.target.closest?.('a[href]')?.getAttribute('href');
-  if (!DESK || !to || !/^\/($|settings|open\/)/.test(to)) return;
+  if (!DESK || !to || !/^\/($|settings|theme|open\/)/.test(to)) return;
   e.preventDefault();
   Sys.go(to);
 });

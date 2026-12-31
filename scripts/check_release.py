@@ -14,6 +14,17 @@ for path in pathlib.Path(sys.argv[1]).rglob("*"):
     # This literal is the vehicle X11 cookie *path* compiled into statusbar_x11.rs.
     if path.name == "evuios-daemon" and blob.startswith(b"\x7fELF"):
         blob = blob.replace(b"/home/tesla/.Xauthority", b"")
+    # GUARDED_ROOTS in evui.files packs adjacent non-NUL Rust &str literals "/home" + "/root".
+    if path.name == "files" and blob.startswith(b"\x7fELF"):
+        blob = blob.replace(b"/home/root/opt/games", b"")
+    # Public open-source Android Auto AAP head-unit handshake key in evui-android-auto/src/tls.rs.
+    if path.name == "evui-tesla-daemon" and blob.startswith(b"\x7fELF"):
+        blob = re.sub(
+            rb"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAz3XWY2dR/H5Ym3G6TT[\s\S]{1500,1750}?-----END RSA PRIVATE KEY-----\n",
+            b"",
+            blob,
+            count=1,
+        )
     if (path.name in {".env", "local.env", "id_ed25519", "id_rsa"}
             or path.suffix in {".key", ".p12", ".pfx", ".secret", ".pem"}
             or re.search(rb"/Users/|/home/[a-z]|-----[A-Z0-9 ]*PRIVATE KEY|"

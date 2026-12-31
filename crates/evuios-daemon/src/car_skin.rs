@@ -38,12 +38,20 @@ const SLEEP_RELOAD_HOLD: Duration = Duration::from_secs(15);
 const DIY_TOKEN_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// Known candidate font paths on Tesla Linux V11/V12 (`QtCar` UI & CJK fallback fonts).
+/// Real 2026.x AMD/Intel firmware paths under `/usr/share/fonts/` come first, followed by legacy paths.
 const TESLA_UI_FONT_CANDIDATES: &[&str] = &[
+    "usr/share/fonts/universal-sans/UniversalSans-Text-330.ttf",
+    "usr/share/fonts/universal-sans/UniversalSans-Text-530.ttf",
+    "usr/share/fonts/universal-sans/UniversalSans-Text-630.ttf",
+    "usr/share/fonts/gotham/Gotham-Book.otf",
+    "usr/share/fonts/gotham/Gotham-Medium.otf",
+    "usr/share/fonts/gotham/Gotham-Bold.otf",
+    "usr/share/fonts/roboto/Roboto-Regular.ttf",
+    "usr/share/fonts/roboto/Roboto-Medium.ttf",
     "usr/tesla/UI/assets/fonts/Gotham-Book.otf",
     "usr/tesla/UI/assets/fonts/Gotham-Medium.otf",
     "usr/tesla/UI/assets/fonts/GothamSSm-Book.otf",
     "usr/tesla/UI/assets/fonts/GothamSSm-Medium.otf",
-    "usr/tesla/UI/assets/fonts/GothamSSm-Medium.ttf",
     "usr/tesla/UI/assets/fonts/UniversalSans-Regular.otf",
     "usr/tesla/UI/assets/fonts/UniversalSans-Regular.ttf",
     "usr/tesla/UI/assets/fonts/UniversalSans-Medium.otf",
@@ -52,12 +60,678 @@ const TESLA_UI_FONT_CANDIDATES: &[&str] = &[
 ];
 
 const TESLA_CJK_FONT_CANDIDATES: &[&str] = &[
+    "usr/share/fonts/noto/NotoSansCJKsc-Regular.otf",
+    "usr/share/fonts/noto/NotoSansCJKsc-Medium.otf",
     "usr/tesla/UI/assets/fonts/NotoSansCJKsc-Regular.otf",
     "usr/tesla/UI/assets/fonts/NotoSansCJKsc-Regular.ttf",
     "usr/tesla/UI/assets/fonts/DroidSansFallback.ttf",
     "usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
 ];
+
+/// Returns true if a TeslaCam / media USB volume is currently mounted for zero-reboot wrap & chime sync.
+pub fn usb_ready(system_root: &Path) -> bool {
+    usb_root_if_mounted(system_root).is_some()
+}
+
+/// Counts how many real OEM UI + CJK font files exist under `system_root` for memory bind-mount overlays.
+pub fn count_system_font_targets(system_root: &Path) -> usize {
+    TESLA_UI_FONT_CANDIDATES
+        .iter()
+        .chain(TESLA_CJK_FONT_CANDIDATES.iter())
+        .filter(|rel| system_root.join(rel).is_file())
+        .count()
+}
+
+const MAX_HISTORY_ENTRIES: usize = 8;
+const MAX_PRESET_ENTRIES: usize = 12;
+
+/// Check which custom uploaded asset files exist locally on disk (even if not currently active).
+pub fn custom_uploads_present(core: &Core) -> Value {
+    let dir = custom_dir(core);
+    json!({
+        "wallpaper": dir.join("wallpaper.img").is_file(),
+        "car_wrap": dir.join("custom_wrap.png").is_file(),
+        "lock_chime": dir.join("custom_lock_chime.wav").is_file(),
+        "font": dir.join("custom_font.otf").is_file(),
+    })
+}
+
+fn capture_snapshot(s: &crate::state::Settings, now: u64, label: impl Into<String>) -> crate::state::AppearanceRollback {
+    crate::state::AppearanceRollback {
+        id: random_hex::<6>(),
+        saved_at: now,
+        label: label.into(),
+        theme: s.theme.clone(),
+        theme_follows_day_night: s.theme_follows_day_night,
+        appearance: s.appearance.clone(),
+        power_bar: s.statusbar.power_bar.clone(),
+        widgets: s.statusbar.widgets.clone(),
+        statusbar_enabled: s.statusbar.enabled,
+        statusbar_hidden: s.statusbar.hidden,
+        statusbar_style: s.statusbar.style,
+        statusbar_position: s.statusbar.position,
+        statusbar_offset_x: s.statusbar.offset_x,
+        statusbar_compact: s.statusbar.compact,
+        statusbar_auto_avoid: s.statusbar.auto_avoid,
+        statusbar_hide_in_fullscreen: s.statusbar.hide_in_fullscreen,
+        statusbar_hide_when_locked: s.statusbar.hide_when_locked,
+        statusbar_show_hud_lv: s.statusbar.show_hud_lv,
+        statusbar_show_hud_sys: s.statusbar.show_hud_sys,
+        statusbar_long_press_action: s.statusbar.long_press_action.clone(),
+    }
+}
+
+fn apply_snapshot_to_settings(s: &mut crate::state::Settings, snap: &crate::state::AppearanceRollback) {
+    s.theme = snap.theme.clone();
+    s.theme_follows_day_night = snap.theme_follows_day_night;
+    s.appearance = snap.appearance.clone();
+    s.statusbar.power_bar = snap.power_bar.clone();
+    s.statusbar.widgets = snap.widgets.clone();
+    s.statusbar.enabled = snap.statusbar_enabled;
+    s.statusbar.hidden = snap.statusbar_hidden;
+    s.statusbar.style = snap.statusbar_style;
+    s.statusbar.position = snap.statusbar_position;
+    s.statusbar.offset_x = snap.statusbar_offset_x;
+    s.statusbar.compact = snap.statusbar_compact;
+    s.statusbar.auto_avoid = snap.statusbar_auto_avoid;
+    s.statusbar.hide_in_fullscreen = snap.statusbar_hide_in_fullscreen;
+    s.statusbar.hide_when_locked = snap.statusbar_hide_when_locked;
+    s.statusbar.show_hud_lv = snap.statusbar_show_hud_lv;
+    s.statusbar.show_hud_sys = snap.statusbar_show_hud_sys;
+    if !snap.statusbar_long_press_action.is_empty() {
+        s.statusbar.long_press_action = snap.statusbar_long_press_action.clone();
+    }
+    s.statusbar.stealth_clean_mode = false;
+}
+
+fn push_history_locked(s: &mut crate::state::Settings, now: u64, label: impl Into<String>) {
+    let snap = capture_snapshot(s, now, label);
+    s.previous_appearance = Some(snap.clone());
+    s.appearance_history.insert(0, snap);
+    s.appearance_history.truncate(MAX_HISTORY_ENTRIES);
+}
+
+/// Snapshot the owner's current theme, layout, wallpaper, car skins, and HUD preset before modifying them,
+/// pushing onto the multi-step history stack so the owner can always step back cleanly.
+pub fn snapshot_for_undo(core: &Core, label: &str) {
+    let now = core.now();
+    let _ = core.settings.change(|s| {
+        push_history_locked(s, now, label);
+    });
+}
+
+/// One-tap restore to the most recent snapshot (alias for `restore_history(core, "")`).
+pub fn undo_last(core: &Arc<Core>) -> Result<Value, String> {
+    restore_history(core, "")
+}
+
+/// Sanitize a saved history/preset snapshot against currently installed packages & on-disk custom uploads
+/// (lock-free w.r.t. `core.settings`) so restoring an old snapshot after uninstalling a pack or deleting a
+/// custom asset never leaves a dangling `font_source` / `theme` that breaks `sync_all()`.
+fn sanitize_snapshot_for_core(core: &Core, snap: &mut crate::state::AppearanceRollback) {
+    let dir = custom_dir(core);
+    let theme_ok = crate::themes::builtin_style_specs().iter().any(|b| b.id == snap.theme)
+        || core.apps.manifest(&snap.theme).is_some_and(|m| m.theme.is_some());
+    if !theme_ok {
+        snap.theme = "theme.hyperos".into();
+    }
+    let wp = snap.appearance.wallpaper_source.as_str();
+    let wp_ok = wp == "theme"
+        || (wp == "custom" && dir.join("wallpaper.img").is_file())
+        || wp
+            .strip_prefix("package:")
+            .is_some_and(|id| core.apps.manifest(id).is_some_and(|m| m.appearance.as_ref().and_then(|a| a.wallpaper.as_ref()).is_some()));
+    if !wp_ok {
+        snap.appearance.wallpaper_source = "theme".into();
+    }
+    let keep_opt = |src: &mut Option<String>, custom_file: &str, check_pkg: fn(&evpkg_spec::Manifest) -> bool| {
+        let ok = match src.as_deref() {
+            None => true,
+            Some("custom") => dir.join(custom_file).is_file(),
+            Some(raw) => {
+                let id = raw.strip_prefix("package:").unwrap_or(raw);
+                core.apps.manifest(id).is_some_and(|m| check_pkg(&m))
+            }
+        };
+        if !ok {
+            *src = None;
+        }
+    };
+    keep_opt(&mut snap.appearance.car_wrap_source, "custom_wrap.png", |m| {
+        m.appearance.as_ref().and_then(|a| a.car_wrap.as_ref()).and_then(|w| w.wrap_png.as_ref()).is_some()
+    });
+    keep_opt(&mut snap.appearance.car_plate_source, "custom_plate.png", |m| {
+        m.appearance.as_ref().and_then(|a| a.car_wrap.as_ref()).and_then(|w| w.plate_png.as_ref()).is_some()
+    });
+    keep_opt(&mut snap.appearance.lock_chime_source, "custom_lock_chime.wav", |m| {
+        m.appearance.as_ref().and_then(|a| a.sounds.as_ref()).and_then(|sn| sn.lock_chime.as_ref()).is_some()
+    });
+    keep_opt(&mut snap.appearance.font_source, "custom_font.otf", |m| {
+        m.appearance.as_ref().and_then(|a| a.font.as_ref()).is_some_and(|f| f.ui_font.is_some() || f.cjk_font.is_some())
+    });
+}
+
+/// Restore any snapshot from `appearance_history` by `id` (or newest when `id` is empty).
+pub fn restore_history(core: &Arc<Core>, id: &str) -> Result<Value, String> {
+    let target = core.settings.read(|s| {
+        if id.is_empty() {
+            s.appearance_history
+                .first()
+                .cloned()
+                .or_else(|| s.previous_appearance.clone())
+        } else {
+            s.appearance_history
+                .iter()
+                .find(|h| h.id == id)
+                .cloned()
+                .or_else(|| s.previous_appearance.clone().filter(|p| p.id == id))
+        }
+    });
+    let mut prev = target.ok_or("没有找到对应的历史外观快照")?;
+    sanitize_snapshot_for_core(core, &mut prev);
+    let now = core.now();
+    let prev_label = if prev.label.is_empty() { "历史版本".to_owned() } else { prev.label.clone() };
+    core.settings
+        .change(|s| {
+            push_history_locked(s, now, "恢复历史快照前");
+            apply_snapshot_to_settings(s, &prev);
+        })
+        .map_err(|e| format!("恢复历史快照失败：{e}"))?;
+    let st = sync_all(core)?;
+    let c = core.clone();
+    let _ = launcher::reconcile(&c);
+    core.statusbar.notify();
+    notify_theme_and_state(core);
+    core.audit("evuios", None, "system", &format!("恢复历史外观快照（{prev_label}）"));
+    Ok(json!({
+        "restored_label": prev_label,
+        "requires_reload": st.reload_needed,
+        "usb_ready": usb_ready(&core.cfg.system_root),
+    }))
+}
+
+fn apply_draft_to_settings(
+    core: &Core,
+    s: &mut crate::state::Settings,
+    draft: &Value,
+) -> Result<(Vec<&'static str>, bool, bool, bool), String> {
+    use crate::state::{StatusBarAnchor, StatusBarStyle};
+    let mut changed: Vec<&'static str> = Vec::new();
+    let mut wrap_changed = false;
+    let mut chime_changed = false;
+    let mut font_changed = false;
+
+    if let Some(tid) = draft["theme"].as_str() {
+        let tid = tid.trim();
+        let valid_theme = crate::themes::builtin_style_specs().iter().any(|b| b.id == tid)
+            || core.apps.manifest(tid).is_some_and(|m| m.theme.is_some());
+        if !valid_theme {
+            return Err(format!("所选配色主题“{tid}”未安装"));
+        }
+        if s.theme != tid {
+            s.theme = tid.to_owned();
+            changed.push("配色方案");
+        }
+    }
+    if let Some(follow) = draft["theme_follows_day_night"].as_bool()
+        && s.theme_follows_day_night != follow
+    {
+        s.theme_follows_day_night = follow;
+        changed.push("昼夜跟随");
+    }
+    if let Some(ul) = draft["ui_layout"].as_str()
+        && matches!(ul, "cockpit" | "zen" | "rail")
+        && s.appearance.ui_layout != ul
+    {
+        s.appearance.ui_layout = ul.to_owned();
+        changed.push("座舱布局");
+    }
+    if let Some(cols) = draft["grid_columns"].as_u64() {
+        let c = cols.clamp(4, 6) as u8;
+        if s.appearance.grid_columns != c {
+            s.appearance.grid_columns = c;
+            if !changed.contains(&"座舱布局") {
+                changed.push("座舱布局");
+            }
+        }
+    }
+    if let Some(ws) = draft["wallpaper_source"].as_str() {
+        let ws = ws.trim();
+        let valid_ws = ws == "theme"
+            || (ws == "custom" && custom_dir(core).join("wallpaper.img").is_file())
+            || ws.strip_prefix("package:").is_some_and(|id| {
+                evpkg_spec::is_valid_app_id(id)
+                    && core.apps.manifest(id).is_some_and(|m| m.appearance.as_ref().and_then(|a| a.wallpaper.as_ref()).is_some())
+            });
+        if valid_ws && s.appearance.wallpaper_source != ws {
+            s.appearance.wallpaper_source = ws.to_owned();
+            changed.push("桌面壁纸");
+        }
+    }
+    if let Some(dim) = draft["dim_percent"].as_u64() {
+        let d = dim.min(90) as u8;
+        if s.appearance.dim_percent != d {
+            s.appearance.dim_percent = d;
+            if !changed.contains(&"桌面壁纸") {
+                changed.push("桌面壁纸");
+            }
+        }
+    }
+    if let Some(v) = draft.get("accent_override") {
+        let next = if v.is_null() || v.as_str() == Some("") {
+            None
+        } else if let Some(hex) = v.as_str()
+            && hex.len() == 7
+            && hex.starts_with('#')
+            && hex.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+        {
+            Some(hex.to_ascii_lowercase())
+        } else {
+            s.appearance.accent_override.clone()
+        };
+        if s.appearance.accent_override != next {
+            s.appearance.accent_override = next;
+            if !changed.contains(&"配色方案") {
+                changed.push("配色方案");
+            }
+        }
+    }
+    if let Some(op) = draft["card_opacity_percent"].as_u64() {
+        let o = op.clamp(55, 100) as u8;
+        if s.appearance.card_opacity_percent != o {
+            s.appearance.card_opacity_percent = o;
+            if !changed.contains(&"桌面壁纸") {
+                changed.push("桌面壁纸");
+            }
+        }
+    }
+    if let Some(rp) = draft["radius_preset"].as_str()
+        && matches!(rp, "theme" | "sharp" | "tesla" | "pill")
+        && s.appearance.radius_preset != rp
+    {
+        s.appearance.radius_preset = rp.to_owned();
+        if !changed.contains(&"座舱布局") {
+            changed.push("座舱布局");
+        }
+    }
+    if let Some(ss) = draft.get("screensaver").and_then(Value::as_object) {
+        let prev_ss = s.appearance.screensaver.clone();
+        if let Some(en) = ss.get("enabled").and_then(Value::as_bool) {
+            s.appearance.screensaver.enabled = en;
+        }
+        if let Some(st) = ss.get("style").and_then(Value::as_str)
+            && matches!(st, "minimal_clock" | "energy_gauge" | "car_stage")
+        {
+            s.appearance.screensaver.style = st.to_owned();
+        }
+        if let Some(mins) = ss.get("auto_idle_minutes").and_then(Value::as_u64) {
+            s.appearance.screensaver.auto_idle_minutes = mins.min(60) as u8;
+        }
+        if let Some(chg) = ss.get("auto_when_charging").and_then(Value::as_bool) {
+            s.appearance.screensaver.auto_when_charging = chg;
+        }
+        if s.appearance.screensaver != prev_ss {
+            changed.push("驻车屏保");
+        }
+    }
+    if let Some(pol) = draft["reload_policy"].as_str()
+        && matches!(pol, "confirm_immediate" | "defer_until_sleep")
+        && s.appearance.reload_policy != pol
+    {
+        s.appearance.reload_policy = pol.to_owned();
+        changed.push("字体重载策略");
+    }
+
+    let dir = custom_dir(core);
+    let parse_opt_slot = |v: &Value, custom_file: &str, check_pkg: fn(&evpkg_spec::Manifest) -> bool| -> Option<Option<String>> {
+        if v.is_null() || v.as_str() == Some("") {
+            return Some(None);
+        }
+        let raw = v.as_str()?.trim();
+        if raw == "custom" {
+            return dir.join(custom_file).is_file().then(|| Some("custom".to_owned()));
+        }
+        let pkg = raw.strip_prefix("package:").unwrap_or(raw);
+        if evpkg_spec::is_valid_app_id(pkg) && core.apps.manifest(pkg).is_some_and(|m| check_pkg(&m)) {
+            return Some(Some(pkg.to_owned()));
+        }
+        None
+    };
+
+    if let Some(v) = draft.get("car_wrap_source")
+        && let Some(next) = parse_opt_slot(v, "custom_wrap.png", |m| {
+            m.appearance.as_ref().and_then(|a| a.car_wrap.as_ref()).and_then(|w| w.wrap_png.as_ref()).is_some()
+        })
+        && s.appearance.car_wrap_source != next
+    {
+        s.appearance.car_wrap_source = next;
+        wrap_changed = true;
+        changed.push("原车涂装车衣");
+    }
+    if let Some(v) = draft.get("lock_chime_source")
+        && let Some(next) = parse_opt_slot(v, "custom_lock_chime.wav", |m| {
+            m.appearance.as_ref().and_then(|a| a.sounds.as_ref()).and_then(|sn| sn.lock_chime.as_ref()).is_some()
+        })
+        && s.appearance.lock_chime_source != next
+    {
+        s.appearance.lock_chime_source = next;
+        chime_changed = true;
+        changed.push("原车锁车音效");
+    }
+    if let Some(v) = draft.get("font_source")
+        && let Some(next) = parse_opt_slot(v, "custom_font.otf", |m| {
+            m.appearance.as_ref().and_then(|a| a.font.as_ref()).is_some_and(|f| f.ui_font.is_some() || f.cjk_font.is_some())
+        })
+        && s.appearance.font_source != next
+    {
+        s.appearance.font_source = next;
+        font_changed = true;
+        changed.push("原车全局字体");
+    }
+
+    if let Some(sb) = draft.get("statusbar").and_then(Value::as_object) {
+        let prev_sb = s.statusbar.clone();
+        if let Some(v) = sb.get("enabled").and_then(Value::as_bool) {
+            s.statusbar.enabled = v;
+        }
+        if let Some(v) = sb.get("hidden").and_then(Value::as_bool) {
+            s.statusbar.hidden = v;
+        }
+        if let Some(st) = sb.get("style").and_then(Value::as_str) {
+            s.statusbar.style = match st {
+                "glass" => StatusBarStyle::Glass,
+                "pill" => StatusBarStyle::Pill,
+                _ => StatusBarStyle::Native,
+            };
+        }
+        if let Some(pos) = sb.get("position").and_then(Value::as_str) {
+            s.statusbar.position = match pos {
+                "left" => StatusBarAnchor::Left,
+                "center" => StatusBarAnchor::Center,
+                "right" => StatusBarAnchor::Right,
+                _ => StatusBarAnchor::Auto,
+            };
+        }
+        if let Some(ox) = sb.get("offset_x").and_then(Value::as_i64) {
+            s.statusbar.offset_x = ox.clamp(-360, 360) as i16;
+        }
+        if let Some(v) = sb.get("compact").and_then(Value::as_bool) {
+            s.statusbar.compact = v;
+        }
+        if let Some(v) = sb.get("auto_avoid").and_then(Value::as_bool) {
+            s.statusbar.auto_avoid = v;
+        }
+        if let Some(v) = sb.get("hide_in_fullscreen").and_then(Value::as_bool) {
+            s.statusbar.hide_in_fullscreen = v;
+        }
+        if let Some(v) = sb.get("hide_when_locked").and_then(Value::as_bool) {
+            s.statusbar.hide_when_locked = v;
+        }
+        if let Some(v) = sb.get("show_hud_lv").and_then(Value::as_bool) {
+            s.statusbar.show_hud_lv = v;
+        }
+        if let Some(v) = sb.get("show_hud_sys").and_then(Value::as_bool) {
+            s.statusbar.show_hud_sys = v;
+        }
+        if let Some(lp) = sb.get("long_press_action").and_then(Value::as_str)
+            && matches!(lp, "open_home" | "open_sentry" | "toggle_hidden")
+        {
+            s.statusbar.long_press_action = lp.to_owned();
+        }
+        if let Some(pb) = sb.get("power_bar").and_then(Value::as_object) {
+            if let Some(v) = pb.get("enabled").and_then(Value::as_bool) {
+                s.statusbar.power_bar.enabled = v;
+            }
+            if let Some(px) = pb.get("height_px").and_then(Value::as_u64) {
+                s.statusbar.power_bar.height_px = px.clamp(2, 6) as u8;
+            }
+            if let Some(pos) = pb.get("position").and_then(Value::as_str)
+                && matches!(pos, "top_edge" | "below_bar")
+            {
+                s.statusbar.power_bar.position = pos.to_owned();
+            }
+            if let Some(v) = pb.get("show_charge_pulse").and_then(Value::as_bool) {
+                s.statusbar.power_bar.show_charge_pulse = v;
+            }
+        }
+        if let Some(arr) = sb.get("widgets").and_then(Value::as_array) {
+            for item in arr {
+                let Some(id) = item["id"].as_str() else { continue };
+                if let Some(slot) = s.statusbar.widgets.iter_mut().find(|w| w.id == id) {
+                    if let Some(en) = item["enabled"].as_bool() {
+                        slot.enabled = en;
+                    }
+                    if let Some(anc) = item["anchor"].as_str()
+                        && matches!(anc, "bottom_right" | "top_right" | "bottom_left")
+                    {
+                        slot.anchor = anc.to_owned();
+                    }
+                }
+            }
+        }
+        if s.statusbar != prev_sb {
+            changed.push("原车顶栏与微卡");
+        }
+    }
+
+    Ok((changed, wrap_changed, chime_changed, font_changed))
+}
+
+/// Atomically commit a full staged draft from the Theme Store mixer, recording one clean history snapshot
+/// and returning an honest per-item delivery receipt (`instant`, `usb_synced`, `usb_missing`, `requires_reload`).
+pub fn commit_draft(core: &Arc<Core>, draft: &Value, label: Option<&str>) -> Result<Value, String> {
+    let now = core.now();
+    let mut probe = core.settings.get();
+    let (changed, wrap_changed, chime_changed, font_changed) = apply_draft_to_settings(core, &mut probe, draft)?;
+    if changed.is_empty() {
+        return Ok(json!({
+            "changed": [],
+            "instant": [],
+            "usb_synced": [],
+            "usb_missing": false,
+            "requires_reload": false,
+            "reload_policy": probe.appearance.reload_policy,
+        }));
+    }
+    let snap_label = label
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("修改{}前", changed.join("·")));
+    // Validate and stage on a clone before touching settings, so an error never leaves a dirty history entry.
+    let mut staged_err = None;
+    let mut applied_now = false;
+    core.settings
+        .change(|s| {
+            let mut trial = s.clone();
+            if let Err(e) = apply_draft_to_settings(core, &mut trial, draft) {
+                staged_err = Some(e);
+                return;
+            }
+            push_history_locked(s, now, &snap_label);
+            let hist = s.appearance_history.clone();
+            let prev = s.previous_appearance.clone();
+            *s = trial;
+            s.appearance_history = hist;
+            s.previous_appearance = prev;
+            s.statusbar.stealth_clean_mode = false;
+            applied_now = true;
+        })
+        .map_err(|e| format!("保存主题草稿失败：{e}"))?;
+    if let Some(e) = staged_err {
+        return Err(e);
+    }
+    let _ = applied_now;
+    let st = sync_all(core)?;
+    let usb_ok = usb_ready(&core.cfg.system_root);
+    let mut instant = Vec::new();
+    let mut usb_synced = Vec::new();
+    let mut usb_missing = false;
+    for &item in &changed {
+        match item {
+            "原车涂装车衣" => {
+                let active = core.settings.read(|s| s.appearance.car_wrap_source.is_some());
+                if !active {
+                    instant.push("已移除自定义涂装车衣".to_owned());
+                } else if usb_ok {
+                    usb_synced.push("涂装车衣已写入 U 盘 /Wraps/EvuiOS_Custom.png（前往原车「玩具箱 → 涂装车间」选用）".to_owned());
+                } else {
+                    usb_missing = true;
+                    usb_synced.push("涂装车衣已保存，暂未检测到记录仪 U 盘（插盘后将自动同步）".to_owned());
+                }
+            }
+            "原车锁车音效" => {
+                let active = core.settings.read(|s| s.appearance.lock_chime_source.is_some());
+                if !active {
+                    instant.push("已恢复原版锁车音效".to_owned());
+                } else if usb_ok {
+                    usb_synced.push("锁车音效已同步至 U 盘 LockChime.wav（已备份原音，锁车即刻生效）".to_owned());
+                } else {
+                    usb_missing = true;
+                    usb_synced.push("锁车音效已保存，暂未检测到记录仪 U 盘（插盘后将自动同步）".to_owned());
+                }
+            }
+            "原车全局字体" => {}
+            other => instant.push(other.to_owned()),
+        }
+    }
+    let requires_reload = font_changed && st.reload_needed;
+    core.statusbar.notify();
+    notify_theme_and_state(core);
+    core.audit("evuios", None, "system", &format!("应用了主题商店配置（{}）", changed.join("、")));
+    let _ = (wrap_changed, chime_changed);
+    Ok(json!({
+        "changed": changed,
+        "instant": instant,
+        "usb_synced": usb_synced,
+        "usb_missing": usb_missing,
+        "requires_reload": requires_reload,
+        "reload_policy": core.settings.read(|s| s.appearance.reload_policy.clone()),
+    }))
+}
+
+/// Granular reset (`desktop` | `hud` | `car_skin` | `factory_all`) with automatic history snapshot so even reset is undoable!
+pub fn reset_scope(core: &Arc<Core>, scope: &str) -> Result<Value, String> {
+    let now = core.now();
+    let (label, msg) = match scope {
+        "desktop" => ("还原桌面外观前", "已将桌面配色、布局与壁纸恢复为出厂默认"),
+        "hud" => ("还原顶栏与微卡前", "已将原车顶栏、能量条与悬浮微卡恢复为默认"),
+        "car_skin" => ("还原原车换肤前", "已将车衣、锁车音效与全局字体恢复为原厂"),
+        "factory_all" => ("恢复出厂初始状态前", "已全部恢复为 EvuiOS 出厂初始外观（已下载主题包保留）"),
+        _ => return Err(format!("不支持的还原范围 '{scope}'")),
+    };
+    core.settings
+        .change(|s| {
+            push_history_locked(s, now, label);
+            s.statusbar.stealth_clean_mode = false;
+            if matches!(scope, "desktop" | "factory_all") {
+                s.theme = "theme.hyperos".into();
+                s.theme_follows_day_night = false;
+                s.appearance.wallpaper_source = "theme".into();
+                s.appearance.dim_percent = 45;
+                s.appearance.accent_override = None;
+                s.appearance.card_opacity_percent = 100;
+                s.appearance.radius_preset = "theme".into();
+                s.appearance.ui_layout = "cockpit".into();
+                s.appearance.grid_columns = 5;
+                s.appearance.screensaver = crate::state::ScreensaverConfig::default();
+            }
+            if matches!(scope, "hud" | "factory_all") {
+                s.statusbar = crate::state::StatusBarConfig::default();
+            }
+            if matches!(scope, "car_skin" | "factory_all") {
+                s.appearance.car_wrap_source = None;
+                s.appearance.car_plate_source = None;
+                s.appearance.car_model_source = None;
+                s.appearance.font_source = None;
+                s.appearance.lock_chime_source = None;
+                s.appearance.pending_sleep_reload = false;
+                s.appearance.ui_tweaks.clear();
+            }
+        })
+        .map_err(|e| format!("还原默认配置失败：{e}"))?;
+    let st = sync_all(core)?;
+    core.statusbar.notify();
+    notify_theme_and_state(core);
+    core.audit("evuios", None, "system", msg);
+    Ok(json!({
+        "scope": scope,
+        "message": msg,
+        "requires_reload": st.reload_needed,
+    }))
+}
+
+/// Save either current live state or a staged draft into the owner's named presets list.
+pub fn save_preset(core: &Arc<Core>, name: &str, draft: Option<&Value>) -> Result<Value, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 24 {
+        return Err("方案名称需为 1 到 24 个字符".into());
+    }
+    let mut base = core.settings.get();
+    if let Some(d) = draft {
+        let _ = apply_draft_to_settings(core, &mut base, d)?;
+    }
+    let now = core.now();
+    let snap = capture_snapshot(&base, now, trimmed);
+    let mut saved_id = random_hex::<6>();
+    core.settings
+        .change(|s| {
+            if let Some(existing) = s.appearance_presets.iter_mut().find(|p| p.name == trimmed) {
+                existing.created_at = now;
+                existing.snapshot = snap.clone();
+                saved_id = existing.id.clone();
+            } else {
+                s.appearance_presets.insert(
+                    0,
+                    crate::state::AppearancePreset {
+                        id: saved_id.clone(),
+                        name: trimmed.to_owned(),
+                        created_at: now,
+                        snapshot: snap.clone(),
+                    },
+                );
+                s.appearance_presets.truncate(MAX_PRESET_ENTRIES);
+            }
+        })
+        .map_err(|e| format!("保存方案失败：{e}"))?;
+    core.bus.send(To::System, "state.changed", json!({}));
+    Ok(json!({"id": saved_id, "name": trimmed}))
+}
+
+pub fn apply_preset(core: &Arc<Core>, id: &str) -> Result<Value, String> {
+    let mut preset = core
+        .settings
+        .read(|s| s.appearance_presets.iter().find(|p| p.id == id).cloned())
+        .ok_or("找不到该收藏方案")?;
+    sanitize_snapshot_for_core(core, &mut preset.snapshot);
+    let now = core.now();
+    core.settings
+        .change(|s| {
+            push_history_locked(s, now, format!("切换至「{}」前", preset.name));
+            apply_snapshot_to_settings(s, &preset.snapshot);
+        })
+        .map_err(|e| format!("应用方案失败：{e}"))?;
+    let st = sync_all(core)?;
+    core.statusbar.notify();
+    notify_theme_and_state(core);
+    core.audit("evuios", None, "system", &format!("应用了自存外观方案「{}」", preset.name));
+    Ok(json!({
+        "name": preset.name,
+        "requires_reload": st.reload_needed,
+        "usb_ready": usb_ready(&core.cfg.system_root),
+    }))
+}
+
+pub fn delete_preset(core: &Core, id: &str) -> Result<Value, String> {
+    core.settings
+        .change(|s| {
+            s.appearance_presets.retain(|p| p.id != id);
+        })
+        .map_err(|e| format!("删除方案失败：{e}"))?;
+    core.bus.send(To::System, "state.changed", json!({}));
+    Ok(json!({"ok": true}))
+}
 
 /// Safe non-critical `QtCar` `UIMarkup` decorative views offered in the layout laboratory.
 /// Safety-critical views (`speed`, `gear`, `telltale`, `alert`, `takeOver`, `camera`, `blindSpot`, `autopilot`)
@@ -517,6 +1191,29 @@ pub fn covered_places(core: &Core) -> BTreeSet<PathBuf> {
     cover::places(&skin_work_dir(core)).unwrap_or_default()
 }
 
+/// Read a custom-uploaded binary asset on disk regardless of whether it is currently active (for Draft preview).
+pub fn read_custom_asset(core: &Core, slot: &str) -> Option<(String, Vec<u8>)> {
+    let dir = custom_dir(core);
+    match slot {
+        "wallpaper" => {
+            let bytes = fs::read(dir.join("wallpaper.img")).ok()?;
+            let mime = validate_wallpaper_bytes(&bytes).ok()?.to_owned();
+            Some((mime, bytes))
+        }
+        "car_wrap" => {
+            let bytes = fs::read(dir.join("custom_wrap.png")).ok()?;
+            let _ = validate_png_bytes(&bytes, MAX_WRAP_PNG_BYTES, 4096).ok()?;
+            Some(("image/png".into(), bytes))
+        }
+        "lock_chime" => {
+            let bytes = fs::read(dir.join("custom_lock_chime.wav")).ok()?;
+            let _ = validate_wav_chime(&bytes).ok()?;
+            Some(("audio/wav".into(), bytes))
+        }
+        _ => None,
+    }
+}
+
 /// Read the active binary asset + MIME type for `slot` (`wallpaper`, `car_wrap`, `car_plate`, `lock_chime`, `car_model`),
 /// resolving either `"custom"` uploads or installed declarative appearance packages.
 pub fn read_active_asset(core: &Core, slot: &str) -> Option<(String, Vec<u8>)> {
@@ -665,6 +1362,7 @@ pub fn reset_slot(core: &Arc<Core>, slot: &str) -> Result<Value, String> {
         return Ok(json!({"slot": slot, "requires_reload": false}));
     }
     let mut requires_reload = false;
+    snapshot_for_undo(core, &format!("重置「{slot}」前"));
     match slot {
         "all" => {
             restore_all(core);
@@ -674,6 +1372,7 @@ pub fn reset_slot(core: &Arc<Core>, slot: &str) -> Result<Value, String> {
                 s.appearance.accent_override = None;
                 s.appearance.card_opacity_percent = 100;
                 s.appearance.radius_preset = "theme".into();
+                s.appearance.ui_layout = "cockpit".into();
                 s.appearance.launcher_titles.clear();
             });
             requires_reload = core.car_skin.status().reload_needed;
@@ -844,6 +1543,7 @@ pub fn save_uploaded_asset(core: &Arc<Core>, slot: &str, bytes: &[u8]) -> Result
     match slot {
         "wallpaper" => {
             let mime = validate_wallpaper_bytes(bytes)?;
+            snapshot_for_undo(core, "更换自定义壁纸前");
             atomic_write(&dir.join("wallpaper.img"), bytes)?;
             core.settings
                 .change(|s| s.appearance.wallpaper_source = "custom".into())
@@ -854,6 +1554,7 @@ pub fn save_uploaded_asset(core: &Arc<Core>, slot: &str, bytes: &[u8]) -> Result
         }
         "car_wrap" => {
             let (w, h) = validate_png_bytes(bytes, MAX_WRAP_PNG_BYTES, 4096)?;
+            snapshot_for_undo(core, "更换自定义车衣前");
             atomic_write(&dir.join("custom_wrap.png"), bytes)?;
             core.settings
                 .change(|s| s.appearance.car_wrap_source = Some("custom".into()))
@@ -876,6 +1577,7 @@ pub fn save_uploaded_asset(core: &Arc<Core>, slot: &str, bytes: &[u8]) -> Result
         }
         "font" => {
             let font_kind = validate_opentype_font(bytes)?;
+            snapshot_for_undo(core, "更换原车字体前");
             atomic_write(&dir.join("custom_font.otf"), bytes)?;
             core.settings
                 .change(|s| s.appearance.font_source = Some("custom".into()))
@@ -887,6 +1589,7 @@ pub fn save_uploaded_asset(core: &Arc<Core>, slot: &str, bytes: &[u8]) -> Result
         }
         "lock_chime" => {
             let duration_ms = validate_wav_chime(bytes)?;
+            snapshot_for_undo(core, "更换锁车音效前");
             atomic_write(&dir.join("custom_lock_chime.wav"), bytes)?;
             core.settings
                 .change(|s| s.appearance.lock_chime_source = Some("custom".into()))
@@ -1085,17 +1788,8 @@ pub fn sync_all(core: &Core) -> Result<SkinStatus, String> {
         }
     }
 
-    if let Some(ref model_src) = app_cfg.car_model_source {
-        // Stage declarative car model descriptor in `<run_root>/appearance/model/active.json` for preview & synthesis.
-        let model_dir = hot_root.join("model");
-        let _ = fs::create_dir_all(&model_dir);
-        let _ = fs::write(
-            model_dir.join("active.json"),
-            serde_json::to_vec(&json!({"source": model_src, "updated_at": core.now()})).unwrap_or_default(),
-        );
-    } else {
-        let _ = fs::remove_dir_all(hot_root.join("model"));
-    }
+    // Clean up any legacy placeholder model descriptor directory from older versions.
+    let _ = fs::remove_dir_all(hot_root.join("model"));
 
     let mut mounted = false;
     let mut last_error = None;
@@ -1127,9 +1821,9 @@ pub fn sync_all(core: &Core) -> Result<SkinStatus, String> {
     }
 
     let mut g = core.car_skin.inner.lock().unwrap();
-    g.current_font_sig = staged_font_sig;
+    g.current_font_sig = if last_error.is_none() { staged_font_sig } else { None };
     g.status.mounted = mounted;
-    g.status.covered_files = staged_targets;
+    g.status.covered_files = if last_error.is_none() { staged_targets } else { Vec::new() };
     g.status.hot_wrap_staged = hot_wrap_staged;
     g.status.hot_chime_staged = hot_chime_staged;
     g.status.reload_needed = g.current_font_sig != g.last_reloaded_font_sig;
@@ -1278,10 +1972,13 @@ pub fn apply_reload_choice(core: &Arc<Core>, mode: &str) -> Result<Value, String
             core.car_skin.arm_watchdog("evuios:ui-reload");
             let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
                 && (cfg!(not(target_os = "linux")) || core.cfg.dev || core.vehicle.is_connected());
+            let old_pid = find_qtcar_pid(&core.cfg.system_root);
             let message = if use_sim {
                 "已完成模拟原车界面重载，新字体/车模已生效".to_owned()
             } else {
-                car_system::execute_car_restart(&core.cfg.system_root, car_system::CarRestartKind::UiReload)?
+                let m = car_system::execute_car_restart(&core.cfg.system_root, car_system::CarRestartKind::UiReload)?;
+                spawn_post_reload_popup(core.clone(), old_pid, "✓ EvuiOS 原车界面重载完成，新外观已生效");
+                m
             };
             core.audit("evuios", None, "system", "确认并立即重载原车界面使外观修改生效");
             core.bus.send(To::System, "state.changed", json!({}));
@@ -1294,6 +1991,7 @@ pub fn apply_reload_choice(core: &Arc<Core>, mode: &str) -> Result<Value, String
 /// Apply an entire appearance package (or individual selected parts) in one atomic step.
 pub fn apply_package_parts(core: &Arc<Core>, app_id: &str, parts: &[String]) -> Result<Value, String> {
     if app_id == "default" || app_id.is_empty() {
+        snapshot_for_undo(core, "恢复原厂外观前");
         restore_all(core);
         let requires_reload = core.car_skin.status().reload_needed;
         notify_theme_and_state(core);
@@ -1303,22 +2001,18 @@ pub fn apply_package_parts(core: &Arc<Core>, app_id: &str, parts: &[String]) -> 
         if !ALLOWED_OEM_VARIANTS.contains(&variant) {
             return Err(format!("不支持的原厂车型外观标识 '{variant}'"));
         }
-        let target_val = if variant == "default" { None } else { Some(format!("oem:{variant}")) };
-        core.settings
-            .change(|s| s.appearance.car_model_source = target_val)
-            .map_err(|e| e.to_string())?;
-        sync_all(core)?;
-        core.bus.send(To::System, "state.changed", json!({}));
-        return Ok(json!({"requires_reload": false, "applied": ["car_model"]}));
+        return Err("原车 3D 车型文件封装在加密系统归档内，为保护车机稳定性不支持替换 3D 车模".into());
     }
 
     let m = core.apps.manifest(app_id).ok_or("该主题或外观包尚未安装")?;
+    snapshot_for_undo(core, &format!("应用「{}」前", m.name));
     let want_all = parts.is_empty() || parts.iter().any(|p| p == "all");
     let wants = |k: &str| want_all || parts.iter().any(|p| p == k);
     let mut applied = Vec::new();
 
     core.settings
         .change(|s| {
+            s.statusbar.stealth_clean_mode = false;
             if m.theme.is_some() && wants("theme") {
                 s.theme = app_id.to_owned();
                 applied.push("theme");
@@ -1424,6 +2118,36 @@ fn find_qtcar_pid(system_root: &Path) -> Option<u32> {
         }
     }
     None
+}
+
+/// Wait for `QtCar` to finish restarting after a soft UI reload, then show a native confirmation popup
+/// (only while parked / not driving, retrying briefly while `CenterDisplayDbus` registers on D-Bus).
+fn spawn_post_reload_popup(core: Arc<Core>, old_pid: Option<u32>, text: &'static str) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        let root = core.cfg.system_root.clone();
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let r = root.clone();
+            let pid = tokio::task::spawn_blocking(move || find_qtcar_pid(&r)).await.ok().flatten();
+            if pid.is_some() && pid != old_pid {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                for _ in 0..6 {
+                    let snap = core.vehicle.snapshot();
+                    if snap.is_driving() || (snap.connected && !snap.is_parked(Instant::now())) {
+                        return;
+                    }
+                    if evuios_vehicle::bus::display_message(&root, text, "#34d399", true).await {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                return;
+            }
+        }
+    });
 }
 
 /// Background loop:
@@ -1556,6 +2280,11 @@ pub async fn run(core: Arc<Core>) {
                 "ui-crash-breaker",
                 "检测到原车界面连续异常重启，已自动卸载自定义字体/车模与界面模块并恢复原厂显示。",
                 "warning",
+            );
+            crate::system::notify_car_popup(
+                &core,
+                "EvuiOS 界面保护已触发：检测到原车界面连续重启，已自动卸载自定义字体与界面模块并恢复原厂显示",
+                "#fbbf24",
             );
             core.audit("evuios", None, "system", "触发原车界面崩溃看门狗，自动卸载换肤与界面模块");
             core.bus.send(To::System, "state.changed", json!({}));

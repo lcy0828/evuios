@@ -201,6 +201,10 @@ function syncLiveStreams() {
   if (playing?.key !== key) stopAllLiveStreams();
   const gridEl = document.getElementById('live-grid');
   gridEl.className = 'live-grid-' + liveGrid;
+  const camPills = document.getElementById('live-cam-pills');
+  if (camPills) camPills.hidden = !(liveGrid === '1' || isRemoteCaller);
+  const remBtn = document.getElementById('btn-remote-sentry');
+  if (remBtn) remBtn.textContent = isRemoteCaller ? '复制直达链接' : '手机远程看';
 
   document.querySelectorAll('#live-grid-seg button').forEach(b => b.classList.toggle('on', b.dataset.g === liveGrid));
   document.querySelectorAll('#live-cam-pills .cam-pill').forEach(b => {
@@ -298,7 +302,6 @@ function updateSentry(state) {
   sentryState = state;
   const button = document.getElementById('sentry-start'), message = document.getElementById('sentry-status');
   const on = state?.sentry?.value;
-  document.getElementById('sentry').classList.remove('hidden');
   if (sentryPending && on !== undefined && on === sentryWant) {
     clearTimeout(sentryTimer);
     sentryPending = false;
@@ -307,33 +310,31 @@ function updateSentry(state) {
   if (sentryPending) {
     button.hidden = false;
     button.disabled = true;
-    button.textContent = sentryWant ? '正在开启…' : '正在关闭…';
-    button.className = 'evui-btn btn';
-    message.textContent = '等待车辆确认…';
+    button.className = 'sentry-pill';
+    message.textContent = sentryWant ? '正在开启哨兵…' : '正在关闭哨兵…';
+    button.title = '等待车辆确认…';
     return;
   }
   if (on === true) {
     button.hidden = false;
     button.disabled = false;
-    button.textContent = '关闭哨兵';
-    button.className = 'evui-btn btn';
-    message.textContent = '原车哨兵模式已开启（锁车期间将持续耗电守卫）';
+    button.className = 'sentry-pill on';
+    message.textContent = '哨兵守卫 · 已开启';
+    button.title = '原车哨兵模式已开启（锁车期间持续守卫），点击关闭';
   } else if (on === false) {
     button.hidden = false;
     button.disabled = !state?.parked;
-    button.textContent = '开启哨兵';
-    button.className = 'evui-btn evui-btn-primary btn';
-    message.textContent = state?.parked
-      ? (isRemoteCaller ? '哨兵模式未开启。锁车后看不到画面？开启哨兵后会持续耗电。' : '哨兵模式未开启（车辆已驻车，可一键开启）')
-      : '车辆尚未停稳挂入 P 挡，暂不能开启哨兵。';
+    button.className = 'sentry-pill';
+    message.textContent = state?.parked ? '开启哨兵' : '哨兵 · 需驻车';
+    button.title = state?.parked ? '哨兵模式未开启，点击一键开启' : '车辆尚未停稳挂入 P 挡，暂不能开启哨兵';
   } else {
     button.hidden = false;
     button.disabled = isRemoteCaller;
-    button.textContent = isRemoteCaller ? '状态未知' : '读取哨兵状态';
-    button.className = 'evui-btn btn';
-    message.textContent = isRemoteCaller
-      ? '暂未读到原车哨兵状态（车辆可能正在休眠，或需先在车机上授权读取车辆状态）'
-      : '尚未读取到原车哨兵状态，点击右侧按钮读取并授权';
+    button.className = 'sentry-pill';
+    message.textContent = isRemoteCaller ? '哨兵未知' : '哨兵状态';
+    button.title = isRemoteCaller
+      ? '暂未读到原车哨兵状态（车辆可能正在休眠，或需在车机上授权）'
+      : '点击读取并授权原车哨兵状态';
   }
 }
 window.toggleSentry = async function() {
@@ -1238,6 +1239,7 @@ function troubles(d, quiet) {
 }
 
 async function loadCare() {
+  renderRemoteGuide();
   const card = document.getElementById('drive-card');
   let d, told;
   try {
@@ -1440,6 +1442,50 @@ window.testPush = async function() {
   const r = await result;
   toast(!r ? '一分钟了还没有结果，请检查车机的网络' : r.error || '已发送，请查看手机');
 };
+window.openRemoteSentryGuide = function() {
+  if (isRemoteCaller) {
+    const link = `${location.origin}/open/evui.sentry-viewer`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(link).then(() => toast('已复制远程哨兵直达链接，可收藏到手机桌面')).catch(() => toast(link));
+    } else {
+      toast(link);
+    }
+    return;
+  }
+  openSheet(`<strong style="font-size:18px;">手机远程实时看哨兵（免 Root · 全平台）</strong>
+    <div class="note">无需破解原车二进制、不挑手机系统（iPhone / 安卓 / 电脑浏览器通用），熄屏期间也能直连观看 6 路摄像头实时画面与历史回放。</div>
+    <ol style="margin:0;padding-left:20px;font-size:14px;line-height:1.7;color:var(--evui-text);">
+      <li>在 EvuiOS 桌面打开 <b>「远程」</b>，用手机扫码登录同一个 Tailscale 账号。</li>
+      <li>在 <b>「设置 → 隐私与远程」</b> 设置隐私密码并开启“允许远程打开”。</li>
+      <li>手机浏览器打开车机的 Tailscale 地址 <code>/open/evui.sentry-viewer</code>，添加到主屏幕即可像独立 App 一样随时查看。</li>
+      <li>还可在 <b>「存储与推送」</b> 里开启企业微信 / ntfy / Webhook 告警，哨兵触发时自动推截图与直达镜头链接。</li>
+    </ol>
+    <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+      <button class="evui-btn" onclick="closeSheet();switchTopTab('care')">去配置手机推送</button>
+      <button class="evui-btn evui-btn-primary" onclick="closeSheet()">知道了</button>
+    </div>`);
+};
+
+function renderRemoteGuide() {
+  const box = document.getElementById('remote-guide-card');
+  if (!box) return;
+  if (isRemoteCaller) {
+    const link = `${location.origin}/open/evui.sentry-viewer`;
+    box.innerHTML = `<h2>手机远程看哨兵 <span style="font-size:12px;color:var(--evui-success);font-weight:600;margin-left:6px;">● 当前已远程直连</span></h2>
+      <div class="note">当前正通过远程加密通道访问，支持车机熄屏期间实时查看 6 路摄像头、回放历史哨兵片段与导出视频。</div>
+      <div class="care-row"><span>直达网址<small style="word-break:break-all;">${esc(link)}</small></span>
+        <button class="evui-btn btn" onclick="openRemoteSentryGuide()">复制</button></div>
+      <div style="font-size:12.5px;color:var(--evui-muted);">提示：在 iPhone Safari 点“分享 → 添加到主屏幕”或安卓浏览器点“添加到桌面”，即可一键直达远程哨兵。</div>`;
+  } else {
+    box.innerHTML = `<h2>手机远程看哨兵（iPhone / 安卓 / 电脑）</h2>
+      <div class="note">EvuiOS 自带免 Root 跨平台远程哨兵方案：通过 Tailscale 加密通道与隐私密码直连车机，不篡改任何原车程序、不影响 CarPlay，支持熄屏期间实时查看 6 路画面与告警推送。</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="evui-btn evui-btn-primary" onclick="openRemoteSentryGuide()">查看配置步骤</button>
+        <button class="evui-btn" onclick="window.parent !== window ? window.parent.postMessage({type:'evuios:settings',section:'privacy'},'*') : (location.href='/settings#privacy')">隐私密码与远程权限</button>
+      </div>`;
+  }
+}
+
 initStaticGrids();
 evuios.dashcam.onChange(e => {
   // 换了一个盘，同样的名字也可能是别的内容。

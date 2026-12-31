@@ -46,40 +46,43 @@
 
 <div class="shell">
   <header class="topbar">
-    <div style="display:flex;align-items:center;gap:14px;">
+    <div style="display:flex;align-items:center;gap:12px;min-width:0;">
       <strong class="app-brand" style="font-size:17px;">哨兵记录仪</strong>
       <div class="seg" id="top-tabs">
         <button data-tab="live" class="on" onclick="switchTopTab('live')">实时画面</button>
         <button data-tab="playback" onclick="switchTopTab('playback')">事件回放</button>
         <button data-tab="album" onclick="switchTopTab('album')">抓拍相册</button>
-        <button data-tab="care" onclick="switchTopTab('care')">存储与提醒</button>
+        <button data-tab="care" onclick="switchTopTab('care')">存储与推送</button>
       </div>
     </div>
-    <div style="display:flex;align-items:center;gap:8px;">
-      <button class="evui-btn btn" onclick="openPrefs()" aria-label="偏好设置">偏好<span class="prefs-long">设置</span></button>
+    <div style="display:flex;align-items:center;gap:10px;justify-content:flex-end;">
+      <button class="sentry-pill" id="sentry-start" onclick="toggleSentry()" title="点击开关原车哨兵模式">
+        <span class="sentry-dot"></span>
+        <span id="sentry-status" role="status">读取中…</span>
+      </button>
+      <button class="evui-btn btn" onclick="openPrefs()" aria-label="偏好设置"><span>偏好<span class="prefs-long">设置</span></span></button>
     </div>
   </header>
 
   <!-- ==================== 1. 6-CAMERA LIVE VIEW ==================== -->
   <section id="view-live" class="body-view">
     <div class="live-wrap">
-      <div class="live-toolbar">
-        <div class="cam-pills" id="live-cam-pills"></div>
-        <div style="display:flex;gap:8px;align-items:center;">
+      <div class="live-toolbar" id="live-toolbar">
+        <div class="live-toolbar-left">
           <div class="seg" id="live-grid-seg">
             <button data-g="1" onclick="setLiveGrid('1')">单画面</button>
             <button data-g="2" onclick="setLiveGrid('2')">双 B 柱</button>
             <button data-g="4" onclick="setLiveGrid('4')">四宫格</button>
             <button data-g="6" onclick="setLiveGrid('6')">全车六路</button>
           </div>
-          <button class="evui-btn evui-btn-primary btn" onclick="captureLiveSnapshot()">抓拍当前画面</button>
+          <div class="cam-pills" id="live-cam-pills" hidden></div>
+        </div>
+        <div class="live-toolbar-right">
+          <button class="evui-btn btn" onclick="captureLiveSnapshot()">抓拍</button>
+          <button class="evui-btn btn" id="btn-remote-sentry" onclick="openRemoteSentryGuide()">手机远程看</button>
         </div>
       </div>
       <div id="live-grid" class="live-grid-4"></div>
-      <div id="sentry" class="note">
-        <span id="sentry-status" role="status">正在读取原车哨兵状态…</span>
-        <button class="evui-btn btn" id="sentry-start" onclick="toggleSentry()">开启哨兵</button>
-      </div>
     </div>
   </section>
 
@@ -128,8 +131,9 @@
   <!-- ==================== 4. STORAGE & ALERTS ==================== -->
   <section id="view-care" class="body-view hidden">
     <div class="care-wrap">
-      <div class="care-card" id="drive-card"><h2>记录仪 U 盘</h2><div style="font-size:14px;color:var(--evui-muted);">正在检查…</div></div>
+      <div class="care-card" id="remote-guide-card"><h2>手机远程看哨兵</h2><div style="font-size:14px;color:var(--evui-muted);">正在准备…</div></div>
       <div class="care-card" id="notify-card"><h2>哨兵推送到手机</h2><div style="font-size:14px;color:var(--evui-muted);">正在读取…</div></div>
+      <div class="care-card" id="drive-card"><h2>记录仪 U 盘</h2><div style="font-size:14px;color:var(--evui-muted);">正在检查…</div></div>
     </div>
   </section>
 </div>

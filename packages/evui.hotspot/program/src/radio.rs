@@ -1,6 +1,8 @@
 //! Concurrent STA+AP frequency planner & DFS diagnostics for Tesla Wi-Fi radios
 //! (`iw dev wlan0 link` + `iw phy info`).
 
+use crate::config::WifiBand;
+
 const PREFERRED_5GHZ_UNII3: [u32; 5] = [5745, 5765, 5785, 5805, 5825];
 const PREFERRED_5GHZ_UNII1: [u32; 4] = [5180, 5200, 5220, 5240];
 const PREFERRED_2GHZ: [u32; 3] = [2437, 2412, 2462];
@@ -18,11 +20,30 @@ pub struct RadioDiagnostics {
     pub station_channel: u8,
     pub station_is_dfs: bool,
     pub concurrent_channels: u32,
+    pub available_channels_5g: Vec<u8>,
+    pub available_channels_24g: Vec<u8>,
 }
 
 pub fn diagnose(station: &str, phy: &str) -> RadioDiagnostics {
     let concurrent_channels = concurrent_channels(phy);
     let usable = usable_frequencies(phy);
+    let mut available_channels_5g = Vec::new();
+    let mut available_channels_24g = Vec::new();
+    for &f in &usable {
+        let ch = freq_to_channel(f);
+        if ch == 0 {
+            continue;
+        }
+        if f >= 5000 {
+            if !available_channels_5g.contains(&ch) {
+                available_channels_5g.push(ch);
+            }
+        } else if !available_channels_24g.contains(&ch) {
+            available_channels_24g.push(ch);
+        }
+    }
+    available_channels_5g.sort_unstable();
+    available_channels_24g.sort_unstable();
     let station_ssid = station_ssid(station);
     let station_freq_mhz = station_frequency(station).unwrap_or(0);
     let station_channel = if station_freq_mhz > 0 {
@@ -38,6 +59,67 @@ pub fn diagnose(station: &str, phy: &str) -> RadioDiagnostics {
         station_channel,
         station_is_dfs,
         concurrent_channels,
+        available_channels_5g,
+        available_channels_24g,
+    }
+}
+
+pub fn channel_to_freq(ch: u8) -> Option<u32> {
+    match ch {
+        1..=13 => Some(2407 + u32::from(ch) * 5),
+        14 => Some(2484),
+        36..=177 => Some(5000 + u32::from(ch) * 5),
+        _ => None,
+    }
+}
+
+pub fn plan_with_prefs(station: &str, phy: &str, band: WifiBand, preferred_channel: u8) -> Result<Vec<u32>, PlanError> {
+    let base = plan(station, phy)?;
+    let usable = usable_frequencies(phy);
+    let mut filtered: Vec<u32> = match band {
+        WifiBand::Auto => base,
+        WifiBand::Band5g => base.into_iter().filter(|&f| f >= 5000).collect(),
+        WifiBand::Band24g => base.into_iter().filter(|&f| f < 5000).collect(),
+    };
+    // If owner explicitly forced 2.4 GHz or 5 GHz and STA wasn't on that band, still try usable band channels when multi-channel or STA disconnected.
+    if filtered.is_empty() && (station_frequency(station).is_none() || concurrent_channels(phy) >= 2) {
+        let pool: &[u32] = match band {
+            WifiBand::Band24g => &PREFERRED_2GHZ,
+            WifiBand::Band5g => &PREFERRED_5GHZ_UNII3,
+            WifiBand::Auto => &[],
+        };
+        for &f in pool {
+            if usable.contains(&f) && !filtered.contains(&f) {
+                filtered.push(f);
+            }
+        }
+        if band == WifiBand::Band5g {
+            for &f in &PREFERRED_5GHZ_UNII1 {
+                if usable.contains(&f) && !filtered.contains(&f) {
+                    filtered.push(f);
+                }
+            }
+        }
+    }
+    if preferred_channel > 0
+        && let Some(pf) = channel_to_freq(preferred_channel)
+        && usable.contains(&pf)
+    {
+        let band_ok = match band {
+            WifiBand::Auto => true,
+            WifiBand::Band5g => pf >= 5000,
+            WifiBand::Band24g => pf < 5000,
+        };
+        let sta_ok = station_frequency(station).is_none_or(|sf| sf == pf || concurrent_channels(phy) >= 2);
+        if band_ok && sta_ok {
+            filtered.retain(|&f| f != pf);
+            filtered.insert(0, pf);
+        }
+    }
+    if filtered.is_empty() {
+        Err(PlanError::NoChannel)
+    } else {
+        Ok(filtered)
     }
 }
 

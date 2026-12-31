@@ -1252,12 +1252,96 @@ impl TtfFace {
 }
 
 struct FontEngine {
-    ttf: Option<TtfFace>,
+    latin: Option<fontdue::Font>,
+    cjk: Option<fontdue::Font>,
+    ttf_fallback: Option<TtfFace>,
+    cache: HashMap<(char, u16), RasterGlyph>,
 }
 
 impl FontEngine {
+    fn load_fontdue(paths: &[&str]) -> Option<fontdue::Font> {
+        for p in paths {
+            let Ok(bytes) = std::fs::read(p) else { continue };
+            let settings = fontdue::FontSettings {
+                collection_index: 0,
+                scale: 40.0,
+                ..fontdue::FontSettings::default()
+            };
+            if let Ok(font) = fontdue::Font::from_bytes(bytes, settings) {
+                tracing::info!(font = *p, "loaded statusbar X11 font");
+                return Some(font);
+            }
+        }
+        None
+    }
+
     fn new() -> Self {
-        Self { ttf: TtfFace::load_system() }
+        // Real Tesla 2026.26+ font layout under `/usr/share/fonts/`:
+        // - Universal Sans (TrueType `.ttf`) & Roboto for crisp Latin / tabular digits
+        // - NotoSansCJKsc-Regular.otf (16 MB OpenType CFF `.otf`) for full Simplified Chinese
+        const LATIN_PATHS: &[&str] = &[
+            "/usr/share/fonts/universal-sans/UniversalSans-Text-530.ttf",
+            "/usr/share/fonts/roboto/Roboto-Medium.ttf",
+            "/usr/share/fonts/noto/NotoSans-Medium.ttf",
+            "/usr/share/fonts/gotham/Gotham-Medium.otf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        const CJK_PATHS: &[&str] = &[
+            "/usr/share/fonts/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/share/fonts/noto/NotoSansCJKsc-Medium.otf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+        ];
+        let latin = Self::load_fontdue(LATIN_PATHS);
+        let cjk = Self::load_fontdue(CJK_PATHS);
+        let ttf_fallback = if latin.is_none() && cjk.is_none() {
+            TtfFace::load_system()
+        } else {
+            None
+        };
+        Self {
+            latin,
+            cjk,
+            ttf_fallback,
+            cache: HashMap::new(),
+        }
+    }
+
+    fn rasterize_fontdue(&mut self, ch: char, px_size: u16) -> Option<&RasterGlyph> {
+        let key = (ch, px_size);
+        if self.cache.contains_key(&key) {
+            return self.cache.get(&key);
+        }
+        let chosen = if ch.is_ascii() {
+            self.latin
+                .as_ref()
+                .filter(|f| f.lookup_glyph_index(ch) != 0)
+                .or_else(|| self.cjk.as_ref().filter(|f| f.lookup_glyph_index(ch) != 0))
+        } else {
+            self.cjk
+                .as_ref()
+                .filter(|f| f.lookup_glyph_index(ch) != 0)
+                .or_else(|| self.latin.as_ref().filter(|f| f.lookup_glyph_index(ch) != 0))
+        }?;
+        let (metrics, bitmap) = chosen.rasterize(ch, f32::from(px_size));
+        // Convert fontdue's bottom-up ymin (`ymin` above baseline) to top-down offset from baseline.
+        let y_off = -(metrics.ymin + metrics.height as i32);
+        let glyph = RasterGlyph {
+            w: metrics.width,
+            h: metrics.height,
+            x_off: metrics.xmin,
+            y_off,
+            advance: metrics.advance_width.round() as i32,
+            alpha: bitmap,
+        };
+        if self.cache.len() >= 512 {
+            self.cache.clear();
+        }
+        self.cache.insert(key, glyph);
+        self.cache.get(&key)
     }
 
     fn draw_text(&mut self, canvas: &mut Canvas, text: &str, (mut x, baseline_y): (i32, i32), px_size: u16, tabular: bool, c: Rgba) {
@@ -1267,23 +1351,38 @@ impl FontEngine {
                 continue;
             }
             let mask = ascii_glyph(ch);
-            let use_ttf = !tabular || mask == [0; 7];
-            if use_ttf
-                && let Some(ttf) = &mut self.ttf
-                && let Some(g) = ttf.rasterize(ch, px_size)
-            {
-                let top = baseline_y + g.y_off;
-                let left = x + g.x_off;
-                for gy in 0..g.h {
-                    for gx in 0..g.w {
-                        let a = g.alpha[gy * g.w + gx];
-                        if a > 0 {
-                            canvas.blend_px(left + gx as i32, top + gy as i32, c, f32::from(a) / 255.0);
+            let use_vector = !tabular || mask == [0; 7];
+            if use_vector {
+                if let Some(g) = self.rasterize_fontdue(ch, px_size) {
+                    let top = baseline_y + g.y_off;
+                    let left = x + g.x_off;
+                    for gy in 0..g.h {
+                        for gx in 0..g.w {
+                            let a = g.alpha[gy * g.w + gx];
+                            if a > 0 {
+                                canvas.blend_px(left + gx as i32, top + gy as i32, c, f32::from(a) / 255.0);
+                            }
                         }
                     }
+                    x += g.advance.max(4);
+                    continue;
                 }
-                x += g.advance.max(4);
-                continue;
+                if let Some(ttf) = &mut self.ttf_fallback
+                    && let Some(g) = ttf.rasterize(ch, px_size)
+                {
+                    let top = baseline_y + g.y_off;
+                    let left = x + g.x_off;
+                    for gy in 0..g.h {
+                        for gx in 0..g.w {
+                            let a = g.alpha[gy * g.w + gx];
+                            if a > 0 {
+                                canvas.blend_px(left + gx as i32, top + gy as i32, c, f32::from(a) / 255.0);
+                            }
+                        }
+                    }
+                    x += g.advance.max(4);
+                    continue;
+                }
             }
             // Crisp built-in 5x7 tabular bitmap fallback (guaranteed fixed advance for digits).
             let scale = (i32::from(px_size) / 8).clamp(1, 3);
@@ -1960,7 +2059,12 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut fonts = FontEngine { ttf: None };
+        let mut fonts = FontEngine {
+            latin: None,
+            cjk: None,
+            ttf_fallback: None,
+            cache: HashMap::new(),
+        };
         let (bar, hits) = render_bar(&snap, &mut fonts);
         assert_eq!(hits.len(), 2);
         assert!(bar.px.iter().any(|&b| b > 0));

@@ -95,6 +95,7 @@ async fn prepare(core: &Arc<Core>, source: &str, p: &PlatformRelease) -> Result<
     let root = core.cfg.store_root.clone();
     crate::usage::room_for(core, p.size_bytes.saturating_mul(4))?;
     let url = fetch::file_of(source, &p.download_url)?;
+    crate::system::notify_car_popup(core, format!("EvuiOS 正在下载官方更新包 (v{})...", p.version), "#60a5fa");
     let other = || "下载的文件和软件源里的校验值不一致，没有安装".to_owned();
     let mut look = |have: u64, _: Option<u64>| if have > p.size_bytes { Err(ApiError::invalid(other())) } else { Ok(()) };
     let packed = receive::download(&url, &root, &core.apps.receiving(), &mut look).await.map_err(|e| e.message)?;
@@ -107,6 +108,7 @@ async fn prepare(core: &Arc<Core>, source: &str, p: &PlatformRelease) -> Result<
     packed.move_to(&root.join(".incoming/package")).map_err(|e| format!("写入失败：{e}"))?;
     // Downloading may have taken a while.
     may_restart(core)?;
+    crate::system::notify_car_popup(core, format!("✓ 官方更新包 (v{}) 校验通过，正在切换版本...", p.version), "#34d399");
     say(core, Some("正在安装，EvuiOS 会重新启动"));
     core.audit("evuios", None, "system", &format!("开始升级到 {}", p.version));
     core.audit_log().flush();

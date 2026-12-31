@@ -92,7 +92,16 @@ function route() {
 function address() {
   const t = now.tailscale;
   if (!inCar) return null;
-  return h('div.address', h('div.evui-grow', h('strong.url', t.https ?? t.url), h('p', '手机登录同一个账号，打开这个网址')), h('button.qr', { 'aria-label': '放大二维码', html: picture(home()), onclick: () => big('用手机扫码打开', home()) }));
+  const linkUrl = t.https ?? t.url;
+  const sentryUrl = `${linkUrl}open/evui.sentry-viewer`;
+  return h('div.address',
+    h('div.evui-grow',
+      h('div.evui-row.evui-wrap', { style: 'gap:10px' },
+        h('strong.url', linkUrl),
+        h('button.evui-btn', { style: 'min-height:36px;padding:0 12px;font-size:13.5px', onclick: () => copy(linkUrl, '已复制远程地址') }, '复制'),
+        others.has('evui.sentry-viewer') && h('button.evui-btn', { style: 'min-height:36px;padding:0 12px;font-size:13.5px', onclick: () => big('扫码直达手机远程哨兵（可添加到主屏幕）', sentryUrl) }, '远程哨兵码')),
+      h('p', '手机登录同一个 Tailscale 账号，扫码或打开网址即可远程看车机与 6 路哨兵')),
+    h('button.qr', { 'aria-label': '放大二维码', html: picture(home()), onclick: () => big('用手机扫码打开', home()) }));
 }
 
 /** 在手机和电脑上打开时，先看到的是画面。 */
@@ -121,7 +130,7 @@ function menu() {
   return h('section.side', { 'data-key': 'menu' },
     list(
       inCar && line('车机屏幕', v.watching.length ? `${v.watching.map((w) => w.who).join('、')} 正在看` : v.able ? '在手机上看车机整个屏幕' : v.why, v.able && toggle('允许看车机屏幕', v.on, (on) => post('screen', { on }))),
-      others.has('evui.sentry-viewer') && link('哨兵', '车外的实时画面和录像', openApp('evui.sentry-viewer')),
+      others.has('evui.sentry-viewer') && link('远程哨兵（6 路实时与录像）', inCar ? '车外 6 路摄像头实时画面、历史回放与手机推送' : '直接查看车外 6 路实时摄像头、哨兵录像与抓拍', openApp('evui.sentry-viewer')),
       others.has('evui.files') && link('文件和终端', '在网页里管文件、敲命令', openApp('evui.files'))),
     list(
       link('命令行（SSH）', !s.on ? '没有打开' : s.sessions.length ? `${s.sessions.length} 个正在连着` : s.wifi_ips.length ? `同一 Wi-Fi · 端口 ${s.port}` : s.free && t.phase === 'on' ? '同账号免密 · 端口 22' : s.trouble || (s.wifi && !s.keys.length && !s.password ? '请设置密码或公钥' : '已启用'), 'ssh'),
@@ -234,7 +243,7 @@ const wayPage = () => h('section.side.hero', { 'data-key': 'way' }, h('header.to
 
 function privacyBar() {
   if (!inCar) return null;
-  const p = now.privacy;
+  const p = now?.privacy;
   const warnings = [];
   if (p?.known && !p.has_passcode) {
     warnings.push(h('div.priv-card.warn', { 'data-key': 'no-passcode' },
@@ -262,9 +271,66 @@ function privacyBar() {
 
 const VIEWS = { ssh, relay, own, devices, account, log, way: wayPage };
 const app = document.getElementById('app');
+let nativeInfo = null;
+let nativeChecked = false;
+async function checkNative() {
+  if (now) return;
+  try {
+    nativeInfo = await evuios.native.status();
+  } catch {
+    nativeInfo = null;
+  }
+  nativeChecked = true;
+  if (!now) draw();
+}
+function humanNativeReason(raw) {
+  if (!raw) return '远程服务当前未在运行，点击下方按钮即可启动。';
+  if (/异常退出\s*[（(]\d+[）)]/.test(raw)) return '远程后台服务当前未在运行，点击下方按钮可尝试重新启动。';
+  return raw;
+}
+function renderBootFallback() {
+  const stopped = nativeChecked && nativeInfo && !nativeInfo.running;
+  const waiting = nativeChecked && nativeInfo?.waiting;
+  const title = waiting ? '需要授权后启动远程服务' : stopped ? '远程服务未启动' : '正在连接远程服务…';
+  const desc = waiting
+    ? '请在车机屏幕确认授予后台权限，完成后自动恢复远程连接。'
+    : stopped
+      ? humanNativeReason(nativeInfo.reason)
+      : '正在拉起独立 Tailscale 组网、SSH 与远程看屏服务，请稍候…';
+  const actBtn = (stopped || waiting) && h('button.evui-btn.evui-btn-primary', {
+    onclick: async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      try {
+        await evuios.native.control('start');
+        toast('已请求启动远程服务');
+        setTimeout(checkNative, 1200);
+      } catch (err) {
+        if (err.code !== 'cancelled_by_owner') toast(err.message || '启动失败');
+      } finally {
+        b.disabled = false;
+      }
+    },
+  }, waiting ? '去授权' : '启动远程服务');
+  return h('div.remote-shell', { 'data-key': 'boot-fallback' },
+    privacyBar(),
+    h('div.remote-empty-wrap',
+      h('section.evui-card.remote-empty-card',
+        h('div.evui-row', { style: 'gap:10px' },
+          h(`span.evui-dot${stopped ? '' : '.warn'}`),
+          h('strong', { style: 'font-size:21px' }, title)),
+        h('p.evui-muted', { style: 'line-height:1.6' }, desc),
+        h('div.evui-row.evui-wrap', { style: 'gap:10px;margin-top:6px' },
+          actBtn,
+          h('button.evui-btn', { onclick: () => openSettings('remote') }, '隐私与远程设置 ›')))));
+}
 function draw() {
-  document.getElementById('offline').hidden = !lost;
-  if (!now) return;
+  document.getElementById('offline').hidden = !lost || !now;
+  if (!now) {
+    const fb = renderBootFallback();
+    if (app.firstElementChild) morph(app.firstElementChild, fb); else app.append(fb);
+    return;
+  }
   const at = location.hash.slice(1);
   if (at === 'watch' && !inCar && now.screen.on && now.screen.able) return watch.open(others.has('evui.sentry-viewer'));
   watch.close();
@@ -280,4 +346,7 @@ onState(draw);
 const look = () => evuios.apps.list().then((r) => { others = new Set(r.apps.map((a) => a.app_id)); draw(); }).catch(() => {});
 evuios.apps.onChange(look);
 look();
+draw();
+checkNative();
+setInterval(() => { if (!now && document.visibilityState === 'visible') checkNative(); }, 3500);
 begin();
