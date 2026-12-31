@@ -240,6 +240,10 @@ pub struct AppearanceConfig {
     pub card_opacity_percent: u8,
     /// `"theme"`, `"sharp"`, `"tesla"`, or `"pill"`.
     pub radius_preset: String,
+    /// EvuiOS UI global font scale percentage (`92` compact, `100` standard, `112` large, `125` extra large).
+    pub ui_font_scale: u8,
+    /// EvuiOS UI font family (`"system"` Tesla/Noto crisp default, `"rounded"`, `"serif"`, `"mono"`, or `"custom"`).
+    pub ui_font_family: String,
     /// Cockpit UI layout style: `"cockpit"` (澎湃双栏座舱, default), `"zen"` (澎湃极简沉浸), or `"rail"` (澎湃左侧常驻栏).
     pub ui_layout: String,
     /// Home app grid density (`4`, `5`, or `6` columns).
@@ -278,6 +282,8 @@ impl Default for AppearanceConfig {
             accent_override: None,
             card_opacity_percent: 100,
             radius_preset: "theme".into(),
+            ui_font_scale: 100,
+            ui_font_family: "system".into(),
             ui_layout: "cockpit".into(),
             grid_columns: 5,
             dashboard_cards: vec!["hotspot".into(), "car".into(), "tires".into(), "sentry".into()],

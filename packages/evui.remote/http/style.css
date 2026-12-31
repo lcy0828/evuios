@@ -7,14 +7,14 @@
   --solid: light-dark(#fff, color-mix(in srgb, var(--evui-bg), #fff 12%));
 }
 button { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; }
-h1 { font-size: 27px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; text-wrap: balance; }
-strong { font-weight: 600; }
+h1 { font-size: 27px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; text-wrap: balance; }
+strong { font-weight: 500; }
 .sub { color: var(--second); font-size: 15px; overflow-wrap: anywhere; }
-.quiet { min-height: 48px; padding: 0 12px; color: var(--evui-primary); font-weight: 600; }
+.quiet { min-height: 48px; padding: 0 12px; color: var(--evui-primary); font-weight: 500; }
 .small { min-height: 44px; padding: 0 18px; border: 0; background: var(--soft); }
 .lead { color: var(--second); text-wrap: pretty; }
-#offline { position: fixed; z-index: 21; top: 12px; left: 50%; transform: translateX(-50%); padding: 12px 22px; border-radius: 99px; background: var(--solid); box-shadow: 0 8px 30px rgba(0, 0, 0, .3); color: var(--evui-warning); font-size: 16px; font-weight: 600; white-space: nowrap; }
-.toast { position: fixed; z-index: 30; bottom: 28px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 40px); padding: 14px 24px; border-radius: 99px; background: var(--solid); box-shadow: 0 10px 34px rgba(0, 0, 0, .35); font-weight: 600; }
+#offline { position: fixed; z-index: 21; top: 12px; left: 50%; transform: translateX(-50%); padding: 12px 22px; border-radius: 99px; background: var(--solid); box-shadow: 0 8px 30px rgba(0, 0, 0, .3); color: var(--evui-warning); font-size: 16px; font-weight: 500; white-space: nowrap; }
+.toast { position: fixed; z-index: 30; bottom: 28px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 40px); padding: 14px 24px; border-radius: 99px; background: var(--solid); box-shadow: 0 10px 34px rgba(0, 0, 0, .35); font-weight: 500; }
 
 /* ---------------------------------------------------------------- 左边是路，右边是能做的事 */
 
@@ -28,13 +28,13 @@ strong { font-weight: 600; }
   border: 1px solid color-mix(in srgb, var(--evui-warning) 45%, var(--evui-border));
 }
 .priv-card p { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.5; color: var(--evui-text); }
-.priv-card .evui-btn.small { background: var(--evui-primary); color: #fff; font-weight: 600; flex: none; }
+.priv-card .evui-btn.small { background: var(--evui-primary); color: #fff; font-weight: 500; flex: none; }
 .priv-ready-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
 .priv-status { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--second); }
 .priv-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--faint); }
 .priv-dot.warn { background: var(--evui-warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--evui-warning) 22%, transparent); }
 .priv-dot.ok { background: var(--evui-success); }
-.priv-link { min-height: 38px; padding: 0 12px; border-radius: 10px; color: var(--second); font-size: 14.5px; font-weight: 600; margin-left: auto; }
+.priv-link { min-height: 38px; padding: 0 12px; border-radius: 10px; color: var(--second); font-size: 14.5px; font-weight: 500; margin-left: auto; }
 .priv-link:hover, .priv-link:active { background: var(--soft); color: var(--evui-text); }
 
 main { flex: 1; display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 64px; width: min(1440px, 100%); min-height: 0; margin: auto; padding: 0 48px; }
@@ -62,7 +62,7 @@ main:not([data-view=""]) .side { align-content: start; }
 .road .stop { opacity: 0; transition: opacity .3s .3s; }
 .road.far .stop { opacity: 1; }
 .road .stop circle { fill: var(--evui-bg); stroke: var(--evui-primary); stroke-width: 3; }
-.road .stop text { fill: var(--evui-text); font-size: 18px; font-weight: 600; text-anchor: middle; }
+.road .stop text { fill: var(--evui-text); font-size: 18px; font-weight: 500; text-anchor: middle; }
 @keyframes go { from { offset-distance: 3%; } to { offset-distance: 97%; } }
 
 .address { display: flex; align-items: center; gap: 20px; width: min(500px, 100%); margin-top: 32px; padding: 14px 14px 14px 24px; border-radius: 20px; background: var(--evui-card); text-align: left; }
@@ -96,14 +96,14 @@ main:not([data-view=""]) .side { align-content: start; }
 .relays i { height: 8px; width: max(8px, calc(var(--w) * 100%)); border-radius: 8px; background: var(--faint); }
 .relays b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
 .relays small { margin-left: 8px; font-size: 13px; }
-.relays .now { color: var(--evui-text); font-weight: 600; }
-.relays .now b { font-weight: 600; }
+.relays .now { color: var(--evui-text); font-weight: 500; }
+.relays .now b { font-weight: 500; }
 .relays .now i { background: var(--evui-primary); }
 .relays i[style="--w:0"] { visibility: hidden; }
 .relays .quiet { justify-self: start; margin-left: -12px; }
 .steps { display: grid; gap: 24px; margin: 0; padding-left: 1.6em; }
 .steps li { padding-left: 6px; }
-.steps li::marker { font-weight: 600; }
+.steps li::marker { font-weight: 500; }
 .steps code { font-size: 15px; }
 .steps .code { align-items: flex-start; }
 .field { display: grid; gap: 6px; color: var(--second); font-size: 15px; }
@@ -116,7 +116,7 @@ main:not([data-view=""]) .side { align-content: start; }
 .sheet::backdrop { background: rgba(0, 0, 0, .62); }
 .sheet form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 28px; }
 .sheet header { display: flex; align-items: center; gap: 12px; }
-.sheet h2 { flex: 1; font-size: 22px; font-weight: 600; }
+.sheet h2 { flex: 1; font-size: 22px; font-weight: 500; }
 .sheet p { color: var(--second); text-wrap: pretty; }
 .sheet .wrong { color: var(--evui-danger); }
 .sheet .evui-btn { min-height: 54px; border: 0; }
@@ -135,7 +135,7 @@ main:not([data-view=""]) .side { align-content: start; }
 .screen .car .faint { opacity: .5; }
 .screen .play { position: absolute; width: 76px; height: 76px; border-radius: 50%; background: rgba(255, 255, 255, .94); box-shadow: 0 8px 30px rgba(0, 0, 0, .4); }
 .screen .play::before { content: ""; position: absolute; inset: 24px 22px 24px 28px; background: #12161d; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-.screen .say { position: absolute; bottom: 18px; left: 22px; right: 22px; display: flex; align-items: center; justify-content: space-between; font-size: 16px; font-weight: 600; }
+.screen .say { position: absolute; bottom: 18px; left: 22px; right: 22px; display: flex; align-items: center; justify-content: space-between; font-size: 16px; font-weight: 500; }
 .screen .say b { padding: 9px 20px; border-radius: 99px; background: #fff; color: #12161d; }
 .screen.off .car { opacity: .25; }
 .wayline { justify-self: start; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 4px; color: var(--second); }
@@ -158,7 +158,7 @@ main:not([data-view=""]) .side { align-content: start; }
 .watch .bar { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: max(10px, env(safe-area-inset-top)) 14px 30px 28px; background: linear-gradient(rgba(0, 0, 0, .6), transparent); transition: opacity .25s; }
 .watch.calm .bar { opacity: 0; pointer-events: none; }
 .watch .pick { display: flex; padding: 3px; border-radius: 99px; background: rgba(255, 255, 255, .16); }
-.watch .pick button { min-height: 40px; padding: 0 16px; border-radius: 99px; font-size: 15px; font-weight: 600; }
+.watch .pick button { min-height: 40px; padding: 0 16px; border-radius: 99px; font-size: 15px; font-weight: 500; }
 .watch .pick [aria-pressed="true"] { background: #fff; color: #000; }
 .full { position: relative; width: 48px; height: 48px; }
 .full::before { content: ""; position: absolute; inset: 15px; background: linear-gradient(currentColor 0 0) 0 0 / 8px 2.500px, linear-gradient(currentColor 0 0) 0 0 / 2.500px 8px, linear-gradient(currentColor 0 0) 100% 0 / 8px 2.500px, linear-gradient(currentColor 0 0) 100% 0 / 2.500px 8px, linear-gradient(currentColor 0 0) 0 100% / 8px 2.500px, linear-gradient(currentColor 0 0) 0 100% / 2.500px 8px, linear-gradient(currentColor 0 0) 100% 100% / 8px 2.500px, linear-gradient(currentColor 0 0) 100% 100% / 2.500px 8px; background-repeat: no-repeat; }

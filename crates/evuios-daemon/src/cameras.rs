@@ -581,7 +581,8 @@ async fn read_picked_camera(p: Pillar, car: &PickedCamera, tx: broadcast::Sender
                     Ok(now) if !now.is_wanted(p) => break,
                     Ok(now) if now.is_showing(p) || !strict && !now.is_showing_another(p) && began.elapsed() > SWITCHING => {
                         if !is_it {
-                            // Half a picture of another camera may be in there.
+                            // Half a picture of another camera (or packets queued during the D-Bus poll) may be in there.
+                            while sock.try_recv(&mut buf).is_ok() {}
                             assembler = RtpH264Assembler::default();
                         }
                         (is_it, sure) = (true, asked);

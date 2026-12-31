@@ -35,62 +35,50 @@ pub fn builtin_style_specs() -> Vec<BuiltinStyleSpec> {
         BuiltinStyleSpec {
             id: "theme.hyperos",
             name: "晨雾银",
-            summary: "日间默认 · 柔雾银浅底、通透白卡与圆润胶囊",
+            summary: "日间默认 · 干净浅银底、纯净白卡与利落圆角",
             style_badge: "日间默认",
-            preview_wallpaper: "linear-gradient(145deg, #e8edf5 0%, #f1f4f9 100%)",
+            preview_wallpaper: "linear-gradient(145deg, #eef1f6 0%, #f6f8fb 100%)",
             tokens: ThemeTokens {
                 is_light: true,
-                bg: "#eaeef5".into(),
-                surface: "rgba(255, 255, 255, 0.90)".into(),
-                card: "rgba(255, 255, 255, 0.94)".into(),
-                card_active: "#dfe6f1".into(),
+                bg: "#edf0f5".into(),
+                surface: "#f7f9fc".into(),
+                card: "#ffffff".into(),
+                card_active: "#e6ebf2".into(),
                 border: "rgba(15, 23, 42, 0.08)".into(),
-                text: "#0f172a".into(),
-                muted: "#5b6b82".into(),
+                text: "#111827".into(),
+                muted: "#59667a".into(),
                 primary: "#0066ff".into(),
-                radius_card: "22px".into(),
-                radius_btn: "999px".into(),
+                radius_card: "18px".into(),
+                radius_btn: "12px".into(),
             },
             extra_css: r#"
-html, body {
-  background-image:
-    radial-gradient(ellipse 75% 45% at 14% 0%, rgba(0, 102, 255, 0.08), transparent 60%),
-    radial-gradient(ellipse 65% 45% at 88% 100%, rgba(56, 189, 248, 0.09), transparent 58%),
-    linear-gradient(160deg, #e8eef7 0%, #f3f6fb 54%, #e9eff7 100%);
-}
 .evui-card, .evui-list, .dash-card {
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.03);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 "#,
         },
         BuiltinStyleSpec {
             id: "theme.hyperos-dark",
-            name: "星夜蓝",
-            summary: "夜间配套 · 深空星夜毛玻璃与柔光胶囊，不刺眼",
+            name: "星夜炭",
+            summary: "夜间配套 · 干净深炭底色、克制高光层级，清晰不发糊",
             style_badge: "夜间配套",
-            preview_wallpaper: "linear-gradient(145deg, #0c111b 0%, #152034 100%)",
+            preview_wallpaper: "linear-gradient(145deg, #0b0d12 0%, #151923 100%)",
             tokens: ThemeTokens {
                 is_light: false,
-                bg: "#0c111b".into(),
-                surface: "rgba(18, 25, 38, 0.90)".into(),
-                card: "rgba(25, 34, 50, 0.88)".into(),
-                card_active: "#243147".into(),
-                border: "rgba(255, 255, 255, 0.09)".into(),
-                text: "#f1f5fb".into(),
-                muted: "#93a4be".into(),
-                primary: "#3b8bff".into(),
-                radius_card: "22px".into(),
-                radius_btn: "999px".into(),
+                bg: "#0b0d12".into(),
+                surface: "#12151d".into(),
+                card: "#171b24".into(),
+                card_active: "#222836".into(),
+                border: "rgba(255, 255, 255, 0.085)".into(),
+                text: "#f3f5f8".into(),
+                muted: "#8f99ab".into(),
+                primary: "#2f7cf6".into(),
+                radius_card: "18px".into(),
+                radius_btn: "12px".into(),
             },
             extra_css: r#"
-html, body {
-  background-image:
-    radial-gradient(ellipse 75% 45% at 14% 0%, rgba(59, 139, 255, 0.16), transparent 58%),
-    radial-gradient(ellipse 65% 45% at 88% 100%, rgba(14, 165, 233, 0.11), transparent 56%),
-    linear-gradient(160deg, #0b1019 0%, #111827 56%, #0b1019 100%);
-}
 .evui-card, .evui-list, .dash-card {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 10px 28px rgba(0, 0, 0, 0.30);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 8px 24px rgba(0, 0, 0, 0.32);
 }
 "#,
         },
@@ -105,9 +93,9 @@ html, body {
                 bg: "#f3f5f8".into(),
                 surface: "#ffffff".into(),
                 card: "#ffffff".into(),
-                card_active: "#eef1f6".into(),
+                card_active: "#eceff4".into(),
                 border: "rgba(15, 23, 42, 0.08)".into(),
-                text: "#0f172a".into(),
+                text: "#111827".into(),
                 muted: "#64748b".into(),
                 primary: "#2563eb".into(),
                 radius_card: "14px".into(),
@@ -115,87 +103,82 @@ html, body {
             },
             extra_css: r#"
 .evui-card, .evui-list {
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.035);
 }
 "#,
         },
         BuiltinStyleSpec {
             id: "theme.v12-obsidian",
             name: "曜石黑",
-            summary: "贴近原厂中控的深灰底，沉稳护眼",
+            summary: "贴近特斯拉原厂中控的深炭灰，极致锐利耐看",
             style_badge: "原厂深色",
-            preview_wallpaper: "#111215",
+            preview_wallpaper: "#0f1013",
             tokens: ThemeTokens {
                 is_light: false,
-                bg: "#111215".into(),
-                surface: "#17191e".into(),
-                card: "#1e2128".into(),
-                card_active: "#282c35".into(),
+                bg: "#0f1013".into(),
+                surface: "#16181d".into(),
+                card: "#1c1f26".into(),
+                card_active: "#262a33".into(),
                 border: "rgba(255, 255, 255, 0.08)".into(),
-                text: "#f3f4f6".into(),
-                muted: "#8e95a2".into(),
-                primary: "#3e6ae1".into(),
+                text: "#f4f5f7".into(),
+                muted: "#9097a5".into(),
+                primary: "#3b76f6".into(),
                 radius_card: "14px".into(),
                 radius_btn: "10px".into(),
             },
-            extra_css: "",
+            extra_css: r#"
+.evui-card, .evui-list {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+"#,
         },
         BuiltinStyleSpec {
             id: "theme.evui-projection",
             name: "深空蓝",
-            summary: "深海蓝暗底，科技感强",
+            summary: "深邃暗蓝底色，高对比科技座舱",
             style_badge: "深邃科技",
-            preview_wallpaper: "linear-gradient(145deg, #0b111e 0%, #101a2e 100%)",
+            preview_wallpaper: "linear-gradient(145deg, #0a0f1a 0%, #111b2e 100%)",
             tokens: ThemeTokens {
                 is_light: false,
-                bg: "#0b101b".into(),
-                surface: "#0f1726".into(),
-                card: "rgba(22, 33, 52, 0.86)".into(),
-                card_active: "#20314d".into(),
+                bg: "#0a0f1a".into(),
+                surface: "#101726".into(),
+                card: "#151f32".into(),
+                card_active: "#1e2c45".into(),
                 border: "rgba(148, 163, 184, 0.14)".into(),
                 text: "#f1f5f9".into(),
-                muted: "#8ba0be".into(),
+                muted: "#8ea2bf".into(),
                 primary: "#3b82f6".into(),
                 radius_card: "16px".into(),
                 radius_btn: "11px".into(),
             },
             extra_css: r#"
-html, body {
-  background-image: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(59, 130, 246, 0.14), transparent 65%);
-}
 .evui-card, .evui-list {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 22px rgba(2, 6, 23, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 22px rgba(2, 6, 23, 0.30);
 }
 "#,
         },
         BuiltinStyleSpec {
             id: "theme.carplay",
             name: "极光玻璃",
-            summary: "深色通透毛玻璃与流光渐变，大圆角",
-            style_badge: "深色毛玻璃",
-            preview_wallpaper: "linear-gradient(145deg, #15192b 0%, #1d2036 55%, #131726 100%)",
+            summary: "深色精炼质感与蓝紫光晕，饱满圆角",
+            style_badge: "精致暗夜",
+            preview_wallpaper: "linear-gradient(145deg, #111421 0%, #191d30 55%, #111421 100%)",
             tokens: ThemeTokens {
                 is_light: false,
-                bg: "#141826".into(),
-                surface: "rgba(26, 30, 46, 0.90)".into(),
-                card: "rgba(36, 41, 62, 0.88)".into(),
-                card_active: "rgba(52, 58, 86, 0.94)".into(),
-                border: "rgba(255, 255, 255, 0.12)".into(),
+                bg: "#111421".into(),
+                surface: "#181c2c".into(),
+                card: "#1f2438".into(),
+                card_active: "#2a3049".into(),
+                border: "rgba(255, 255, 255, 0.10)".into(),
                 text: "#f8fafc".into(),
-                muted: "rgba(226, 232, 240, 0.68)".into(),
+                muted: "#9ca6be".into(),
                 primary: "#0a84ff".into(),
                 radius_card: "20px".into(),
-                radius_btn: "13px".into(),
+                radius_btn: "12px".into(),
             },
             extra_css: r#"
-html, body {
-  background-image:
-    radial-gradient(circle at 18% 15%, rgba(10, 132, 255, 0.16), transparent 52%),
-    radial-gradient(circle at 82% 85%, rgba(99, 102, 241, 0.14), transparent 52%),
-    linear-gradient(150deg, #131726 0%, #1a1e30 100%);
-}
 .evui-card, .evui-list {
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16), 0 10px 26px rgba(0, 0, 0, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 10px 26px rgba(0, 0, 0, 0.28);
 }
 "#,
         },
@@ -373,15 +356,46 @@ fn pick_with_id(
 
 pub fn css(core: &Core) -> String {
     let (tokens, extra) = effective(core);
-    render_css(&tokens, extra)
+    let (font_scale, font_family) = core.settings.read(|s| {
+        (s.appearance.ui_font_scale, s.appearance.ui_font_family.clone())
+    });
+    let has_custom_font = font_family == "custom"
+        && core.cfg.store_root.join("state/appearance/custom_font.otf").is_file();
+    render_css(&tokens, extra, font_scale, &font_family, has_custom_font)
 }
 
-fn render_css(t: &ThemeTokens, extra_css: &str) -> String {
+fn font_stack_for(family: &str, has_custom: bool) -> (&'static str, &'static str) {
+    const OEM_BASE: &str = r#""UniversalSans", "Universal Sans", "Gotham", "Noto Sans CJK SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif"#;
+    match family {
+        "custom" if has_custom => (
+            "@font-face { font-family: \"EvuiCustomUI\"; src: url(\"custom-font\"); font-display: swap; }\n",
+            r#""EvuiCustomUI", "UniversalSans", "Noto Sans CJK SC", "Noto Sans SC", sans-serif"#,
+        ),
+        "rounded" => (
+            "",
+            r#""SF Pro Rounded", "Hiragino Maru Gothic ProN", "MiSans", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif"#,
+        ),
+        "serif" => (
+            "",
+            r#""Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif"#,
+        ),
+        "mono" => (
+            "",
+            r#""JetBrains Mono", "SF Mono", "DejaVu Sans Mono", "Noto Sans CJK SC", "Noto Sans SC", monospace"#,
+        ),
+        _ => ("", OEM_BASE),
+    }
+}
+
+fn render_css(t: &ThemeTokens, extra_css: &str, font_scale: u8, font_family: &str, has_custom_font: bool) -> String {
+    let scale = f32::from(font_scale.clamp(85, 130)) / 100.0;
+    let (font_face, font_stack) = font_stack_for(font_family, has_custom_font);
     format!(
-        ":root {{
+        "{font_face}:root {{
   color-scheme: {scheme};
   --evui-bg: {}; --evui-surface: {}; --evui-card: {}; --evui-card-active: {}; --evui-border: {};
   --evui-text: {}; --evui-muted: {}; --evui-primary: {}; --evui-radius-card: {}; --evui-radius-btn: {};
+  --evui-font: {font_stack}; --evui-font-scale: {scale:.2};
   --evui-success: {}; --evui-warning: {}; --evui-danger: {};
 }}
 {extra_css}",
@@ -400,7 +414,7 @@ mod tests {
 
     #[test]
     fn day_mode_and_missing_themes_have_a_defined_look() {
-        assert_eq!(pick_with_id("theme.hyperos", None, |_| None).0.radius_btn, "999px");
+        assert_eq!(pick_with_id("theme.hyperos", None, |_| None).0.radius_btn, "12px");
         assert!(pick_with_id("theme.hyperos", Some(true), |_| None).0.is_light);
         assert_eq!(pick_with_id("theme.hyperos", Some(false), |_| None).2, "theme.hyperos-dark");
         assert_eq!(pick_with_id("theme.hyperos-dark", Some(true), |_| None).2, "theme.hyperos");
@@ -408,7 +422,10 @@ mod tests {
         assert!(!pick_with_id("theme.uninstalled", None, |_| None).0.is_light);
         let mut own = pick_with_id("theme.v12-daylight", None, |_| None).0;
         own.bg = "red;} body{display:none".into();
-        assert_eq!(pick_with_id("a.theme", None, |_| Some(own.clone())).0.bg, "#111215", "unsafe values are not used");
-        assert!(render_css(&pick_with_id("theme.v12-daylight", None, |_| None).0, "").contains("--evui-bg: #f3f5f8;"));
+        assert_eq!(pick_with_id("a.theme", None, |_| Some(own.clone())).0.bg, "#0f1013", "unsafe values are not used");
+        let css = render_css(&pick_with_id("theme.v12-daylight", None, |_| None).0, "", 112, "custom", true);
+        assert!(css.contains("--evui-bg: #f3f5f8;"));
+        assert!(css.contains("--evui-font-scale: 1.12;"));
+        assert!(css.contains("@font-face { font-family: \"EvuiCustomUI\";"));
     }
 }

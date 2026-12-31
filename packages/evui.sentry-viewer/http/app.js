@@ -248,6 +248,8 @@ const OTHER_PILLAR = { left_pillar: 'right_pillar', right_pillar: 'left_pillar' 
 /** 别的机位有画面，就说明车醒着，不能再说是休眠。只看一路时没有别的可比，就看刚才有没有过。 */
 function sayWhyNoPicture() {
   const awake = [...liveWorkers.values()].some(w => w.live);
+  const sentryOff = sentryState?.sentry?.value === false;
+  const powertrainOff = sentryState?.drive_rail_on === false || (sentryState?.stationary === true && sentryState?.gear?.value == null);
   liveWorkers.forEach((w, slot) => {
     if (w.live) return;
     // 有的车一次只送一侧 B 柱，另一侧要等换过去才有。
@@ -258,7 +260,15 @@ function sayWhyNoPicture() {
     }
     if (w.why !== 'vehicle_offline') return;
     const onlyThis = awake || (liveGrid === '1' && everLive.size > 0 && !everLive.has(slot));
-    document.getElementById('lstat-' + slot).textContent = onlyThis ? '车上没有送来这一路画面，其他机位正常' : LIVE_WAIT.vehicle_offline;
+    if (onlyThis) {
+      document.getElementById('lstat-' + slot).textContent = '车上没有送来这一路画面，其他机位正常';
+    } else if (!isRemoteCaller && sentryOff && powertrainOff) {
+      document.getElementById('lstat-' + slot).textContent = '动力未启动且哨兵关闭时，原车 AP 电脑默认休眠外置摄像头推流。轻踩一次刹车，或点右上角「开启哨兵」即可立刻出画面';
+    } else if (!isRemoteCaller && sentryOff) {
+      document.getElementById('lstat-' + slot).textContent = '原车当前未推送摄像头画面，点右上角「开启哨兵」或唤醒车辆后自动恢复';
+    } else {
+      document.getElementById('lstat-' + slot).textContent = LIVE_WAIT.vehicle_offline;
+    }
   });
 }
 async function startLiveView(key, slots) {
@@ -322,11 +332,12 @@ function updateSentry(state) {
     message.textContent = '哨兵守卫 · 已开启';
     button.title = '原车哨兵模式已开启（锁车期间持续守卫），点击关闭';
   } else if (on === false) {
+    const canArm = Boolean(state?.parked || state?.stationary || state?.drive_rail_on === false);
     button.hidden = false;
-    button.disabled = !state?.parked;
+    button.disabled = !canArm;
     button.className = 'sentry-pill';
-    message.textContent = state?.parked ? '开启哨兵' : '哨兵 · 需驻车';
-    button.title = state?.parked ? '哨兵模式未开启，点击一键开启' : '车辆尚未停稳挂入 P 挡，暂不能开启哨兵';
+    message.textContent = canArm ? '开启哨兵' : '哨兵 · 需驻车';
+    button.title = canArm ? '哨兵模式未开启，点击一键开启（同时可唤醒外置摄像头）' : '车辆正在行驶或尚未停稳，暂不能开启哨兵';
   } else {
     button.hidden = false;
     button.disabled = isRemoteCaller;
@@ -348,7 +359,8 @@ window.toggleSentry = async function() {
     }
     const currentlyOn = Boolean(sentryState.sentry.value);
     const wantOn = !currentlyOn;
-    if (wantOn && !sentryState.parked) return toast('请先停稳并挂入 P 挡后再开启哨兵模式');
+    const canArm = Boolean(sentryState.parked || sentryState.stationary || sentryState.drive_rail_on === false);
+    if (wantOn && !canArm) return toast('请先停稳并挂入 P 挡后再开启哨兵模式');
 
     let grant = (await evuios.permissions.status())['body.sentry'];
     if (isRemoteCaller) {

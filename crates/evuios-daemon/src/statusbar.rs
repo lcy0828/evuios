@@ -462,7 +462,7 @@ pub fn snapshot(core: &Core) -> Value {
     let now = Instant::now();
     let car = core.vehicle.snapshot();
     let gear = car.live_gear(now);
-    let parked = car.is_parked(now);
+    let parked = car.is_stationary_safe(now);
     let driving = car.is_driving();
     let light = car.day_mode.unwrap_or(false);
     let display_on = effective_display_on(&car);
@@ -1558,7 +1558,7 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
             Ok(json!({"message": "已开启锁车保持唤醒（1 小时）", "on": true}))
         }
         "toggle_ota_hold" => {
-            if core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
+            if core.vehicle.snapshot().connected && !core.vehicle.is_stationary_safe() {
                 return Err("请先挂入 P 挡并停稳".into());
             }
             let held = core.settings.read(|s| s.ota_guard.block_firmware) || core.vehicle.changed_by(api::OTA_KEY).is_some();
@@ -1611,6 +1611,20 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
             let open = arg == Some("true");
             core.statusbar.set_panel_open(open);
             Ok(json!({"panel_open": open}))
+        }
+        "rescue_kill_connect" => {
+            if core.apps.get("evui.connect").is_some() {
+                let msg = crate::system::force_stop_app(core, "evui.connect").await?;
+                crate::system::notify_car_popup(core, "✓ 已强杀 EVUI 投屏，屏幕已恢复", "#34d399");
+                Ok(json!({"message": msg}))
+            } else {
+                Err("未安装 EVUI 投屏".into())
+            }
+        }
+        "rescue_kill_all" => crate::system::kill_all_apps(core, true).await,
+        "rescue_restart_bar" => {
+            core.statusbar.request_restart();
+            Ok(json!({"message": "已重新拉起原车顶栏"}))
         }
         "toggle_hidden" => {
             let next = !core.settings.read(|s| s.statusbar.hidden);
@@ -1667,7 +1681,7 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
                 .iter()
                 .find(|s| s.id == sw_id)
                 .ok_or_else(|| "未找到该快捷开关".to_owned())?;
-            if sw.park_only && core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
+            if sw.park_only && core.vehicle.snapshot().connected && !core.vehicle.is_stationary_safe() {
                 return Err("请先挂入 P 挡并停稳".into());
             }
             let cur = core

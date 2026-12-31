@@ -614,6 +614,8 @@ pub struct Preinstalled {
     /// What the owner removes stays away, and like everything else in the bundled source it is offered in
     /// the store.
     once: BTreeSet<String>,
+    /// Legacy official apps superseded by built-in Settings/UI; automatically removed on upgrade.
+    retired: BTreeSet<String>,
 }
 
 impl Preinstalled {
@@ -664,6 +666,20 @@ fn may_from_the_start(core: &Core, app_id: &str, is_new: bool) {
 }
 
 pub async fn install_bundled(core: &Arc<Core>) {
+    // Automatically clean up retired official apps superseded by built-in system UI (e.g. legacy `evui.workshop`).
+    let retired: Vec<String> = core
+        .preinstalled
+        .retired
+        .iter()
+        .filter(|id| core.apps.get(id).is_some_and(|a| a.official))
+        .cloned()
+        .collect();
+    for id in retired {
+        match uninstall(core, &id, true).await {
+            Ok(_) => tracing::info!(app = %id, "removed retired legacy bundled app"),
+            Err(e) => tracing::warn!(app = %id, e, "could not remove retired legacy bundled app"),
+        }
+    }
     let url = bundled_url(core);
     if !core.cfg.store_root.join("local-repos/repo.json").exists() {
         return;

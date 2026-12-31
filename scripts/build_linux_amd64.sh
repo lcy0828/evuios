@@ -104,7 +104,8 @@ cat >"$REPO_DIR/preinstalled.json" <<'JSON'
  "upgrade_channels": ["evui.remote"],
  "in_settings": ["evui.hotspot", "evui.remote"],
  "hidden": ["evui.automation", "evui.trips"],
- "once": ["evui.store", "evui.sentry-viewer", "evui.automation", "evui.trips"]}
+ "once": ["evui.store", "evui.sentry-viewer", "evui.automation", "evui.trips"],
+ "retired": ["evui.workshop"]}
 JSON
 "$EVPKG" repo "$REPO_DIR" --key "$KEY_DIR/official/publisher.secret" --id evui.official --name "EvuiOS 自带应用"
 

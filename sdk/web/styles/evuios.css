@@ -1,58 +1,99 @@
-/* EvuiOS 界面样式。颜色来自车主选择的主题，由系统附在这个文件末尾。
+/* EvuiOS 界面样式。颜色、字体与字号缩放由系统主题附在这个文件末尾。
    只用变量和 evui- 开头的类，不影响应用自己的样式。 */
 * { box-sizing: border-box; }
-html, body {
-  margin: 0; background: var(--evui-bg); color: var(--evui-text);
-  font: 17px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
-  -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+:root {
+  --evui-font: "UniversalSans", "Universal Sans", "Gotham", "Noto Sans CJK SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  --evui-font-scale: 1;
 }
-body { user-select: none; }
+html {
+  margin: 0;
+  background: var(--evui-bg);
+  color: var(--evui-text);
+  font-size: calc(16px * var(--evui-font-scale, 1));
+  font-family: var(--evui-font);
+  line-height: 1.5;
+  text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 1x 车机屏保留原生锐利字形渲染，仅在 2x+ 高分 Retina 屏开启灰阶抗锯齿 */
+@media (min-resolution: 2dppx), (-webkit-min-device-pixel-ratio: 2) {
+  html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+}
+body {
+  margin: 0;
+  background: var(--evui-bg);
+  color: var(--evui-text);
+  font-family: var(--evui-font);
+  font-size: 1rem;
+  line-height: 1.5;
+  user-select: none;
+}
 input, textarea, .evui-text { user-select: text; }
 .evui-text { overflow-wrap: anywhere; }
 h1, h2, h3, p { margin: 0; }
+/* 车机 Linux 仅含 400/500/700 真实字重，统一使用标准字重避免 FreeType 伪粗体发糊 */
+strong, b { font-weight: 500; }
 button, input, select, textarea { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--evui-primary); outline-offset: 2px; }
 
-.evui-page { min-height: 100vh; padding: 28px 32px 40px; }
-.evui-title { font-size: 28px; font-weight: 700; letter-spacing: .2px; }
-.evui-heading { font-size: 20px; font-weight: 650; }
+.evui-page { min-height: 100vh; padding: 24px 28px 36px; }
+.evui-title { font-size: 1.55rem; font-weight: 700; letter-spacing: -.015em; line-height: 1.25; }
+.evui-heading { font-size: 1.15rem; font-weight: 500; letter-spacing: -.01em; line-height: 1.3; }
 .evui-muted { color: var(--evui-muted); }
-.evui-small { font-size: 15px; }
+.evui-small { font-size: .875rem; line-height: 1.45; }
 .evui-num { font-variant-numeric: tabular-nums; }
 
 .evui-row { display: flex; align-items: center; gap: 12px; }
 .evui-row > .evui-grow, .evui-grow { flex: 1; min-width: 0; }
-.evui-stack { display: grid; gap: 16px; align-content: start; }
+.evui-stack { display: grid; gap: 14px; align-content: start; }
 .evui-wrap { flex-wrap: wrap; }
 
 .evui-card {
-  background: var(--evui-card); border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card); padding: 20px;
+  background: var(--evui-card); border: 1px solid var(--evui-border);
+  border-radius: var(--evui-radius-card); padding: 18px 20px;
 }
-.evui-list { background: var(--evui-card); border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card); overflow: hidden; }
-.evui-item { display: flex; align-items: center; gap: 16px; min-height: 68px; padding: 12px 20px; width: 100%; border: 0; background: none; text-align: left; }
+.evui-list {
+  background: var(--evui-card); border: 1px solid var(--evui-border);
+  border-radius: var(--evui-radius-card); overflow: hidden;
+}
+.evui-item {
+  display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 12px 18px;
+  width: 100%; border: 0; background: none; text-align: left;
+}
 .evui-item + .evui-item { border-top: 1px solid var(--evui-border); }
-button.evui-item { cursor: pointer; }
+button.evui-item { cursor: pointer; transition: background .12s ease; }
+button.evui-item:hover { background: color-mix(in srgb, var(--evui-card-active) 55%, transparent); }
 button.evui-item:active { background: var(--evui-card-active); }
 
-/* 行驶中也要点得准，高度不小于 48px。 */
+/* 车机精炼触控按钮：清晰利落且保持 44px+ 易点热区 */
 .evui-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 22px;
-  border: 1px solid var(--evui-border); border-radius: var(--evui-radius-btn); background: var(--evui-card-active); color: var(--evui-text);
-  font-weight: 600; text-decoration: none; white-space: nowrap; cursor: pointer; transition: transform .08s ease, opacity .12s ease;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px; padding: 0 18px;
+  border: 1px solid var(--evui-border); border-radius: var(--evui-radius-btn);
+  background: var(--evui-card-active); color: var(--evui-text);
+  font-size: .94rem; font-weight: 500; text-decoration: none; white-space: nowrap; cursor: pointer;
+  transition: transform .08s ease, background .12s ease, border-color .12s ease, opacity .12s ease;
 }
+.evui-btn:hover { border-color: color-mix(in srgb, var(--evui-text) 20%, var(--evui-border)); }
 .evui-btn:active { transform: scale(.97); }
 .evui-btn:disabled { opacity: .45; cursor: default; transform: none; }
-.evui-btn-primary { background: var(--evui-primary); border-color: transparent; color: #fff; }
-.evui-btn-danger { background: var(--evui-danger); border-color: transparent; color: #fff; }
+.evui-btn-primary {
+  background: var(--evui-primary); border-color: transparent; color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 2px 8px color-mix(in srgb, var(--evui-primary) 26%, transparent);
+}
+.evui-btn-primary:hover { border-color: transparent; filter: brightness(1.05); }
+.evui-btn-danger {
+  background: var(--evui-danger); border-color: transparent; color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16);
+}
 .evui-btn-quiet { background: transparent; border-color: transparent; color: var(--evui-primary); }
 
 .evui-input {
-  width: 100%; min-height: 48px; padding: 10px 16px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-btn);
-  background: var(--evui-surface); outline-offset: 0;
+  width: 100%; min-height: 44px; padding: 9px 14px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-btn);
+  background: var(--evui-surface); font-size: .95rem; outline-offset: 0;
 }
 .evui-input::placeholder { color: var(--evui-muted); }
-/* 下拉列表用主题的样子，每行够手指点。旧浏览器仍显示系统自带的列表。 */
 @supports (appearance: base-select) {
   select.evui-input, select.evui-input::picker(select) { appearance: base-select; }
   select.evui-input { display: inline-flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
@@ -61,38 +102,46 @@ button.evui-item:active { background: var(--evui-card-active); }
     margin: 6px 0; padding: 6px; border: 1px solid var(--evui-border); border-radius: var(--evui-radius-card);
     background: var(--evui-bg); color: var(--evui-text); box-shadow: 0 18px 50px rgba(0, 0, 0, .35);
   }
-  select.evui-input option { align-items: center; min-height: 48px; padding: 0 14px; border-radius: var(--evui-radius-btn); }
+  select.evui-input option { align-items: center; min-height: 44px; padding: 0 14px; border-radius: var(--evui-radius-btn); }
   select.evui-input option:hover, select.evui-input option:focus-visible { background: var(--evui-card-active); outline: none; }
   select.evui-input option:checked { background: var(--evui-primary); color: #fff; }
 }
 
-.evui-switch { appearance: none; flex: none; position: relative; width: 62px; height: 38px; min-height: 38px; margin: 0; border-radius: 19px; background: var(--evui-card-active); border: 1px solid var(--evui-border); cursor: pointer; transition: background .15s; }
-.evui-switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 28px; height: 28px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .3); transition: transform .15s; }
-.evui-switch:checked { background: var(--evui-primary); }
-.evui-switch:checked::after { transform: translateX(24px); }
+/* 精致车机拨动开关（50×30） */
+.evui-switch {
+  appearance: none; flex: none; position: relative; width: 50px; height: 30px; min-height: 30px; margin: 0;
+  border-radius: 15px; background: var(--evui-card-active); border: 1px solid var(--evui-border);
+  cursor: pointer; transition: background .16s ease, border-color .16s ease;
+}
+.evui-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 24px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .28); transition: transform .16s ease;
+}
+.evui-switch:checked { background: var(--evui-primary); border-color: transparent; }
+.evui-switch:checked::after { transform: translateX(20px); }
 .evui-switch:disabled { opacity: .45; cursor: default; }
 
-input[type="range"] { -webkit-appearance: none; appearance: none; min-height: 38px; background: transparent; accent-color: var(--evui-primary); cursor: pointer; }
-input[type="range"]::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: var(--evui-card-active); border: 1px solid var(--evui-border); }
-input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 26px; height: 26px; margin-top: -10px; border-radius: 50%; background: var(--evui-primary); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
-input[type="range"]::-moz-range-track { height: 8px; border-radius: 4px; background: var(--evui-card-active); border: 1px solid var(--evui-border); }
-input[type="range"]::-moz-range-thumb { width: 26px; height: 26px; border-radius: 50%; background: var(--evui-primary); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+input[type="range"] { -webkit-appearance: none; appearance: none; min-height: 36px; background: transparent; accent-color: var(--evui-primary); cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--evui-card-active); border: 1px solid var(--evui-border); }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 22px; height: 22px; margin-top: -9px; border-radius: 50%; background: var(--evui-primary); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+input[type="range"]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--evui-card-active); border: 1px solid var(--evui-border); }
+input[type="range"]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: var(--evui-primary); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
 
 .evui-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .evui-tabs::-webkit-scrollbar, .evui-seg::-webkit-scrollbar { display: none; }
-.evui-tab { min-height: 46px; padding: 0 18px; border: 0; border-radius: 999px; background: transparent; color: var(--evui-muted); font-weight: 600; white-space: nowrap; cursor: pointer; }
+.evui-tab { min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: transparent; color: var(--evui-muted); font-size: .92rem; font-weight: 500; white-space: nowrap; cursor: pointer; }
 .evui-tab[aria-selected="true"], .evui-tab[aria-pressed="true"] {
   background: var(--evui-primary); color: #fff;
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--evui-primary) 28%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--evui-primary) 26%, transparent);
 }
 
-.evui-tag { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--evui-card-active); color: var(--evui-muted); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.evui-tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; border-radius: 999px; background: var(--evui-card-active); color: var(--evui-muted); font-size: .81rem; font-weight: 500; white-space: nowrap; }
 .evui-tag-warning { color: var(--evui-warning); background: color-mix(in srgb, var(--evui-warning) 14%, transparent); }
 .evui-tag-danger { color: var(--evui-danger); background: color-mix(in srgb, var(--evui-danger) 15%, transparent); }
 .evui-tag-success { color: var(--evui-success); background: color-mix(in srgb, var(--evui-success) 15%, transparent); }
 .evui-empty { padding: 48px 24px; text-align: center; color: var(--evui-muted); }
 
-/* 分段胶囊选择器：适合 2–4 档车机一触即达切换，替代笨重下拉框。 */
+/* 分段选择器：精炼轨道 + 锐利选中态 */
 .evui-seg {
   display: inline-flex; align-items: center; gap: 3px; padding: 3px;
   width: fit-content; justify-self: start; align-self: flex-start; max-width: 100%; overflow-x: auto; scrollbar-width: none;
@@ -100,13 +149,13 @@ input[type="range"]::-moz-range-thumb { width: 26px; height: 26px; border-radius
   background: var(--evui-card-active); border: 1px solid var(--evui-border);
 }
 .evui-seg-btn {
-  min-height: 44px; padding: 0 15px; border: 0; border-radius: var(--evui-radius-btn);
-  background: transparent; color: var(--evui-muted); font-size: 15px; font-weight: 600;
+  min-height: 38px; padding: 0 14px; border: 0; border-radius: var(--evui-radius-btn);
+  background: transparent; color: var(--evui-muted); font-size: .88rem; font-weight: 500;
   white-space: nowrap; flex: none; cursor: pointer; transition: background .14s ease, color .14s ease, box-shadow .14s ease;
 }
 .evui-seg-btn[aria-pressed="true"] {
   background: var(--evui-primary); color: #fff;
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--evui-primary) 28%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--evui-primary) 26%, transparent);
 }
 .evui-seg-btn:disabled { opacity: .45; cursor: default; }
 
@@ -118,13 +167,12 @@ input[type="range"]::-moz-range-thumb { width: 26px; height: 26px; border-radius
 .evui-danger-card {
   background: color-mix(in srgb, var(--evui-danger) 8%, var(--evui-card));
   border: 1px solid color-mix(in srgb, var(--evui-danger) 30%, var(--evui-border));
-  border-radius: var(--evui-radius-card); padding: 18px 20px;
+  border-radius: var(--evui-radius-card); padding: 16px 18px;
 }
 
-/* 手机：文字留够宽度，放不下的按钮换到下一行。 */
 @media (max-width: 640px) {
   .evui-page { padding: 18px 16px 32px; }
-  .evui-title { font-size: 24px; }
+  .evui-title { font-size: 1.4rem; }
   .evui-item { flex-wrap: wrap; gap: 10px 14px; padding: 12px 16px; }
   .evui-item > .evui-grow, .evui-wrap > .evui-grow { flex-basis: 8em; }
 }

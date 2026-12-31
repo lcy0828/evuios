@@ -2,7 +2,7 @@
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.remote",
   "name": "远程",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "author": "EvuiOS",
   "summary": "在手机和电脑上看车机屏幕、看哨兵、用命令行",
   "icon": "icon.svg",

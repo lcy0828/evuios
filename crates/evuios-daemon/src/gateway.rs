@@ -491,6 +491,23 @@ async fn system_origin(s: &mut TcpStream, req: &Request, core: &Arc<Core>, way: 
         }
         return not_found(s).await;
     }
+    if req.is_get() && path == "/appearance/usb-preview" {
+        let Some(rel) = req.param("rel") else {
+            return not_found(s).await;
+        };
+        let c = core.clone();
+        if let Ok(Some((mime, bytes))) = tokio::task::spawn_blocking(move || crate::car_skin::read_usb_preview(&c, &rel)).await {
+            return http::send(
+                s,
+                "200 OK",
+                mime,
+                "Cache-Control: private, max-age=60\r\nX-Content-Type-Options: nosniff\r\n",
+                &bytes,
+            )
+            .await;
+        }
+        return not_found(s).await;
+    }
     if req.is_get()
         && let Some(rest) = path.strip_prefix("/appearance/pkg/")
         && let Some((app_id, rel)) = rest.split_once('/')

@@ -277,6 +277,16 @@ pub async fn no_program(s: &mut TcpStream, core: &Core, m: &Manifest, base: &str
 
 /// Files every page may load, whatever its origin.
 pub async fn shared(s: &mut TcpStream, core: &Core, path: &str) -> bool {
+    if path == "/sdk/v1/custom-font" {
+        let store_root = core.cfg.store_root.clone();
+        if let Ok(Some((mime, bytes))) = tokio::task::spawn_blocking(move || crate::car_skin::read_custom_font_from_store(&store_root)).await {
+            let hdrs = format!("{}Cache-Control: private, no-cache\r\n", http::ANY_ORIGIN);
+            http::send(s, "200 OK", &mime, &hdrs, &bytes).await;
+            return true;
+        }
+        http::send(s, "404 Not Found", http::TEXT, http::ANY_ORIGIN, b"").await;
+        return true;
+    }
     let css;
     let (kind, body): (&str, &str) = match path {
         "/sdk/v1/evuios.js" => ("text/javascript; charset=utf-8", SDK_JS),

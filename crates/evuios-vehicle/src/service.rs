@@ -317,6 +317,10 @@ impl VehicleService {
         self.state.borrow().is_parked(Instant::now())
     }
 
+    pub fn is_stationary_safe(&self) -> bool {
+        self.state.borrow().is_stationary_safe(Instant::now())
+    }
+
     /// Wakes on every change, including the car falling silent.
     pub fn watch(&self) -> watch::Receiver<Snapshot> {
         self.state.subscribe()
@@ -871,7 +875,12 @@ impl VehicleService {
         let rx = {
             let mut g = self.inner.lock().unwrap();
             let Some((link_id, link)) = g.link_for_body(action) else { return Outcome::Offline };
-            if known.cap.requires_park() && !self.is_parked() {
+            let park_ok = if matches!(action, "sentry_on" | "sentry_off") {
+                self.is_stationary_safe()
+            } else {
+                self.is_parked()
+            };
+            if known.cap.requires_park() && !park_ok {
                 return Outcome::Rejected { reason: "interlock_not_parked".into() };
             }
             g.command_seq += 1;

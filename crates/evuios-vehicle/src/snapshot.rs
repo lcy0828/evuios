@@ -148,6 +148,20 @@ impl Snapshot {
         self.is_fresh(now) && self.gear == Some(Gear::Park) && self.speed_kph == Some(0)
     }
 
+    /// Sitting in a parked Tesla whose high-voltage drive rail is positively OFF (`VAPI_driveRailOn == false`),
+    /// where `VAPI_shiftState` reports `<invalid>` until the driver taps the brake.
+    pub fn is_powertrain_off_stationary(&self, now: Instant) -> bool {
+        self.is_fresh(now)
+            && self.cabin.drive_rail_on == Some(false)
+            && !self.is_driving()
+            && self.speed_kph.is_none_or(|s| s == 0)
+    }
+
+    /// Safe for non-mechanical stationary operations (screensaver preview, Sentry toggle, appearance sync, UI popups).
+    pub fn is_stationary_safe(&self, now: Instant) -> bool {
+        self.is_parked(now) || self.is_powertrain_off_stationary(now)
+    }
+
     /// Out of P by the last word of it: a short silence does not park the car. A gear that nobody has
     /// ever told us is no reason to restrict anything, so that is "no".
     pub fn is_driving(&self) -> bool {
@@ -182,6 +196,8 @@ impl Snapshot {
             "display_on": reading(json!(self.display_on)),
             "sentry": reading(json!(self.sentry)),
             "parked": self.is_parked(now),
+            "stationary": self.is_stationary_safe(now),
+            "drive_rail_on": self.cabin.drive_rail_on.filter(|_| fresh),
         })
     }
 
@@ -289,5 +305,24 @@ mod tests {
         assert_eq!(api["gear"], json!({"value": "park", "age_ms": 0}));
         assert_eq!(api["soc"], json!({"value": null, "age_ms": 0, "reason": "signal_missing"}));
         assert_eq!(ok.to_api(later)["gear"]["reason"], "stale");
+
+        // Powertrain off (`VAPI_driveRailOn == false`) with unknown gear and no motion is stationary-safe,
+        // while keeping strict `is_parked()` false for mechanical actuators.
+        let standby = Snapshot {
+            connected: true,
+            received: Some(now),
+            gear: None,
+            speed_kph: None,
+            cabin: CabinFeed { drive_rail_on: Some(false), ..Default::default() },
+            ..Default::default()
+        };
+        assert!(!standby.is_parked(now));
+        assert!(standby.is_stationary_safe(now));
+        assert_eq!(standby.to_api(now)["stationary"], json!(true));
+        assert_eq!(standby.to_api(now)["drive_rail_on"], json!(false));
+        let moving = Snapshot { speed_kph: Some(1), ..standby.clone() };
+        assert!(!moving.is_stationary_safe(now));
+        let in_drive = Snapshot { gear: Some(Gear::Drive), ..standby };
+        assert!(!in_drive.is_stationary_safe(now));
     }
 }

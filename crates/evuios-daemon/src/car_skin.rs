@@ -355,6 +355,30 @@ fn apply_draft_to_settings(
             changed.push("座舱布局");
         }
     }
+    if let Some(fs) = draft["ui_font_scale"].as_u64() {
+        let clamped = match fs {
+            0..=95 => 92u8,
+            96..=106 => 100u8,
+            107..=118 => 112u8,
+            _ => 125u8,
+        };
+        if s.appearance.ui_font_scale != clamped {
+            s.appearance.ui_font_scale = clamped;
+            if !changed.contains(&"界面字体与字号") {
+                changed.push("界面字体与字号");
+            }
+        }
+    }
+    if let Some(ff) = draft["ui_font_family"].as_str()
+        && matches!(ff, "system" | "rounded" | "serif" | "mono" | "custom")
+        && (ff != "custom" || custom_dir(core).join("custom_font.otf").is_file())
+        && s.appearance.ui_font_family != ff
+    {
+        s.appearance.ui_font_family = ff.to_owned();
+        if !changed.contains(&"界面字体与字号") {
+            changed.push("界面字体与字号");
+        }
+    }
     if let Some(ss) = draft.get("screensaver").and_then(Value::as_object) {
         let prev_ss = s.appearance.screensaver.clone();
         if let Some(en) = ss.get("enabled").and_then(Value::as_bool) {
@@ -633,6 +657,8 @@ pub fn reset_scope(core: &Arc<Core>, scope: &str) -> Result<Value, String> {
                 s.appearance.accent_override = None;
                 s.appearance.card_opacity_percent = 100;
                 s.appearance.radius_preset = "theme".into();
+                s.appearance.ui_font_scale = 100;
+                s.appearance.ui_font_family = "system".into();
                 s.appearance.ui_layout = "cockpit".into();
                 s.appearance.grid_columns = 5;
                 s.appearance.screensaver = crate::state::ScreensaverConfig::default();
@@ -1192,6 +1218,13 @@ pub fn covered_places(core: &Core) -> BTreeSet<PathBuf> {
 }
 
 /// Read a custom-uploaded binary asset on disk regardless of whether it is currently active (for Draft preview).
+pub fn read_custom_font_from_store(store_root: &Path) -> Option<(String, Vec<u8>)> {
+    let bytes = fs::read(store_root.join("state/appearance/custom_font.otf")).ok()?;
+    let _ = validate_opentype_font(&bytes).ok()?;
+    let mime = if bytes.starts_with(b"OTTO") { "font/otf" } else { "font/ttf" };
+    Some((mime.into(), bytes))
+}
+
 pub fn read_custom_asset(core: &Core, slot: &str) -> Option<(String, Vec<u8>)> {
     let dir = custom_dir(core);
     match slot {
@@ -1209,6 +1242,12 @@ pub fn read_custom_asset(core: &Core, slot: &str) -> Option<(String, Vec<u8>)> {
             let bytes = fs::read(dir.join("custom_lock_chime.wav")).ok()?;
             let _ = validate_wav_chime(&bytes).ok()?;
             Some(("audio/wav".into(), bytes))
+        }
+        "font" => {
+            let bytes = fs::read(dir.join("custom_font.otf")).ok()?;
+            let _ = validate_opentype_font(&bytes).ok()?;
+            let mime = if bytes.starts_with(b"OTTO") { "font/otf" } else { "font/ttf" };
+            Some((mime.into(), bytes))
         }
         _ => None,
     }
@@ -1372,6 +1411,8 @@ pub fn reset_slot(core: &Arc<Core>, slot: &str) -> Result<Value, String> {
                 s.appearance.accent_override = None;
                 s.appearance.card_opacity_percent = 100;
                 s.appearance.radius_preset = "theme".into();
+                s.appearance.ui_font_scale = 100;
+                s.appearance.ui_font_family = "system".into();
                 s.appearance.ui_layout = "cockpit".into();
                 s.appearance.launcher_titles.clear();
             });
@@ -1860,6 +1901,313 @@ fn usb_root_if_mounted(system_root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Find a mounted USB drive for reading user assets (prefers the TeslaCam drive, falls back to any
+/// mounted USB volume under `/mnt/media`, `/media`, `/run/media`, or `/mnt/usb` with visible files).
+fn usb_browse_root(system_root: &Path) -> Option<PathBuf> {
+    if let Some(p) = usb_root_if_mounted(system_root) {
+        return Some(p);
+    }
+    if system_root != Path::new("/") || !cfg!(target_os = "linux") {
+        return None;
+    }
+    let has_visible_entries = |dir: &Path| {
+        fs::read_dir(dir).ok().is_some_and(|it| {
+            it.flatten().any(|e| {
+                let name = e.file_name();
+                let s = name.to_string_lossy();
+                !s.starts_with('.')
+            })
+        })
+    };
+    for cand in ["mnt/media", "media", "run/media"] {
+        let parent = system_root.join(cand);
+        if let Ok(entries) = fs::read_dir(&parent) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() && has_visible_entries(&p) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    let mnt_usb = system_root.join("mnt/usb");
+    if mnt_usb.is_dir() && has_visible_entries(&mnt_usb) {
+        return Some(mnt_usb);
+    }
+    None
+}
+
+struct UsbSlotRules {
+    exts: &'static [&'static str],
+    min_bytes: u64,
+    max_bytes: u64,
+    preferred_dirs: &'static [&'static str],
+    is_image: bool,
+    ext_hint: &'static str,
+    dir_hint: &'static str,
+}
+
+fn usb_slot_rules(slot: &str) -> Result<UsbSlotRules, String> {
+    match slot {
+        "wallpaper" => Ok(UsbSlotRules {
+            exts: &["png", "jpg", "jpeg", "webp"],
+            min_bytes: 16,
+            max_bytes: MAX_WALLPAPER_BYTES as u64,
+            preferred_dirs: &["wallpapers", "evuios", "pictures", "evuios_screenshots", "wraps", "downloads", ""],
+            is_image: true,
+            ext_hint: "PNG / JPEG / WebP（≤ 8 MB）",
+            dir_hint: "Wallpapers / Pictures / EvuiOS",
+        }),
+        "car_wrap" => Ok(UsbSlotRules {
+            exts: &["png"],
+            min_bytes: 16,
+            max_bytes: MAX_WRAP_PNG_BYTES as u64,
+            preferred_dirs: &["wraps", "evuios", "pictures", ""],
+            is_image: true,
+            ext_hint: "透明底 PNG（≤ 8 MB）",
+            dir_hint: "Wraps / EvuiOS",
+        }),
+        "lock_chime" => Ok(UsbSlotRules {
+            exts: &["wav"],
+            min_bytes: 44,
+            max_bytes: MAX_CHIME_BYTES as u64,
+            preferred_dirs: &["boombox", "evuios", "audio", "music", ""],
+            is_image: false,
+            ext_hint: "PCM WAV（≤ 2 MB，≤ 12 秒）",
+            dir_hint: "Boombox / EvuiOS",
+        }),
+        "font" => Ok(UsbSlotRules {
+            exts: &["ttf", "otf", "ttc"],
+            min_bytes: MIN_FONT_BYTES as u64,
+            max_bytes: MAX_FONT_BYTES as u64,
+            preferred_dirs: &["fonts", "evuios", "downloads", ""],
+            is_image: false,
+            ext_hint: "TTF / OTF / TTC（≤ 32 MB）",
+            dir_hint: "Fonts / EvuiOS",
+        }),
+        _ => Err(format!("不支持从 U 盘选择槽位 '{slot}'")),
+    }
+}
+
+fn is_skipped_usb_dir(name: &str) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "teslacam"
+            | "recentclips"
+            | "savedclips"
+            | "sentryclips"
+            | "system volume information"
+            | "$recycle.bin"
+            | "lost+found"
+    )
+}
+
+fn resolve_usb_file(usb_root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel = rel.trim();
+    if rel.is_empty() || rel.len() > 256 || rel.contains(['\0', '\\']) || rel.starts_with('/') {
+        return Err("无效的 U 盘文件路径".into());
+    }
+    let rel_path = Path::new(rel);
+    for comp in rel_path.components() {
+        match comp {
+            std::path::Component::Normal(_) => {}
+            _ => return Err("不允许访问 U 盘外路径".into()),
+        }
+    }
+    let candidate = usb_root.join(rel_path);
+    let meta = fs::symlink_metadata(&candidate).map_err(|_| "U 盘上找不到该文件（请确认 U 盘未拔出）".to_owned())?;
+    if !meta.file_type().is_file() {
+        return Err("仅支持选择 U 盘上的普通文件".into());
+    }
+    let canon_root = fs::canonicalize(usb_root).map_err(|_| "无法访问车机 U 盘".to_owned())?;
+    let canon_file = fs::canonicalize(&candidate).map_err(|_| "无法读取该 U 盘文件".to_owned())?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err("不允许访问 U 盘外路径".into());
+    }
+    Ok(canon_file)
+}
+
+/// Scan mounted car USB storage for selectable appearance assets so Tesla's Chromium never needs
+/// `<input type="file">` (which Tesla blocks via `AllowFileSelectionDialogs: false`).
+pub fn list_usb_candidates(core: &Core, slot: &str) -> Result<Value, String> {
+    let rules = usb_slot_rules(slot)?;
+    let Some(usb_root) = usb_browse_root(&core.cfg.system_root) else {
+        return Ok(json!({
+            "usb_ready": false,
+            "slot": slot,
+            "ext_hint": rules.ext_hint,
+            "dir_hint": rules.dir_hint,
+            "items": [],
+        }));
+    };
+
+    struct FoundItem {
+        rel: String,
+        name: String,
+        dir: String,
+        size: u64,
+        mtime: u64,
+        rank: usize,
+    }
+
+    let mut found: Vec<FoundItem> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    let mut scan_dir = |dir_abs: &Path, dir_rel: &str, depth: usize, stack: &mut Vec<(PathBuf, String, usize)>| {
+        let Ok(entries) = fs::read_dir(dir_abs) else { return };
+        let top_lower = dir_rel.split('/').next().unwrap_or("").to_ascii_lowercase();
+        let rank = rules
+            .preferred_dirs
+            .iter()
+            .position(|d| *d == top_lower)
+            .unwrap_or(rules.preferred_dirs.len());
+
+        for entry in entries.flatten() {
+            if found.len() >= 240 {
+                break;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else { continue };
+            if name.starts_with('.') || name.starts_with("._") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            if meta.file_type().is_dir() {
+                if depth < 2 && !is_skipped_usb_dir(name) {
+                    let next_rel = if dir_rel.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{dir_rel}/{name}")
+                    };
+                    stack.push((path, next_rel, depth + 1));
+                }
+                continue;
+            }
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            // Skip EvuiOS's own generated staging wrap file to avoid self-selection loops.
+            if dir_rel.eq_ignore_ascii_case("wraps") && name.eq_ignore_ascii_case("EvuiOS_Custom.png") {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if !rules.exts.iter().any(|allowed| *allowed == ext) {
+                continue;
+            }
+            let size = meta.len();
+            if size < rules.min_bytes || size > rules.max_bytes {
+                continue;
+            }
+            let rel = if dir_rel.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{dir_rel}/{name}")
+            };
+            if !seen.insert(rel.clone()) {
+                continue;
+            }
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            found.push(FoundItem {
+                rel,
+                name: name.to_owned(),
+                dir: dir_rel.to_owned(),
+                size,
+                mtime,
+                rank,
+            });
+        }
+    };
+
+    let mut stack = vec![(usb_root, String::new(), 0usize)];
+    let mut visited_dirs = 0usize;
+    while let Some((dir_abs, dir_rel, depth)) = stack.pop() {
+        if visited_dirs >= 64 {
+            break;
+        }
+        visited_dirs += 1;
+        scan_dir(&dir_abs, &dir_rel, depth, &mut stack);
+    }
+
+    found.sort_by(|a, b| {
+        a.rank
+            .cmp(&b.rank)
+            .then_with(|| b.mtime.cmp(&a.mtime))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    found.truncate(80);
+
+    let items: Vec<Value> = found
+        .into_iter()
+        .map(|it| {
+            json!({
+                "rel": it.rel,
+                "name": it.name,
+                "dir": it.dir,
+                "size": it.size,
+                "is_image": rules.is_image,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "usb_ready": true,
+        "slot": slot,
+        "ext_hint": rules.ext_hint,
+        "dir_hint": rules.dir_hint,
+        "items": items,
+    }))
+}
+
+/// Import a user-selected file from the mounted car USB drive into an appearance slot.
+pub fn import_usb_asset(core: &Arc<Core>, slot: &str, rel: &str) -> Result<Value, String> {
+    let rules = usb_slot_rules(slot)?;
+    let usb_root = usb_browse_root(&core.cfg.system_root).ok_or("未检测到已挂载的车机 U 盘")?;
+    let path = resolve_usb_file(&usb_root, rel)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !rules.exts.iter().any(|allowed| *allowed == ext) {
+        return Err(format!("该文件格式不支持，请选择 {}", rules.ext_hint));
+    }
+    let len = fs::metadata(&path).map_err(|_| "无法读取该 U 盘文件".to_owned())?.len();
+    if len < rules.min_bytes || len > rules.max_bytes {
+        return Err(format!("文件大小不符合要求（要求 {}）", rules.ext_hint));
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("读取 U 盘文件失败：{e}"))?;
+    save_uploaded_asset(core, slot, &bytes)
+}
+
+/// Read an image thumbnail/preview from the mounted car USB drive (images only, strictly validated).
+pub fn read_usb_preview(core: &Core, rel: &str) -> Option<(&'static str, Vec<u8>)> {
+    let usb_root = usb_browse_root(&core.cfg.system_root)?;
+    let path = resolve_usb_file(&usb_root, rel).ok()?;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return None;
+    }
+    let len = fs::metadata(&path).ok()?.len();
+    if len < 16 || len > MAX_WALLPAPER_BYTES as u64 {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
+    let mime = validate_wallpaper_bytes(&bytes).ok()?;
+    Some((mime, bytes))
+}
+
 fn stage_usb_wrap(system_root: &Path, png: &[u8]) {
     let Some(usb) = usb_root_if_mounted(system_root) else { return };
     let wraps = usb.join("Wraps");
@@ -1964,7 +2312,7 @@ pub fn apply_reload_choice(core: &Arc<Core>, mode: &str) -> Result<Value, String
             }))
         }
         "immediate" => {
-            if core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
+            if core.vehicle.snapshot().connected && !core.vehicle.is_stationary_safe() {
                 return Err("行车中无法立即重载原车界面，请停稳挂 P 挡或选择“下次锁车休眠时生效”".into());
             }
             let _ = core.settings.change(|s| s.appearance.pending_sleep_reload = false);
@@ -2136,7 +2484,7 @@ fn spawn_post_reload_popup(core: Arc<Core>, old_pid: Option<u32>, text: &'static
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 for _ in 0..6 {
                     let snap = core.vehicle.snapshot();
-                    if snap.is_driving() || (snap.connected && !snap.is_parked(Instant::now())) {
+                    if snap.is_driving() || (snap.connected && !snap.is_stationary_safe(Instant::now())) {
                         return;
                     }
                     if evuios_vehicle::bus::display_message(&root, text, "#34d399", true).await {
@@ -2478,5 +2826,31 @@ mod tests {
         let cjk_font = build_font_with_cmap(&cjk_cmap);
         assert_eq!(validate_opentype_font(&cjk_font).unwrap(), "TrueType");
         assert!(font_supports_cjk(&cjk_font), "CJK Format 12 font must be recognized");
+    }
+
+    #[test]
+    fn resolve_usb_file_rejects_traversal_and_symlinks_and_accepts_regular_files() {
+        let root = std::env::temp_dir().join(format!("evuios-usb-pick-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let usb = root.join("mnt/usb");
+        fs::create_dir_all(usb.join("Wallpapers")).unwrap();
+        fs::create_dir_all(usb.join("TeslaCam")).unwrap();
+        fs::write(root.join("outside.png"), b"outside").unwrap();
+        fs::write(usb.join("Wallpapers/ok.png"), b"ok").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("outside.png"), usb.join("Wallpapers/link.png")).unwrap();
+
+        assert!(resolve_usb_file(&usb, "Wallpapers/ok.png").is_ok());
+        assert!(resolve_usb_file(&usb, "../outside.png").is_err());
+        assert!(resolve_usb_file(&usb, "/etc/passwd").is_err());
+        assert!(resolve_usb_file(&usb, "Wallpapers\\ok.png").is_err());
+        assert!(resolve_usb_file(&usb, "").is_err());
+        #[cfg(unix)]
+        assert!(resolve_usb_file(&usb, "Wallpapers/link.png").is_err());
+        assert!(is_skipped_usb_dir("TeslaCam"));
+        assert!(is_skipped_usb_dir(".Trashes"));
+        assert!(!is_skipped_usb_dir("Wallpapers"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

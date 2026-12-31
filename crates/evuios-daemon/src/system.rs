@@ -577,7 +577,9 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         | "app.logs"
         | "app.logs.clear"
         | "app.restart"
+        | "app.force_stop"
         | "app.data.clear"
+        | "system.kill_all_apps"
         | "prompt.answer"
         | "want.ask"
         | "shell.bind"
@@ -607,6 +609,8 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         | "appearance.reload_ui"
         | "appearance.reset_slot"
         | "appearance.upload"
+        | "appearance.usb_list"
+        | "appearance.usb_import"
         | "appearance.diy_link"
         | "appearance.accept_phone"
         | "appearance.dismiss_phone"
@@ -922,6 +926,15 @@ async fn call_core_and_apps(core: &Arc<Core>, method: &str, p: Value, way: Way) 
             changed(core);
             Ok(json!({"message": format!("已重启“{name}”后台服务")}))
         }
+        "app.force_stop" => {
+            let id = app()?;
+            let msg = force_stop_app(core, &id).await?;
+            Ok(json!({"message": msg, "app_id": id}))
+        }
+        "system.kill_all_apps" => {
+            let keep_remote = p["keep_remote"].as_bool().unwrap_or(true);
+            kill_all_apps(core, keep_remote).await
+        }
         "app.data.clear" => {
             let id = app()?;
             let a = core.apps.get(&id).ok_or_else(|| "应用未安装".to_owned())?;
@@ -988,7 +1001,19 @@ async fn call_core_and_apps(core: &Arc<Core>, method: &str, p: Value, way: Way) 
             }
             Ok(json!({"bound": bound}))
         }
-        "shell.open" => shell::put_on_desk(core, &get::<String>(&p, "page")?, &app()?, in_car),
+        "shell.open" => {
+            let id = app()?;
+            let wake_native = core.apps.get(&id).is_some_and(|a| a.manifest().native.is_some())
+                && core.settings.read(|s| s.background_off.contains(&id));
+            if wake_native {
+                let _ = core.settings.change(|s| {
+                    s.background_off.remove(&id);
+                });
+                start_anew(core, &id).await;
+                changed(core);
+            }
+            shell::put_on_desk(core, &get::<String>(&p, "page")?, &id, in_car)
+        }
         "shell.close" => {
             let page = get::<String>(&p, "page")?;
             home::heard(core, || core.sessions.close_page(&page));
@@ -1120,6 +1145,8 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
                 "wallpaper_source",
                 "accent_override",
                 "radius_preset",
+                "ui_font_scale",
+                "ui_font_family",
                 "ui_layout",
                 "grid_columns",
                 "screensaver",
@@ -1171,6 +1198,21 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
                         && matches!(rp, "theme" | "sharp" | "tesla" | "pill")
                     {
                         s.appearance.radius_preset = rp.to_owned();
+                        theme_dirty = true;
+                    }
+                    if let Some(fs) = p["ui_font_scale"].as_u64() {
+                        s.appearance.ui_font_scale = match fs {
+                            0..=95 => 92,
+                            96..=106 => 100,
+                            107..=118 => 112,
+                            _ => 125,
+                        };
+                        theme_dirty = true;
+                    }
+                    if let Some(ff) = p["ui_font_family"].as_str()
+                        && matches!(ff, "system" | "rounded" | "serif" | "mono" | "custom")
+                    {
+                        s.appearance.ui_font_family = ff.to_owned();
                         theme_dirty = true;
                     }
                     if let Some(ul) = p["ui_layout"].as_str()
@@ -1339,6 +1381,17 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
             let bytes = B64.decode(raw).map_err(|_| "上传文件 Base64 编码有误".to_owned())?;
             let c = core.clone();
             blocking(move || car_skin::save_uploaded_asset(&c, &slot, &bytes)).await?
+        }
+        "appearance.usb_list" => {
+            let slot: String = get(&p, "slot")?;
+            let c = core.clone();
+            blocking(move || car_skin::list_usb_candidates(&c, &slot)).await?
+        }
+        "appearance.usb_import" => {
+            let slot: String = get(&p, "slot")?;
+            let rel: String = get(&p, "rel")?;
+            let c = core.clone();
+            blocking(move || car_skin::import_usb_asset(&c, &slot, &rel)).await?
         }
         "appearance.diy_link" => {
             let slot = p["slot"].as_str().unwrap_or("wallpaper");
@@ -2039,7 +2092,7 @@ async fn call_ops_and_shell(core: &Arc<Core>, method: &str, p: Value, way: Way) 
             };
             if matches!(kind, car_system::RescueKind::ReloadNetwork | car_system::RescueKind::RestartUpdater)
                 && core.vehicle.snapshot().connected
-                && !core.vehicle.is_parked()
+                && !core.vehicle.is_stationary_safe()
             {
                 return Err("请先挂入 P 挡并停稳后再执行此维护操作".into());
             }
@@ -2115,7 +2168,7 @@ async fn call_ops_and_shell(core: &Arc<Core>, method: &str, p: Value, way: Way) 
         "system.car_popup" => {
             only_in_car("向车机屏幕发送原生弹窗")?;
             let snap = core.vehicle.snapshot();
-            if snap.is_driving() || (snap.connected && !snap.is_parked(Instant::now())) {
+            if snap.is_driving() || (snap.connected && !snap.is_stationary_safe(Instant::now())) {
                 return Err("请先挂入 P 挡并停稳后再发送原车弹窗".into());
             }
             let msg: String = get(&p, "message")?;
@@ -2142,7 +2195,7 @@ async fn call_ops_and_shell(core: &Arc<Core>, method: &str, p: Value, way: Way) 
                 return Err("请先确认后再执行重启操作".into());
             }
             let target: String = get(&p, "target")?;
-            if target != "evuios" && core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
+            if target != "evuios" && core.vehicle.snapshot().connected && !core.vehicle.is_stationary_safe() {
                 return Err("请先挂入 P 挡并停稳".into());
             }
             match target.as_str() {
@@ -2231,6 +2284,55 @@ fn use_sim_resources(core: &Core) -> bool {
 
 /// Non-blocking native Tesla `QtCar` modal popup notification via `com.tesla.CenterDisplayDbus.displayMessage`.
 /// Silently no-ops outside a real car environment or whenever the vehicle is driving / not confirmed parked.
+/// Force-stop a single app's background processes/plugins and close its UI pane without stopping `evuios-daemon`.
+pub async fn force_stop_app(core: &Arc<Core>, id: &str) -> Result<String, String> {
+    let a = core.apps.get(id).ok_or_else(|| "应用未安装".to_owned())?;
+    let name = a.manifest().name.clone();
+    let has_native = a.manifest().native.is_some();
+    if has_native {
+        let _ = core.settings.change(|s| {
+            s.background_off.insert(id.to_owned());
+        });
+    }
+    store::halt_programs(core, id).await;
+    core.bus.send(To::System, "desk.close_app", json!({"app_id": id}));
+    core.audit(id, None, "apps", &format!("强制停止了“{name}”后台服务"));
+    changed(core);
+    Ok(format!("已强制停止“{name}”（再次打开应用或点重启服务即可恢复）"))
+}
+
+/// Force-stop all installed app background services (optionally keeping `evui.remote` so Tailscale/SSH stays reachable).
+/// Never stops `evuios-daemon` itself so the EvuiOS desktop remains reachable at all times.
+pub async fn kill_all_apps(core: &Arc<Core>, keep_remote: bool) -> Result<Value, String> {
+    let mut stopped: Vec<String> = Vec::new();
+    for id in core.apps.ids() {
+        if keep_remote && id == "evui.remote" {
+            continue;
+        }
+        let Some(a) = core.apps.get(&id) else { continue };
+        let has_bg = a.manifest().native.is_some() || a.manifest().plugin.is_some();
+        if has_bg {
+            if a.manifest().native.is_some() {
+                let _ = core.settings.change(|s| {
+                    s.background_off.insert(id.clone());
+                });
+            }
+            store::halt_programs(core, &id).await;
+            stopped.push(id.clone());
+        }
+        core.bus.send(To::System, "desk.close_app", json!({"app_id": id}));
+    }
+    let msg = if keep_remote {
+        format!("已强制结束 {} 个应用后台（保留 EvuiOS 与远程服务）", stopped.len())
+    } else {
+        format!("已强制结束全部 {} 个应用后台（EvuiOS 保持运行）", stopped.len())
+    };
+    core.audit("evuios", None, "system", &msg);
+    notify_car_popup(core, format!("✓ {msg}"), "#34d399");
+    changed(core);
+    Ok(json!({"stopped": stopped, "count": stopped.len(), "keep_remote": keep_remote, "message": msg}))
+}
+
 pub fn notify_car_popup(core: &Arc<Core>, message: impl Into<String>, color: &'static str) {
     let msg = message.into();
     if msg.trim().is_empty() {
@@ -2241,8 +2343,8 @@ pub fn notify_car_popup(core: &Arc<Core>, message: impl Into<String>, color: &'s
         return;
     }
     let snap = core.vehicle.snapshot();
-    if snap.is_driving() || (snap.connected && !snap.is_parked(Instant::now())) {
-        tracing::debug!(message = %msg, "suppressing native Tesla popup while driving or not parked");
+    if snap.is_driving() || (snap.connected && !snap.is_stationary_safe(Instant::now())) {
+        tracing::debug!(message = %msg, "suppressing native Tesla popup while driving or not stationary");
         return;
     }
     let root = core.cfg.system_root.clone();

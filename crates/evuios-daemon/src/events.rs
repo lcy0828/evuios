@@ -196,6 +196,8 @@ pub fn car_view(core: &Core) -> Value {
         "connected": s.connected,
         "gear": s.live_gear(now),
         "parked": s.is_parked(now),
+        "stationary": s.is_stationary_safe(now),
+        "drive_rail_on": s.cabin.drive_rail_on.filter(|_| fresh),
         "driving": s.is_driving(),
         "soc": s.soc_percent.filter(|_| fresh),
         "speed": s.speed_kph.filter(|_| fresh),

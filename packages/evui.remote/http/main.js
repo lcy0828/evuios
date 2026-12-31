@@ -93,14 +93,17 @@ function address() {
   const t = now.tailscale;
   if (!inCar) return null;
   const linkUrl = t.https ?? t.url;
+  const ipUrl = t.ip4 ? `http://${t.ip4}/` : null;
+  const showFallbackIp = ipUrl && !linkUrl.includes(t.ip4);
   const sentryUrl = `${linkUrl}open/evui.sentry-viewer`;
   return h('div.address',
     h('div.evui-grow',
-      h('div.evui-row.evui-wrap', { style: 'gap:10px' },
+      h('div', { style: 'font-size:12.5px;color:var(--evui-muted);margin-bottom:4px' }, '手机远程访问（Tailscale 内网）'),
+      h('div.evui-row.evui-wrap', { style: 'gap:10px;align-items:center' },
         h('strong.url', linkUrl),
-        h('button.evui-btn', { style: 'min-height:36px;padding:0 12px;font-size:13.5px', onclick: () => copy(linkUrl, '已复制远程地址') }, '复制'),
         others.has('evui.sentry-viewer') && h('button.evui-btn', { style: 'min-height:36px;padding:0 12px;font-size:13.5px', onclick: () => big('扫码直达手机远程哨兵（可添加到主屏幕）', sentryUrl) }, '远程哨兵码')),
-      h('p', '手机登录同一个 Tailscale 账号，扫码或打开网址即可远程看车机与 6 路哨兵')),
+      showFallbackIp && h('div', { style: 'font-size:12.5px;color:var(--evui-muted);margin-top:4px' }, `若域名打不开，改输 IP：${ipUrl}`),
+      h('p', '手机打开 Tailscale（同账号），扫右侧二维码或在手机浏览器输入上方网址即可远程看车机与哨兵')),
     h('button.qr', { 'aria-label': '放大二维码', html: picture(home()), onclick: () => big('用手机扫码打开', home()) }));
 }
 

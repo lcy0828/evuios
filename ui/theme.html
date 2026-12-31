@@ -18,7 +18,7 @@
     backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
     border-bottom: 1px solid var(--evui-border); z-index: 10;
   }
-  .ts-title { margin: 0; font-size: 20px; font-weight: 750; letter-spacing: -.2px; white-space: nowrap; }
+  .ts-title { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.2px; white-space: nowrap; }
   .ts-tabs {
     display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px;
     background: var(--evui-card); border: 1px solid var(--evui-border);
@@ -28,7 +28,7 @@
   .ts-tab {
     display: inline-flex; align-items: center; gap: 6px;
     border: 0; border-radius: 999px; background: transparent; color: var(--evui-muted);
-    font: inherit; font-size: 14.5px; font-weight: 650; min-height: 38px; padding: 0 16px;
+    font: inherit; font-size: 14.5px; font-weight: 500; min-height: 38px; padding: 0 16px;
     white-space: nowrap; cursor: pointer; transition: background .14s, color .14s;
   }
   .ts-tab:hover { color: var(--evui-text); }
@@ -55,7 +55,7 @@
   body.has-dock .ts-body { padding-bottom: calc(var(--dock-h, 108px) + 32px); }
   .ts-wrap { max-width: 1180px; margin: 0 auto; display: grid; gap: 22px; }
   .ts-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  .ts-sec-head h2 { margin: 0; font-size: 18.5px; font-weight: 750; letter-spacing: -.15px; }
+  .ts-sec-head h2 { margin: 0; font-size: 18.5px; font-weight: 700; letter-spacing: -.15px; }
   .ts-sec-head small { color: var(--evui-muted); font-size: 13.5px; }
 
   /* 顶部温和提示条 */
@@ -83,7 +83,7 @@
     padding: 4px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 700;
     background: color-mix(in srgb, var(--evui-primary) 13%, transparent); color: var(--evui-primary);
   }
-  .hero-copy h2 { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -.4px; line-height: 1.25; }
+  .hero-copy h2 { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -.4px; line-height: 1.25; }
   .hero-copy p { margin: 0; font-size: 14.5px; color: var(--evui-muted); line-height: 1.6; }
   .hero-tags { display: flex; flex-wrap: wrap; gap: 7px; }
   .hero-cta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
@@ -114,7 +114,7 @@
   }
   .store-cover-top, .store-cover-bot { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .store-pill-dark {
-    padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 650;
+    padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
     background: rgba(15, 23, 42, .62); color: #f8fafc; backdrop-filter: blur(8px);
   }
   .store-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -139,7 +139,7 @@
     display: inline-flex; align-items: center; gap: 6px; flex: none;
     min-height: 40px; padding: 0 15px; border-radius: 999px;
     border: 1px solid var(--evui-border); background: var(--evui-card); color: var(--evui-text);
-    font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; transition: all .14s;
+    font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: all .14s;
   }
   .ts-cat-pill[aria-pressed="true"] {
     background: var(--evui-primary); border-color: transparent; color: #fff;
@@ -209,7 +209,7 @@
   .sim-oem-center { flex: 1; display: flex; align-items: center; overflow: hidden; min-height: 24px; }
   .sim-capsule {
     display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 999px;
-    font-size: 11.5px; font-weight: 650; white-space: nowrap; transition: transform .15s;
+    font-size: 11.5px; font-weight: 500; white-space: nowrap; transition: transform .15s;
   }
   .sim-capsule.style-native { background: transparent; color: #e2e8f0; padding: 2px 6px; }
   .sim-capsule.style-glass { background: rgba(255,255,255,.15); backdrop-filter: blur(8px); color: #fff; }
@@ -229,21 +229,21 @@
     padding: 11px 12px; border: 1px solid; backdrop-filter: blur(10px);
     display: flex; flex-direction: column; gap: 7px;
   }
-  .sim-soc { font-size: 24px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .sim-soc { font-size: 24px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
   .sim-bar { height: 6px; border-radius: 999px; overflow: hidden; }
   .sim-tires { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
   .sim-tire { padding: 4px; border-radius: 7px; font-size: 10px; text-align: center; font-variant-numeric: tabular-nums; }
   .sim-apps { display: grid; gap: 7px; }
   .sim-tile {
     padding: 8px 4px; border: 1px solid; display: grid; justify-items: center; gap: 5px;
-    font-size: 10.5px; font-weight: 600;
+    font-size: 10.5px; font-weight: 500;
   }
   .sim-tile-ico { width: 26px; height: 26px; border-radius: 8px; }
 
   .sim-zen { display: flex; flex-direction: column; align-items: center; justify-content: space-between; flex: 1; gap: 14px; padding: 4px 0; }
-  .sim-zen-pill { padding: 5px 14px; border-radius: 999px; border: 1px solid; font-size: 11px; font-weight: 650; }
+  .sim-zen-pill { padding: 5px 14px; border-radius: 999px; border: 1px solid; font-size: 11px; font-weight: 500; }
   .sim-zen-icons { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; width: 82%; }
-  .sim-zen-dock { display: flex; gap: 10px; padding: 6px 14px; border-radius: 999px; border: 1px solid; font-size: 10.5px; font-weight: 600; }
+  .sim-zen-dock { display: flex; gap: 10px; padding: 6px 14px; border-radius: 999px; border: 1px solid; font-size: 10.5px; font-weight: 500; }
 
   .sim-rail-wrap { display: grid; grid-template-columns: 44px 1fr; gap: 10px; flex: 1; }
   .sim-rail-bar { border-radius: 12px; border: 1px solid; padding: 8px 4px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; }
@@ -254,7 +254,7 @@
     position: absolute; bottom: 10px; right: 10px; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; pointer-events: none;
   }
   .sim-widget-chip {
-    padding: 4px 9px; border-radius: 10px; font-size: 10.5px; font-weight: 650;
+    padding: 4px 9px; border-radius: 10px; font-size: 10.5px; font-weight: 500;
     background: rgba(15, 23, 42, .78); color: #f8fafc; border: 1px solid rgba(148,163,184,.28);
     backdrop-filter: blur(8px); font-variant-numeric: tabular-nums;
   }
@@ -282,7 +282,7 @@
   .slot-btns { display: flex; align-items: center; gap: 6px; flex: none; }
   .slot-btns .evui-btn { min-height: 36px; padding: 0 12px; font-size: 13px; }
   .eff-pill {
-    font-size: 11.5px; font-weight: 650; padding: 2px 8px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 500; padding: 2px 8px; border-radius: 999px;
     background: var(--evui-card-active); color: var(--evui-muted);
   }
   .eff-pill.instant { background: color-mix(in srgb, var(--evui-success) 14%, transparent); color: var(--evui-success); }
@@ -344,10 +344,10 @@
   .ts-dock[hidden] { display: none !important; }
   @keyframes dockRise { from { opacity: 0; transform: translateY(14px); } }
   .dock-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: 1; min-width: 240px; }
-  .dock-title { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 750; white-space: nowrap; }
+  .dock-title { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; white-space: nowrap; }
   .dock-chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .dock-chip {
-    padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+    padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 500;
     background: color-mix(in srgb, var(--evui-primary) 12%, var(--evui-card)); color: var(--evui-text);
   }
   .dock-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -363,6 +363,35 @@
   .receipt-group { display: grid; gap: 8px; padding: 12px 14px; border-radius: 13px; background: var(--fill, var(--evui-card-active)); }
   .receipt-group strong { font-size: 14.5px; }
   .receipt-group ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; color: var(--evui-muted); }
+
+  /* 车机 U 盘文件选择弹层（替代被特斯拉 Chromium 策略禁用的系统文件选择器） */
+  .usb-pick-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+    gap: 10px; max-height: 360px; overflow-y: auto; padding: 2px;
+  }
+  .usb-pick-card {
+    display: flex; flex-direction: column; gap: 7px; padding: 8px;
+    border-radius: 12px; border: 1.5px solid var(--evui-border);
+    background: var(--evui-card); color: var(--evui-text); text-align: left;
+    cursor: pointer; font: inherit; transition: border-color .14s, transform .1s;
+  }
+  .usb-pick-card:hover { border-color: var(--evui-primary); }
+  .usb-pick-card:active { transform: scale(.98); }
+  .usb-pick-thumb {
+    height: 86px; border-radius: 8px; overflow: hidden; background: var(--evui-bg);
+    border: 1px solid var(--evui-border); display: grid; place-items: center;
+  }
+  .usb-pick-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .usb-pick-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .usb-pick-meta { font-size: 11.5px; color: var(--evui-muted); display: flex; justify-content: space-between; gap: 6px; }
+  .usb-pick-list { display: grid; gap: 8px; max-height: 340px; overflow-y: auto; }
+  .usb-pick-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 14px; border-radius: 12px; border: 1.5px solid var(--evui-border);
+    background: var(--evui-card); color: var(--evui-text); text-align: left;
+    cursor: pointer; font: inherit; width: 100%;
+  }
+  .usb-pick-row:hover { border-color: var(--evui-primary); }
 
   @media (max-width: 980px) {
     .hero-feature, .mixer-split, .mine-top-grid, .scope-grid, .detail-hero { grid-template-columns: 1fr; }
@@ -400,11 +429,13 @@ const CATALOG_CATS = [
   ['hud', '顶栏与微卡'],
   ['wrap', '涂装车衣'],
   ['chime', '锁车音效'],
-  ['font', '原车字体'],
+  ['font', '字体与字号'],
   ['drawer', '抽屉图标'],
 ];
 const LAYOUT_LABELS = { cockpit: '卡片座舱', zen: '极简桌面', rail: '侧栏快切' };
 const RADIUS_LABELS = { theme: '跟随主题', sharp: '利落方角', tesla: '原厂均衡', pill: '圆润胶囊' };
+const FONT_SCALE_LABELS = { 92: '紧凑', 100: '标准', 112: '偏大', 125: '超大' };
+const FONT_FAMILY_LABELS = { system: '原厂锐利', rounded: '圆润现代', serif: '雅致衬线', mono: '科技等宽', custom: '自定义字体' };
 const SB_STYLE_LABELS = { native: '原厂无框', glass: '毛玻璃', pill: '圆角胶囊' };
 const ACCENT_PRESETS = [
   ['', '跟随主题'],
@@ -472,7 +503,7 @@ let pendingForce = false;
 let pendingLoad = null;
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
-const canImmediateReload = () => !!(SYS.in_car && !Sys.car?.driving && (!Sys.car?.connected || Sys.car?.parked === true));
+const canImmediateReload = () => !!(SYS.in_car && !Sys.car?.driving && (!Sys.car?.connected || Sys.car?.parked === true || Sys.car?.stationary === true || Sys.car?.drive_rail_on === false));
 
 function saveDraftSession() {
   try {
@@ -515,6 +546,8 @@ function makeFactoryDraft() {
     accent_override: '',
     card_opacity_percent: 100,
     radius_preset: 'theme',
+    ui_font_scale: 100,
+    ui_font_family: 'system',
     screensaver: { enabled: false, style: 'car_stage', auto_idle_minutes: 0, auto_when_charging: false },
     car_wrap_source: '',
     lock_chime_source: '',
@@ -558,6 +591,8 @@ function extractLiveDraft(data) {
     accent_override: acfg.accent_override || '',
     card_opacity_percent: Number(acfg.card_opacity_percent ?? 100),
     radius_preset: acfg.radius_preset || 'theme',
+    ui_font_scale: Number(acfg.ui_font_scale || 100),
+    ui_font_family: acfg.ui_font_family || 'system',
     screensaver: {
       enabled: !!ss.enabled,
       style: ss.style || 'car_stage',
@@ -608,6 +643,8 @@ function snapshotToDraft(snap) {
     accent_override: ap.accent_override || '',
     card_opacity_percent: Number(ap.card_opacity_percent ?? 100),
     radius_preset: ap.radius_preset || 'theme',
+    ui_font_scale: Number(ap.ui_font_scale || 100),
+    ui_font_family: ap.ui_font_family || 'system',
     screensaver: {
       enabled: !!ss.enabled,
       style: ss.style || 'car_stage',
@@ -686,8 +723,12 @@ function computeDiffs(live, d) {
   if ((live.lock_chime_source || '') !== (d.lock_chime_source || '')) {
     diffs.push({ slot: 'chime', title: '锁车音效', detail: sourceLabel(d.lock_chime_source, '原厂默认') });
   }
-  if ((live.font_source || '') !== (d.font_source || '') || live.reload_policy !== d.reload_policy) {
-    diffs.push({ slot: 'font', title: '原车字体', detail: sourceLabel(d.font_source, '原厂字体') });
+  if ((live.font_source || '') !== (d.font_source || '') || live.reload_policy !== d.reload_policy
+      || Number(live.ui_font_scale || 100) !== Number(d.ui_font_scale || 100)
+      || (live.ui_font_family || 'system') !== (d.ui_font_family || 'system')) {
+    const scaleLbl = FONT_SCALE_LABELS[Number(d.ui_font_scale || 100)] || '标准';
+    const famLbl = FONT_FAMILY_LABELS[d.ui_font_family || 'system'] || '原厂锐利';
+    diffs.push({ slot: 'font', title: '字体与字号', detail: `${famLbl} · ${scaleLbl}` });
   }
   return diffs;
 }
@@ -768,7 +809,7 @@ $('#back-btn').onclick = async () => {
   const origin = DESK?.Desk?.returnOrigin;
   if (origin?.app) {
     DESK.Desk.returnOrigin = null;
-    DESK.Desk.go(`/open/${origin.app}`, { preserveReturn: true, returnTo: origin.returnTo });
+    DESK.Desk.go(`/open/${origin.app}`, { preserveReturn: true, returnStack: origin.returnStack });
     return;
   }
   Sys.go('/');
@@ -1047,6 +1088,125 @@ function mergeUploadedSlotIntoDraft(slot) {
   }
 }
 
+function formatBytesShort(n) {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+async function pickFromUsb(slot, title, qrHint) {
+  const wrap = h('div', { style: 'display:grid;gap:12px' });
+  const d = dialog({
+    title: `从车机 U 盘选择 · ${title}`,
+    body: [wrap],
+    choices: [
+      { value: 'qr', label: '改用手机扫码上传' },
+      { value: 'close', label: '关闭' },
+    ],
+  });
+
+  const renderUsbList = async () => {
+    wrap.replaceChildren(h('p', { class: 'evui-small evui-muted' }, '正在扫描车机 U 盘…'));
+    let res;
+    try {
+      res = await Sys.call('appearance.usb_list', { slot });
+    } catch (e) {
+      wrap.replaceChildren(h('p', { class: 'evui-small', style: 'color:var(--evui-warning)' }, e.message || '读取 U 盘失败'));
+      return;
+    }
+    const items = Array.isArray(res.items) ? res.items : [];
+    const extHint = res.ext_hint || '';
+    const dirHint = res.dir_hint || 'U 盘根目录';
+
+    if (!res.usb_ready) {
+      wrap.replaceChildren(
+        h('div', { class: 'receipt-group' },
+          h('strong', {}, '未检测到车机 U 盘'),
+          h('div', { class: 'evui-small evui-muted' }, `插入带有 ${extHint} 文件的 U 盘后可在此直接挑选；也可直接点下方「改用手机扫码上传」从手机相册发图。`),
+          h('div', { class: 'evui-row', style: 'margin-top:4px' },
+            h('button', { type: 'button', class: 'evui-btn', style: 'min-height:38px;padding:0 14px', onclick: () => renderUsbList() }, '重新检测 U 盘'))),
+      );
+      return;
+    }
+
+    const head = h('div', { class: 'evui-row evui-wrap', style: 'justify-content:space-between;gap:8px' },
+      h('span', { class: 'evui-small evui-muted' }, `已扫描 U 盘根目录与 ${dirHint}（共 ${items.length} 个可用文件）`),
+      h('button', { type: 'button', class: 'evui-btn', style: 'min-height:34px;padding:0 12px;font-size:13px', onclick: () => renderUsbList() }, '刷新 U 盘'));
+
+    if (!items.length) {
+      wrap.replaceChildren(
+        head,
+        h('div', { class: 'receipt-group' },
+          h('strong', {}, 'U 盘里还没有找到可用文件'),
+          h('div', { class: 'evui-small evui-muted' }, `支持格式：${extHint}。把文件放到 U 盘根目录或 ${dirHint} 文件夹后点「刷新 U 盘」，或直接用手机扫码上传。`)),
+      );
+      return;
+    }
+
+    let busy = false;
+    const chooseItem = async (item, btn) => {
+      if (busy) return;
+      busy = true;
+      btn.disabled = true;
+      try {
+        const r = await Sys.call('appearance.usb_import', { slot, rel: item.rel });
+        assetRev = Date.now();
+        mergeUploadedSlotIntoDraft(slot);
+        d.close('picked');
+        toast(`已从 U 盘导入并启用「${title}」`);
+        await load(false);
+        if (r?.requires_reload) {
+          await showApplyReceipt({ instant: [], usb_synced: [], requires_reload: true }, `已导入「${title}」`);
+        }
+      } catch (e) {
+        busy = false;
+        btn.disabled = false;
+        toast(e.message || '导入失败', 'warning');
+      }
+    };
+
+    const isImg = items[0].is_image;
+    const listEl = isImg
+      ? h('div', { class: 'usb-pick-grid' }, ...items.map((it) => {
+          const btn = h('button', { type: 'button', class: 'usb-pick-card', onclick: () => chooseItem(it, btn) },
+            h('div', { class: 'usb-pick-thumb' },
+              h('img', { src: `/appearance/usb-preview?rel=${encodeURIComponent(it.rel)}`, alt: it.name, loading: 'lazy' })),
+            h('div', { class: 'usb-pick-name', title: it.rel }, it.name),
+            h('div', { class: 'usb-pick-meta' },
+              h('span', {}, it.dir || 'U 盘根目录'),
+              h('span', { class: 'evui-num' }, formatBytesShort(it.size))));
+          return btn;
+        }))
+      : h('div', { class: 'usb-pick-list' }, ...items.map((it) => {
+          const btn = h('button', { type: 'button', class: 'usb-pick-row', onclick: () => chooseItem(it, btn) },
+            h('div', { style: 'min-width:0' },
+              h('div', { class: 'usb-pick-name', title: it.rel }, it.name),
+              h('div', { class: 'evui-small evui-muted' }, it.dir || 'U 盘根目录')),
+            h('span', { class: 'evui-small evui-muted evui-num', style: 'flex:none' }, formatBytesShort(it.size)));
+          return btn;
+        }));
+
+    wrap.replaceChildren(head, listEl);
+  };
+
+  renderUsbList();
+  const ans = await d.answer;
+  if (ans === 'qr') {
+    await openDiyQr(slot, title, qrHint);
+  }
+}
+
+function assetUploadButtons({ slot, accept, title, qrLabel, qrHint, localLabel }) {
+  if (SYS.in_car) {
+    return h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+      h('button', { class: 'evui-btn evui-btn-primary', onclick: () => openDiyQr(slot, title, qrHint) }, qrLabel),
+      h('button', { class: 'evui-btn', onclick: () => pickFromUsb(slot, title, qrHint) }, '从 U 盘选择'));
+  }
+  return h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+    h('button', { class: 'evui-btn evui-btn-primary', onclick: () => uploadLocalFile(slot, accept, title) }, localLabel),
+    h('button', { class: 'evui-btn', onclick: () => pickFromUsb(slot, title, qrHint) }, '从车机 U 盘选'));
+}
+
 function uploadLocalFile(slot, accept, title) {
   const inp = h('input', { type: 'file', accept, hidden: true });
   inp.oncancel = () => inp.remove();
@@ -1115,7 +1275,7 @@ function renderCockpitPreview(d, opts = {}) {
   const oemTop = h('div', { class: 'sim-oem-top' },
     pb.enabled && pb.position !== 'below_bar' && h('div', { class: 'sim-power-bar', style: `height:${pb.height_px || 3}px` }),
     h('div', { class: 'sim-oem-row' },
-      h('span', { style: 'opacity:.8;font-weight:600' }, 'P · 82%'),
+      h('span', { style: 'opacity:.8;font-weight:500' }, 'P · 82%'),
       h('div', { class: 'sim-oem-center', style: `justify-content:${posJustify}` },
         sb.enabled && !sb.hidden
           ? h('span', {
@@ -1162,7 +1322,7 @@ function renderCockpitPreview(d, opts = {}) {
       h('div', { class: 'sim-zen', style: `color:${text}` },
         h('div', { class: 'sim-zen-pill', style: `background:${card};border-color:${border}` }, '12:30 · 驻车 P · 82% · 胎压正常'),
         h('div', { class: 'sim-zen-icons' }, ...appNames.slice(0, 4).map((nm, i) =>
-          h('div', { style: 'display:grid;justify-items:center;gap:5px;font-size:10.5px;font-weight:600' },
+          h('div', { style: 'display:grid;justify-items:center;gap:5px;font-size:10.5px;font-weight:500' },
             h('span', { style: `width:38px;height:38px;border-radius:12px;background:${appColors[i]};box-shadow:0 6px 14px rgba(0,0,0,.18)` }), nm))),
         h('div', { class: 'sim-zen-dock', style: `background:${card};border-color:${border}` },
           h('span', { style: `color:${primary}` }, '● 5G 热点'),
@@ -1173,7 +1333,7 @@ function renderCockpitPreview(d, opts = {}) {
     screenBody = h('div', { class: 'sim-content' },
       h('div', { class: 'sim-rail-wrap', style: `color:${text}` },
         h('div', { class: 'sim-rail-bar', style: `background:${card};border-color:${border}` },
-          h('span', { style: `font-size:9px;font-weight:800;color:${primary}` }, 'EV'),
+          h('span', { style: `font-size:9px;font-weight:700;color:${primary}` }, 'EV'),
           ...appColors.slice(0, 4).map((c, i) => h('span', { class: 'sim-rail-dot', style: `background:${i === 0 ? primary : cardAct};border:1px solid ${border}` })),
           h('span', { style: 'font-size:9.5px;font-weight:700' }, '82%')),
         h('div', { class: 'sim-rail-grid' },
@@ -1261,7 +1421,7 @@ function renderMiniThemePreview(tokens, wpUrl, primaryOverride) {
   return h('div', { class: 'mini-ui', style: wpUrl ? 'visibility:hidden' : '' },
     h('div', { class: 'mini-ui-grid' },
       h('div', { class: 'mini-box', style: `background:${card};color:${text}` },
-        h('div', { style: 'font-size:15px;font-weight:800;line-height:1.1' }, '82%'),
+        h('div', { style: 'font-size:15px;font-weight:700;line-height:1.1' }, '82%'),
         h('div', { style: `height:5px;border-radius:99px;margin-top:6px;background:${primary};width:78%` })),
       h('div', { class: 'mini-box', style: `background:${card};color:${text};display:grid;gap:4px` },
         h('div', { style: `height:7px;border-radius:4px;background:${primary};width:54%;opacity:.85` }),
@@ -1602,9 +1762,14 @@ function renderCatalogTab() {
         h('div', {},
           h('strong', {}, '上传新壁纸（PNG / JPEG / WebP，最大 8 MB）'),
           h('div', { class: 'evui-small evui-muted', style: 'margin-top:3px' }, '手机扫码从相册直接发图，上传完成立即保存并可随时切换。')),
-        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
-          h('button', { class: 'evui-btn evui-btn-primary', onclick: () => openDiyQr('wallpaper', '桌面壁纸', '在手机相册挑选一张横屏美图上传，即可设为车机桌面壁纸。') }, '手机扫码传壁纸'),
-          h('button', { class: 'evui-btn', onclick: () => uploadLocalFile('wallpaper', 'image/png,image/jpeg,image/webp', '桌面壁纸') }, '本地选图'))),
+        assetUploadButtons({
+          slot: 'wallpaper',
+          accept: 'image/png,image/jpeg,image/webp',
+          title: '桌面壁纸',
+          qrLabel: '手机扫码传壁纸',
+          qrHint: '在手机相册挑选一张横屏美图上传，即可设为车机桌面壁纸。',
+          localLabel: '选择本地图片',
+        })),
       h('div', { class: 'skin-grid' }, ...opts.map((o) => h('button', {
         type: 'button', class: 'choice-card', 'aria-pressed': String(draft.wallpaper_source === o.src),
         onclick: () => patchDraft({ wallpaper_source: o.src }),
@@ -1697,9 +1862,14 @@ function renderCatalogTab() {
             h('strong', {}, '原车涂装车衣（PNG）'),
             h('span', { class: `evui-tag ${aw.usb_ready ? 'evui-tag-success' : 'evui-tag-warning'}` }, aw.usb_ready ? 'U 盘已就绪' : '未检测到记录仪 U 盘')),
           h('div', { class: 'evui-small evui-muted', style: 'margin-top:4px' }, '应用后自动写入 U 盘 /Wraps/EvuiOS_Custom.png，前往原车「玩具箱 → 涂装车间」直接选中即上身（无需重启）。')),
-        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
-          h('button', { class: 'evui-btn evui-btn-primary', onclick: () => openDiyQr('car_wrap', '原车涂装车衣', '上传 Tesla 涂装车间兼容的透明底 PNG 贴图。') }, '手机扫码上传'),
-          h('button', { class: 'evui-btn', onclick: () => uploadLocalFile('car_wrap', 'image/png', '原车涂装车衣') }, '本地选择 PNG'))),
+        assetUploadButtons({
+          slot: 'car_wrap',
+          accept: 'image/png',
+          title: '原车涂装车衣',
+          qrLabel: '手机扫码上传',
+          qrHint: '上传 Tesla 涂装车间兼容的透明底 PNG 贴图。',
+          localLabel: '选择本地 PNG',
+        })),
       h('div', { class: 'skin-grid' }, ...opts.map((o) => h('button', {
         type: 'button', class: 'choice-card', 'aria-pressed': String((draft.car_wrap_source || '') === o.src),
         onclick: () => patchDraft({ car_wrap_source: o.src }),
@@ -1724,9 +1894,14 @@ function renderCatalogTab() {
         h('div', {},
           h('strong', {}, '原车锁车音效（WAV，≤ 2 MB）'),
           h('div', { class: 'evui-small evui-muted', style: 'margin-top:4px' }, '自动备份 U 盘原有 LockChime.wav 后再替换，在原车「玩具箱 → 音箱 → 锁车音效」选择 USB 即刻生效。')),
-        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
-          h('button', { class: 'evui-btn evui-btn-primary', onclick: () => openDiyQr('lock_chime', '锁车音效', '上传 1–5 秒无压缩 PCM WAV 音效文件。') }, '手机扫码上传'),
-          h('button', { class: 'evui-btn', onclick: () => uploadLocalFile('lock_chime', 'audio/wav,.wav', '锁车音效') }, '本地选择 WAV'))),
+        assetUploadButtons({
+          slot: 'lock_chime',
+          accept: 'audio/wav,.wav',
+          title: '锁车音效',
+          qrLabel: '手机扫码上传',
+          qrHint: '上传 1–5 秒无压缩 PCM WAV 音效文件。',
+          localLabel: '选择本地 WAV',
+        })),
       h('div', { class: 'skin-grid' }, ...opts.map((o) => h('div', {
         class: 'choice-card', 'aria-pressed': String((draft.lock_chime_source || '') === o.src),
         onclick: () => patchDraft({ lock_chime_source: o.src }),
@@ -1747,16 +1922,54 @@ function renderCatalogTab() {
       ...(hasCustom ? [{ src: 'custom', title: '我的自定义上传字体', sub: '已上传的 .ttf / .otf 字体文件' }] : []),
       ...packs.map((p) => ({ src: p.app_id, title: `${p.name} · 配套字体`, sub: `来自套装 v${p.version}` })),
     ];
+    const uiScale = Number(draft.ui_font_scale || 100);
+    const uiFam = draft.ui_font_family || 'system';
+    const famPreviewCss = {
+      system: '"UniversalSans","Universal Sans","Gotham","Noto Sans CJK SC","Noto Sans SC",sans-serif',
+      rounded: '"SF Pro Rounded","Hiragino Maru Gothic ProN","MiSans","Noto Sans CJK SC",sans-serif',
+      serif: '"Noto Serif CJK SC","Songti SC","STSong",Georgia,serif',
+      mono: '"JetBrains Mono","SF Mono","DejaVu Sans Mono","Noto Sans CJK SC",monospace',
+      custom: '"EvuiCustomUI","UniversalSans","Noto Sans CJK SC",sans-serif',
+    }[uiFam] || 'inherit';
+    const uiFamOpts = [
+      ['system', '原厂锐利'],
+      ['rounded', '圆润现代'],
+      ['serif', '雅致衬线'],
+      ['mono', '科技等宽'],
+      ...(hasCustom ? [['custom', '已上传字体']] : []),
+    ];
     body = [
+      h('div', { class: 'ts-sec-head' },
+        h('h2', {}, 'EvuiOS 界面字体与字号（0 秒即时生效，免黑屏）'),
+        h('small', {}, '同步作用于 EvuiOS 桌面、设置与所有车载应用，已针对车机 1x 屏幕消除伪粗体发糊')),
+      h('div', { class: 'evui-list' },
+        rowItem('全局字号大小', `当前：${FONT_SCALE_LABELS[uiScale] || '标准'}（${uiScale}%）· 不影响哨兵视频与画面比例`,
+          seg([['92', '紧凑'], ['100', '标准'], ['112', '偏大'], ['125', '超大']], String(uiScale), (v) => patchDraft({ ui_font_scale: Number(v) }), 'EvuiOS 全局字号')),
+        rowItem('界面字体风格', hasCustom ? '可选内置字体，或直接套用下方已上传的自定义 .ttf/.otf（无需重载原车）' : '默认对齐特斯拉原厂 UniversalSans + NotoSansCJK 锐利字重；上传自定义字体后也可在此免黑屏启用',
+          seg(uiFamOpts, uiFam, (v) => patchDraft({ ui_font_family: v }), 'EvuiOS 界面字体'))),
+      h('div', { class: 'evui-card', style: `display:grid;gap:6px;font-family:${famPreviewCss};font-size:${(16 * uiScale / 100).toFixed(1)}px` },
+        h('div', { class: 'evui-row', style: 'justify-content:space-between' },
+          h('strong', { style: 'font-size:1.15em;font-weight:700' }, 'Model Y · 82% · 412 km'),
+          h('span', { class: 'evui-tag evui-tag-success' }, `预览 ${FONT_FAMILY_LABELS[uiFam] || '原厂锐利'} · ${uiScale}%`)),
+        h('div', { class: 'evui-muted', style: 'font-size:.9em' }, '哨兵记录仪、车机热点与胎压状态在 1x 车机屏上保持清晰锐利，不发虚不粘连。')),
+
+      h('div', { class: 'ts-sec-head', style: 'margin-top:6px' },
+        h('h2', {}, '特斯拉原车全局系统字体（可选，需重载原车界面）'),
+        h('small', {}, fontTargets > 0 ? `已匹配 ${fontTargets} 处实车字体路径` : '桌面预览模式')),
       h('div', { class: 'evui-card evui-row evui-wrap', style: 'justify-content:space-between;gap:12px' },
         h('div', {},
           h('div', { class: 'evui-row', style: 'gap:8px' },
-            h('strong', {}, '原车全局系统字体（.ttf / .otf）'),
+            h('strong', {}, '上传自定义字体（.ttf / .otf）'),
             h('span', { class: 'evui-tag' }, fontTargets > 0 ? `已匹配 ${fontTargets} 处实车字体` : '桌面预览模式')),
-          h('div', { class: 'evui-small evui-muted', style: 'margin-top:4px' }, '通过内存无损挂载覆盖 /usr/share/fonts/，不改只读系统分区，并带 90 秒原车界面崩溃看门狗。')),
-        h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
-          h('button', { class: 'evui-btn evui-btn-primary', onclick: () => openDiyQr('font', '原车全局字体', '上传含中英文的 .ttf 或 .otf 字体文件（≤ 32 MB）。') }, '手机扫码传字体'),
-          h('button', { class: 'evui-btn', onclick: () => uploadLocalFile('font', '.ttf,.otf,.ttc', '原车全局字体') }, '本地选择字体'))),
+          h('div', { class: 'evui-small evui-muted', style: 'margin-top:4px' }, '上传后既可在上方 0 秒应用到 EvuiOS 界面，也可在下方通过内存挂载覆盖原车全局字体（不改只读分区）。')),
+        assetUploadButtons({
+          slot: 'font',
+          accept: '.ttf,.otf,.ttc',
+          title: '自定义字体',
+          qrLabel: '手机扫码传字体',
+          qrHint: '上传含中英文的 .ttf 或 .otf 字体文件（≤ 32 MB）。',
+          localLabel: '选择本地字体',
+        })),
       h('div', { class: 'skin-grid' }, ...opts.map((o) => h('button', {
         type: 'button', class: 'choice-card', 'aria-pressed': String((draft.font_source || '') === o.src),
         onclick: () => patchDraft({ font_source: o.src }),
@@ -1767,7 +1980,7 @@ function renderCatalogTab() {
             : (liveDraft.font_source || '') === o.src ? h('span', { class: 'evui-tag evui-tag-success' }, '当前') : null),
         h('span', { class: 'store-summary' }, o.sub)))),
       h('div', { class: 'evui-list' },
-        rowItem('更改字体后的生效时机', '不改动字体时绝不黑屏；仅在更换字体时按此选项处理',
+        rowItem('更改原车字体后的生效时机', '仅在更换下方「原车系统字体」时生效；调整上方 EvuiOS 字号与字体绝不黑屏',
           seg([['confirm_immediate', '确认后立即重载（黑屏 3–5 秒）'], ['defer_until_sleep', '下次锁车休眠静默生效']], draft.reload_policy, (v) => patchDraft({ reload_policy: v }), '字体生效时机'))),
     ];
   } else if (catalogCat === 'drawer') {
@@ -1848,10 +2061,10 @@ function renderMixerTab() {
       reset: () => patchDraft({ lock_chime_source: '' }),
     },
     {
-      cat: 'font', title: '原车全局字体', eff: '需重载界面', effCls: 'reload',
-      val: sourceLabel(draft.font_source, '原厂默认字体'),
-      isFactory: !draft.font_source,
-      reset: () => patchDraft({ font_source: '' }),
+      cat: 'font', title: '字体与字号', eff: draft.font_source ? '界面即时 · 原车需重载' : '即时', effCls: draft.font_source ? 'reload' : 'instant',
+      val: `EvuiOS ${FONT_FAMILY_LABELS[draft.ui_font_family || 'system'] || '原厂锐利'} ${draft.ui_font_scale || 100}% · 原车 ${sourceLabel(draft.font_source, '默认')}`,
+      isFactory: !draft.font_source && Number(draft.ui_font_scale || 100) === 100 && (draft.ui_font_family || 'system') === 'system',
+      reset: () => patchDraft({ font_source: '', ui_font_scale: 100, ui_font_family: 'system' }),
     },
   ];
 

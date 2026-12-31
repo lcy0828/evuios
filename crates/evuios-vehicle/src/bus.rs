@@ -838,8 +838,15 @@ impl Car {
         let (Some(g), Some(s)) = (self.name("gear").map(str::to_owned), self.name("speed").map(str::to_owned)) else {
             return Ok(Err("interlock_not_parked"));
         };
-        let now = self.read(&[&g, &s, SENTRY]).await?;
-        if now[0].as_deref().map(gear) != Some("park") || now[1].as_deref().and_then(number) != Some(0.0) {
+        let now = self.read(&[&g, &s, SENTRY, "VAPI_driveRailOn"]).await?;
+        let g_str = now[0].as_deref().map(gear);
+        let speed_v = now[1].as_deref().and_then(number);
+        let drive_rail_off = now[3].as_deref().and_then(yes) == Some(false);
+        let parked = g_str == Some("park") && speed_v == Some(0.0);
+        let standby_off = drive_rail_off
+            && !matches!(g_str, Some("drive" | "reverse" | "neutral"))
+            && speed_v.is_none_or(|v| v == 0.0);
+        if !parked && !standby_off {
             return Ok(Err("interlock_not_parked"));
         }
         let Some(current) = now[2].as_deref() else { return Ok(Err("state_unknown")) };
@@ -1371,11 +1378,24 @@ mod tests {
 
     #[tokio::test]
     async fn sentry_waits_for_a_confirmed_stop_and_reports_the_result() {
-        let b = Bench::new(&[("VAPI_shiftState", "<invalid>"), ("VAPI_vehicleSpeed", "<invalid>"), (SENTRY, "Off"), (SENTRY_REFUSED, "")]);
+        let b = Bench::new(&[
+            ("VAPI_shiftState", "<invalid>"),
+            ("VAPI_vehicleSpeed", "<invalid>"),
+            ("VAPI_driveRailOn", "<invalid>"),
+            (SENTRY, "Off"),
+            (SENTRY_REFUSED, ""),
+        ]);
         b.until("the state", |v| v.snapshot().sentry == Some(false)).await;
         assert_eq!((b.service.is_parked(), b.service.unavailable("vehicle.body.sentry_on")), (false, None));
         let blocked = Outcome::Rejected { reason: "interlock_not_parked".into() };
         assert_eq!(b.service.body("sentry_on").await, blocked);
+        // Sitting in a parked Tesla without stepping on the brake (`VAPI_driveRailOn = false`) permits Sentry.
+        b.car(&[("VAPI_driveRailOn", "false")]);
+        b.until("standby stationary", |v| v.is_stationary_safe()).await;
+        assert_eq!(b.service.body("sentry_on").await, Outcome::Written);
+        assert_eq!(b.written(), [("sentry".to_owned(), "Armed".to_owned())]);
+        b.car(&[("VAPI_driveRailOn", "true"), (SENTRY, "Off")]);
+        b.until("off again", |v| !v.is_stationary_safe() && v.snapshot().sentry == Some(false)).await;
         b.car(&[("VAPI_shiftState", "P"), ("VAPI_vehicleSpeed", "0.2")]);
         b.until("P", |v| v.is_parked()).await;
         assert_eq!(b.service.body("sentry_on").await, blocked);

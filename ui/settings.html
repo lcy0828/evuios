@@ -13,7 +13,7 @@
   .side .nav-btn {
     display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 0 14px;
     border: 0; border-radius: var(--evui-radius-btn); background: transparent; color: var(--evui-muted);
-    font-size: 15px; font-weight: 600; text-align: left; white-space: nowrap; cursor: pointer;
+    font-size: 15px; font-weight: 500; text-align: left; white-space: nowrap; cursor: pointer;
     transition: background .14s ease, color .14s ease;
   }
   .side .nav-btn:hover { background: color-mix(in srgb, var(--evui-card-active) 70%, transparent); color: var(--evui-text); }
@@ -33,7 +33,7 @@
     font-size: 14px; font-variant-numeric: tabular-nums;
   }
   .stat-chip small { color: var(--evui-muted); font-size: 13px; }
-  .stat-chip strong { font-weight: 650; }
+  .stat-chip strong { font-weight: 500; }
 
   .cap-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .cap-tile {
@@ -42,7 +42,7 @@
     background: var(--evui-card); border: 1px solid var(--evui-border);
   }
   .cap-tile > div { min-width: 0; }
-  .cap-tile strong { display: block; font-size: 14.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cap-tile strong { display: block; font-size: 14.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pwd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .pwd-grid .pwd-full { grid-column: 1 / -1; }
   @media (max-width: 900px) { .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -91,7 +91,7 @@
   .sb-bar.pill { background: #222733; color: #eef2f8; border-color: rgba(255, 255, 255, .14); box-shadow: 0 2px 10px rgba(0, 0, 0, .28); }
   .sb-stage.light .sb-bar.pill { background: #ffffff; color: #191d26; border-color: rgba(15, 23, 42, .12); box-shadow: 0 2px 10px rgba(15, 23, 42, .12); }
   .sb-stage .sb-item .evui-tag { background: rgba(127, 136, 154, .24); color: inherit; padding: 1px 7px; font-size: 12px; }
-  .sb-item { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .sb-item { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 500; white-space: nowrap; }
   .sb-item.privacy { background: #b91c1c; color: #fff; padding: 2px 9px; border-radius: 999px; }
   .sb-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
   .sb-dot.ok { background: #10b981; }
@@ -167,7 +167,7 @@
     background: conic-gradient(#ef4444, #f59e0b, #10b981, #06b6d4, #2563eb, #8b5cf6, #ef4444);
   }
   .swatch-custom::after {
-    content: '+'; color: #fff; font-size: 16px; font-weight: 800; line-height: 1;
+    content: '+'; color: #fff; font-size: 16px; font-weight: 700; line-height: 1;
     text-shadow: 0 1px 4px rgba(0,0,0,.45); pointer-events: none;
   }
   .swatch-custom input[type="color"] {
@@ -201,13 +201,13 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--evui-primary) 18%, transparent);
   }
   .log-sum-card small { font-size: 13px; color: var(--evui-muted); display: inline-flex; align-items: center; gap: 6px; }
-  .log-sum-card strong { font-size: 24px; font-weight: 750; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .log-sum-card strong { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
   .log-sum-card span { font-size: 12.5px; color: var(--evui-muted); }
   .log-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .log-tools-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .log-day-head {
     display: flex; align-items: center; justify-content: space-between;
-    font-size: 13.5px; font-weight: 650; color: var(--evui-muted); padding: 4px 4px 0;
+    font-size: 13.5px; font-weight: 500; color: var(--evui-muted); padding: 4px 4px 0;
   }
   .log-row { display: flex; align-items: center; gap: 14px; padding: 13px 18px; }
   .log-row + .log-row { border-top: 1px solid var(--evui-border); }
@@ -215,11 +215,11 @@
   .log-ico-sys {
     width: 38px; height: 38px; border-radius: 11px; flex: none; display: grid; place-items: center;
     background: color-mix(in srgb, var(--evui-primary) 14%, var(--evui-card-active)); color: var(--evui-primary);
-    font-size: 15px; font-weight: 800;
+    font-size: 15px; font-weight: 700;
   }
   .log-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
   .log-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 15px; }
-  .log-title strong { font-weight: 650; }
+  .log-title strong { font-weight: 500; }
   .log-detail { font-size: 13.5px; color: var(--evui-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .log-meta { display: flex; align-items: center; gap: 8px; flex: none; }
   .log-time { font-size: 13px; color: var(--evui-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -681,7 +681,7 @@ function buildModesBlock(mv) {
     section('驻车场景模式',
       h('div', { class: 'evui-list' }, scene.map(renderModeRow))),
     danger.length > 0 && h('details', { class: 'evui-danger-card', 'data-fold-id': 'factory-danger', open: danger.some((d) => d.active) },
-      h('summary', { style: 'cursor:pointer;font-weight:650' }, '高危维护模式（临时工厂模式 · 仅改内存不碰 EEPROM）'),
+      h('summary', { style: 'cursor:pointer;font-weight:500' }, '高危维护模式（临时工厂模式 · 仅改内存不碰 EEPROM）'),
       h('div', { class: 'evui-list', style: 'margin-top:12px' }, danger.map(renderModeRow))),
   ];
 }
@@ -713,9 +713,9 @@ const views = {
 
     const subBar = seg([
       ['controls', '常用控制'],
-      ['ota', '升级与维护'],
-      ['signals', '原始变量 (6000+)'],
       ['telemetry', '车况详情'],
+      ['ota', '升级与维护'],
+      ['signals', '信号调试'],
     ], carTab, async (v) => {
       carTab = v;
       if (v !== 'signals') { stopRawWatch(); signalsViewEl = null; }
@@ -930,6 +930,18 @@ const views = {
                   toast(r.message || (on ? '已开启行车不断连' : '已恢复原厂策略'));
                 }, '原厂 22 端口行车不断连')
               : h('span', { class: 'evui-tag' }, '不可用')),
+          item('强制结束全部应用后台', '一键强杀全部子应用进程与卡死的投屏覆盖层，默认保留远程 SSH 与 EvuiOS 主服务（任意界面长按左下角原车车标 1.6 秒也可直接呼出原生急救浮窗）',
+            button('强杀全部后台', async () => {
+              if (!(await ask({
+                title: '强制结束全部应用后台？',
+                body: h('p', {}, '将立即停止除“远程”以外的全部应用后台与投屏覆盖层，不会停止 EvuiOS 主服务，之后点击桌面应用图标即可重新启动。'),
+                ok: '立即强杀',
+                style: 'danger',
+              }))) return;
+              const r = await Sys.call('system.kill_all_apps', { keep_remote: true });
+              toast(r.message || '已强制结束全部应用后台');
+              draw();
+            }, 'evui-btn-danger')),
           item('重启 EvuiOS 服务', '仅重启 EvuiOS 后台服务，不影响原车界面与行驶', button('重启服务', () => doRestart('evuios', '重启 EvuiOS 服务？', '页面连接会短暂中断几秒并自动恢复。', null))),
           item('软重载原车界面', s.restart.ui_reload ? '仅重启原车中控界面，EvuiOS 后台继续保留，需挂入 P 挡' : s.restart.ui_reload_reason,
             s.restart.ui_reload ? button('软重载', () => doRestart('ui', '软重载原车界面？', '中控屏会短暂黑屏后重新加载原车界面，请确认已停稳并挂入 P 挡。', '切勿在行驶中执行。', true), 'evui-btn-danger') : h('span', { class: 'evui-tag' }, '不可用')),
@@ -1462,7 +1474,7 @@ const views = {
             const origin = DESK?.Desk.returnOrigin;
             if (origin?.app === id) {
               DESK.Desk.returnOrigin = null;
-              DESK.Desk.go(`/open/${id}`, { preserveReturn: true, returnTo: origin.returnTo });
+              DESK.Desk.go(`/open/${id}`, { preserveReturn: true, returnStack: origin.returnStack });
             } else {
               Sys.go(`/open/${id}`);
             }
@@ -1509,12 +1521,24 @@ const views = {
           await on('app.roll_back');
           toast(`已退回到 ${a.previous}`);
         })),
-        (a.plugin || a.native || a.module) && item('后台服务', '立即重启该应用的后台守护进程或插件（保留所有配置与数据）',
-          button('重启服务', async () => {
-            const r = await on('app.restart');
-            toast(r.message || '已重启后台服务');
-            setTimeout(draw, 500);
-          })),
+        (a.plugin || a.native || a.module) && item('后台服务', '立即重启或强制停止该应用的后台守护进程（绝不影响 EvuiOS 本体，再次打开应用即可恢复）',
+          h('div', { class: 'evui-row', style: 'gap:8px' },
+            button('重启服务', async () => {
+              const r = await on('app.restart');
+              toast(r.message || '已重启后台服务');
+              setTimeout(draw, 500);
+            }),
+            button('强制停止', async () => {
+              if (!(await ask({
+                title: `强制停止“${a.name}”？`,
+                body: h('p', {}, '将立刻终止该应用的所有后台进程与前端窗口，不会停止 EvuiOS 主服务。之后点击应用图标或点“重启服务”即可恢复。'),
+                ok: '强制停止',
+                style: 'danger',
+              }))) return;
+              const r = await on('app.force_stop');
+              toast(r.message || '已强制停止');
+              setTimeout(draw, 400);
+            }, 'evui-btn-danger'))),
         item('占用', [`程序 ${mb(a.program_bytes)}`, `数据 ${mb(a.data_bytes)}`, a.memory_bytes != null && `内存 ${mb(a.memory_bytes)}`].filter(Boolean).join(' · '),
           button('清空应用数据', async () => {
             if (!(await ask({
@@ -2115,6 +2139,9 @@ function buildSignalsView() {
   };
 
   const tabBar = h('div', { class: 'evui-row evui-wrap' });
+  const devNote = h('div', { class: 'evui-card', style: 'padding:12px 16px;font-size:13.5px;color:var(--evui-muted);line-height:1.5' },
+    h('strong', { style: 'color:var(--evui-text);margin-right:8px' }, '开发者信号调试'),
+    '用于检索车机底层变量、动作前后变化捕捉与收藏盯盘；日常查看续航、胎压、门锁等请切到「车况详情」。');
   let shownMode = null;
 
   // Persistent filter bar & rows container for `all` mode (prevents input focus loss on loadAll)
@@ -2379,7 +2406,7 @@ function buildSignalsView() {
     }
   };
 
-  root.replaceChildren(tabBar, body);
+  root.replaceChildren(devNote, tabBar, body);
   renderTabs();
   renderBody();
   if (rawState.mode === 'all') loadAll(false);
@@ -2636,7 +2663,7 @@ $('#back').onclick = () => {
   const origin = DESK?.Desk.returnOrigin;
   if (matchesReturnOrigin(origin)) {
     DESK.Desk.returnOrigin = null;
-    DESK.Desk.go(`/open/${origin.app}`, { preserveReturn: true, returnTo: origin.returnTo });
+    DESK.Desk.go(`/open/${origin.app}`, { preserveReturn: true, returnStack: origin.returnStack });
     return;
   }
   if (location.hash.startsWith('#app/')) {

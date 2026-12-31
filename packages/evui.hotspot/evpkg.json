@@ -2,7 +2,7 @@
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.hotspot",
   "name": "车机热点",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "EvuiOS",
   "summary": "独立 5 GHz / 2.4 GHz 车机热点，支持加密协议、频段信道、海外/国内自适应 DNS 与蜂窝流量共享",
   "icon": "icon.svg",

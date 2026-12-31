@@ -17,7 +17,7 @@
   #wp-dim { position: fixed; inset: 0; z-index: -1; background: var(--evui-bg); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
   .soc-pill {
     display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 999px;
-    background: var(--evui-card); border: 1px solid var(--evui-border); font-size: 14px; font-weight: 600;
+    background: var(--evui-card); border: 1px solid var(--evui-border); font-size: 14px; font-weight: 500;
   }
   .soc-pill[hidden], #wp-layer[hidden], #wp-dim[hidden] { display: none; }
   .apps[data-cols="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -66,7 +66,7 @@ function canShowScreensaver() {
   const car = state?.car;
   const safe = !car?.driving && !car?.driver_alert && car?.gear !== 'reverse'
     && !(typeof car?.speed === 'number' && car.speed > 0)
-    && (!car?.connected || car?.parked === true);
+    && (!car?.connected || car?.parked === true || car?.stationary === true || car?.drive_rail_on === false);
   return !!(ssOn && DESK?.Desk?.openScreensaver && safe);
 }
 
@@ -168,7 +168,8 @@ function banners() {
 }
 
 function gearText(car) {
-  return { park: '驻车 P', drive: '行驶 D', reverse: '倒车 R', neutral: '空挡 N' }[car?.gear] || (car?.connected ? '车辆已就绪' : '待机中');
+  return { park: '驻车 P', drive: '行驶 D', reverse: '倒车 R', neutral: '空挡 N' }[car?.gear]
+    || (car?.drive_rail_on === false || car?.stationary ? '驻车待机' : car?.connected ? '车辆已就绪' : '待机中');
 }
 
 function tireEntries(car) {
@@ -445,7 +446,7 @@ function renderRailHome() {
       h('div', { class: 'rail-tile-kpi' }, hs.ready ? (hs.hs.ssid || '5 GHz 已开启') : hs.on ? '正在启动…' : '已关闭'),
       h('div', { class: 'evui-row', style: 'justify-content:space-between' },
         h('span', { class: 'evui-small evui-muted' }, hs.sub),
-        h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:600;white-space:nowrap' }, '配置 ›'))));
+        h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:500;white-space:nowrap' }, '配置 ›'))));
 
   const tile3 = h('div', { class: 'rail-tile clickable', onclick: () => Sys.go(hasConnect ? '/open/evui.connect' : '/theme') },
     h('div', { class: 'evui-row', style: 'justify-content:space-between' },
@@ -455,7 +456,7 @@ function renderRailHome() {
       h('div', { class: 'rail-tile-kpi' }, hasConnect ? (hs.ready ? '通道已就绪' : '点击进入投屏') : '自由混搭与还原'),
       h('div', { class: 'evui-row', style: 'justify-content:space-between' },
         h('span', { class: 'evui-small evui-muted' }, hasConnect ? '无线 CarPlay · 导航混音 · 全屏投屏' : '试穿预览配色、布局、顶栏与原车涂装，随时恢复默认'),
-        h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:600;white-space:nowrap' }, '进入 ›'))));
+        h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:500;white-space:nowrap' }, '进入 ›'))));
 
   const tile4 = h('div', { class: 'rail-tile clickable', onclick: () => Sys.go(sr.target) },
     h('div', { class: 'evui-row', style: 'justify-content:space-between' },
@@ -465,10 +466,10 @@ function renderRailHome() {
       h('div', { class: 'rail-tile-kpi' }, sr.sOn ? '四路守卫中' : '远程待机中'),
       h('div', { class: 'evui-row', style: 'justify-content:space-between' },
         h('span', { class: 'evui-small evui-muted', id: 'hero-sr-sub' }, sr.sub),
-        h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:600;white-space:nowrap' }, '查看 ›'))));
+        h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:500;white-space:nowrap' }, '查看 ›'))));
 
   const extraStrip = extraTiles.length > 0 && h('div', { class: 'rail-strip' },
-    h('span', { class: 'evui-small evui-muted', style: 'font-weight:600' }, '更多应用'),
+    h('span', { class: 'evui-small evui-muted', style: 'font-weight:500' }, '更多应用'),
     h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
       ...extraTiles.map((t) => h('button', {
         class: 'evui-btn', style: 'min-height:40px;padding:0 16px;font-size:14px',

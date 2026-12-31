@@ -42,10 +42,11 @@ pub async fn install_input_firewall(carplay_port: u16) -> Result<(), String> {
     remove_input_firewall().await;
     let port_end = carplay_port.saturating_add(CARPLAY_PORT_SPAN);
     let port_range = format!("{carplay_port}:{port_end}");
-    let rules: [&[&str]; 9] = [
+    let rules: [&[&str]; 10] = [
         &["-N", FIREWALL_CHAIN],
         &["-A", FIREWALL_CHAIN, "-p", "udp", "--dport", "67", "-j", "ACCEPT"],
         &["-A", FIREWALL_CHAIN, "-p", "udp", "--dport", "5353", "-j", "ACCEPT"],
+        &["-A", FIREWALL_CHAIN, "-p", "udp", "--dport", "7999", "-j", "ACCEPT"],
         &["-A", FIREWALL_CHAIN, "-p", "tcp", "--dport", &port_range, "-j", "ACCEPT"],
         &["-A", FIREWALL_CHAIN, "-p", "udp", "--dport", &port_range, "-j", "ACCEPT"],
         &["-A", FIREWALL_CHAIN, "-p", "tcp", "!", "--syn", "-j", "ACCEPT"],

@@ -22,11 +22,11 @@
     border-right: 1px solid var(--evui-border);
   }
   #rail[hidden] { display: none; }
-  .rail-brand { font-size: 14px; font-weight: 800; color: var(--evui-primary); letter-spacing: -.3px; padding: 4px 0; }
+  .rail-brand { font-size: 14px; font-weight: 700; color: var(--evui-primary); letter-spacing: -.3px; padding: 4px 0; }
   .rail-nav { display: flex; flex-direction: column; gap: 6px; width: 100%; align-items: center; }
   .rail-btn {
     position: relative; width: 100%; min-height: 54px; padding: 6px 4px; border: 0; border-radius: 16px;
-    background: transparent; color: var(--evui-muted); font-size: 12px; font-weight: 600;
+    background: transparent; color: var(--evui-muted); font-size: 12px; font-weight: 500;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
     cursor: pointer; transition: background .14s ease, color .14s ease, transform .1s ease;
   }
@@ -61,7 +61,7 @@
     bottom: calc(14px + var(--b-film) + var(--b-todo) + var(--b-play));
     left: 50%; transform: translateX(-50%);
     padding: 6px 14px; color: #fff; background: #a42426; border-radius: 24px;
-    font-size: 14px; font-weight: 600; white-space: nowrap;
+    font-size: 14px; font-weight: 500; white-space: nowrap;
     box-shadow: 0 4px 16px rgba(0, 0, 0, .28); pointer-events: none;
   }
   #filming { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 14px; background: var(--evui-surface); border-top: 1px solid var(--evui-border); }
@@ -71,7 +71,17 @@
   body:has(.bare.peek).filled #filming { top: 58px; z-index: 7; pointer-events: auto; }
   .stage { position: relative; }
   .host { position: absolute; inset: 0; }
+  .host[hidden] { display: none; }
   .cover { position: absolute; inset: 0; z-index: 2; background: var(--evui-bg); min-height: 0; }
+  .splash {
+    position: absolute; inset: 0; z-index: 3; background: var(--evui-bg);
+    display: grid; place-content: center; justify-items: center; gap: 14px;
+    pointer-events: none; transition: opacity .15s ease;
+  }
+  .splash[hidden] { display: none; }
+  .splash img { width: 68px; height: 68px; border-radius: 18px; box-shadow: 0 10px 28px rgba(0,0,0,.22); }
+  .splash strong { font-size: 18px; font-weight: 700; color: var(--evui-text); }
+  .splash span { font-size: 13.5px; color: var(--evui-muted); }
   #player, #todo { display: flex; align-items: center; gap: 8px; padding: 4px 14px; background: var(--evui-surface); border-top: 1px solid var(--evui-border); }
   #player[hidden], #todo[hidden] { display: none; }
   #player .icon { width: 36px; height: 36px; border-radius: 9px; }
@@ -103,7 +113,7 @@
   #screensaver .ss-clock { font: 700 clamp(72px, 11vw, 136px)/1 -apple-system, "SF Pro Display", "PingFang SC", sans-serif; letter-spacing: -2px; font-variant-numeric: tabular-nums; text-shadow: 0 12px 36px rgba(0,0,0,.55); }
   #screensaver .ss-date { font-size: 20px; color: rgba(226, 232, 240, .72); letter-spacing: 1px; }
   #screensaver .ss-pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-top: 6px; }
-  #screensaver .ss-pill { padding: 10px 20px; border-radius: 999px; background: rgba(15, 23, 42, .62); border: 1px solid rgba(148, 163, 184, .22); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; backdrop-filter: blur(12px); }
+  #screensaver .ss-pill { padding: 10px 20px; border-radius: 999px; background: rgba(15, 23, 42, .62); border: 1px solid rgba(148, 163, 184, .22); font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; backdrop-filter: blur(12px); }
   #screensaver .ss-ring { width: 250px; height: 250px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(#10b981 var(--ss-soc, 0%), rgba(148, 163, 184, .14) 0); padding: 14px; box-shadow: 0 0 60px rgba(16, 185, 129, .2); }
   #screensaver .ss-ring-in { width: 100%; height: 100%; border-radius: 50%; background: #0b101b; display: grid; place-content: center; gap: 4px; }
   #screensaver .ss-hint { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); font-size: 14px; color: rgba(148, 163, 184, .55); letter-spacing: .5px; }
@@ -149,36 +159,74 @@ const shows = (key) => (full ? full === key : slots.includes(key));
 function shield(frame) {
   const host = h('div', { class: 'host' });
   const root = host.attachShadow({ mode: 'closed' });
-  frame.style.cssText = 'display:block;width:100%;height:100%;border:0;background:transparent';
+  frame.style.cssText = 'display:block;width:100%;height:100%;border:0;background:var(--evui-bg)';
   root.append(frame);
   return host;
 }
+
+const openAppOf = (u) => (typeof u === 'string' ? (u.match(/^\/open\/([a-z0-9.-]+)/)?.[1] ?? null) : null);
 
 class SystemPane {
   key = SYSTEM;
   url = '/';
   el = h('section', { class: 'pane system' });
-  frame = h('iframe', { title: 'EvuiOS' });
-  constructor() { this.el.append(shield(this.frame)); desk.append(this.el); }
-  /** `/`、`/#updates`、`/theme#…`、`/settings#app/…` */
+  frames = new Map(); // '/ui/home' | '/ui/settings' | '/ui/theme' -> { host, frame }
+  constructor() { desk.append(this.el); }
+  get frame() { return this.frames.get(this.inner)?.frame ?? null; }
+  /** `/`、`/#updates`、`/theme#…`、`/settings#app/…`：三个系统页同源常驻保活，切页 0ms 瞬开不重刷。 */
   go(url) {
     const [path, hash = ''] = url.split('#');
     const inner = path === '/settings' ? '/ui/settings' : path === '/theme' ? '/ui/theme' : '/ui/home';
-    const w = this.frame.contentWindow;
+    const wantHash = hash ? `#${hash}` : '';
+    const prevInner = this.inner;
     this.url = url;
-    if (this.inner !== inner) w.location.replace(`${inner}${hash && `#${hash}`}`);
-    // 回首页或设置根路径时，若先前停在子哈希页（如 #updates 或 #app/…），一并清掉旧哈希。
-    else if (hash ? w.location.hash !== `#${hash}` : w.location.hash) w.location.replace(`${inner}${hash && `#${hash}`}`); // 要写全：只写 #… 会按外壳的地址算，把外壳套进自己里面
     this.inner = inner;
+    let entry = this.frames.get(inner);
+    if (!entry) {
+      const frame = h('iframe', { title: 'EvuiOS' });
+      const host = shield(frame);
+      this.el.append(host);
+      entry = { host, frame };
+      this.frames.set(inner, entry);
+      frame.src = `${inner}${wantHash}`;
+    } else {
+      const w = entry.frame.contentWindow;
+      try {
+        if (w && w.location.pathname === inner) {
+          if (w.location.hash !== wantHash) w.location.replace(`${inner}${wantHash}`);
+        } else if (w) {
+          w.location.replace(`${inner}${wantHash}`);
+        }
+      } catch {
+        entry.frame.src = `${inner}${wantHash}`;
+      }
+    }
+    for (const [k, e] of this.frames) e.host.hidden = k !== inner;
+    if (prevInner && prevInner !== inner && this.isShown) {
+      try { entry.frame.contentWindow?.Sys?.emit?.('shown'); } catch {}
+    }
   }
-  shown(on) { if (on && !this.isShown) Sys.others.forEach((s) => s.emit('shown')); this.isShown = on; }
+  evictHidden() {
+    for (const [k, e] of [...this.frames]) {
+      if (k !== this.inner) {
+        e.host.remove();
+        this.frames.delete(k);
+      }
+    }
+  }
+  shown(on) {
+    if (on && !this.isShown) {
+      try { this.frame?.contentWindow?.Sys?.emit?.('shown'); } catch {}
+    }
+    this.isShown = on;
+  }
 }
 
 class AppPane {
   reloads = [];
   hiddenAt = 0;
   isShown = true;
-  returnTo = null;
+  returnStack = [];
   fragment = '';
   media = null; // {playing, title, artist, can}
   ask = null; // 别的应用在等它提供什么：{id, slots}
@@ -192,7 +240,7 @@ class AppPane {
     const again = (fn) => (e) => { e.currentTarget.blur(); fn(); };
     this.el = h('section', { class: 'pane', 'data-app': app.id },
       h('header', { class: 'bar' },
-        this.back = h('button', { class: 'evui-btn back', onclick: again(() => (this.ask ? Sys.call('share.cancel', { ask: this.ask.id }).catch((e) => toast(e.message, 'warning')) : go(this.cameFrom, this.key))) }, '‹ 返回'),
+        this.back = h('button', { class: 'evui-btn back', onclick: again(() => this.goBack()) }, '‹ 返回'),
         h('img', { class: 'icon', src: `/icon/${app.id}`, alt: '' }), h('strong', { class: 'name' }, app.name),
         this.note = h('span', { class: 'evui-muted evui-small evui-grow clip note' }, app.official ? '' : app.publisher),
         this.camera = h('span', { class: 'evui-tag evui-tag-warning camera', hidden: true }, '● ', h('span', {}, h('i', { style: 'font-style:normal' }, '正在使用'), '摄像头')),
@@ -201,6 +249,10 @@ class AppPane {
         this.ways = [['EvuiOS 首页', '/#apps'], ['设置', '/settings']].map(([label, path]) => h('button', { class: 'evui-btn', hidden: true, onclick: again(() => go(path, this.key)) }, label)),
         h('button', { class: 'evui-btn', onclick: again(() => go(`/settings#app/${app.id}`, this.key)) }, '应用设置')),
       this.stage = h('div', { class: 'stage' },
+        this.splash = h('div', { class: 'splash' },
+          h('img', { src: `/icon/${app.id}`, alt: '' }),
+          h('strong', {}, app.name),
+          h('span', {}, '正在打开…')),
         h('button', { class: 'edge', 'aria-label': '显示顶栏', onclick: () => this.peek() }),
         this.cover = h('div', { class: 'cover message lock', hidden: true }, h('h1', {}, '停车挂 P 挡后可以继续使用'), h('p', { class: 'evui-muted' }, '这个应用设定为停车时使用。'),
           this.out = h('button', { class: 'evui-btn', hidden: true, onclick: () => go('/#apps', this.key) }, '打开 EvuiOS 首页'))));
@@ -209,16 +261,24 @@ class AppPane {
     this.lock();
   }
 
+  hideSplash() {
+    clearTimeout(this.splashTimer);
+    if (this.splash) this.splash.hidden = true;
+  }
   load(path = '', fragment = '') {
     this.host?.remove();
     this.setFull(false);
     this.session = undefined;
     this.media = null;
     this.fragment = fragment;
+    if (this.splash) this.splash.hidden = false;
+    clearTimeout(this.splashTimer);
+    this.splashTimer = setTimeout(() => this.hideSplash(), 4000);
     const src = this.local ? new URL(path || '/', this.origin).href : this.app.src;
     const fullScreen = !SYS.in_car && this.app.official && this.key === 'evui.remote';
     const allow = 'autoplay; clipboard-write; encrypted-media; gamepad; screen-wake-lock' + (fullScreen ? '; fullscreen *' : '');
     this.frame = h('iframe', { src: src + fragment, title: this.app.name, sandbox: this.app.sandbox, allow });
+    this.frame.addEventListener('load', () => this.hideSplash(), { once: true });
     this.stage.prepend(this.host = shield(this.frame));
     this.watch();
   }
@@ -248,6 +308,7 @@ class AppPane {
   async hear(m) {
     if (m.type === 'evuios:hello') {
       this.session = String(m.session);
+      this.hideSplash();
       this.tell('car', { driving: driving() });
       this.tell('visible', { visible: this.isShown });
       await Sys.call('shell.bind', { page: this.page, session: this.session }).catch(() => {});
@@ -263,7 +324,7 @@ class AppPane {
       if (this.isGone && !this.vouched && !this.waiting) close(this);
     } else if (m.type === 'evuios:exit') {
       if (this.isHome) return;
-      if (this.isShown) await go(this.cameFrom, this.key);
+      if (this.isShown) await go(this.cameFrom, this.key, { goingBack: true, returnStack: this.returnStack.slice(0, -1) });
       close(this);
     } else if (m.type === 'evuios:settings' && this.isShown) {
       if (m.section === 'theme') return void (await go('/theme', this.key));
@@ -294,15 +355,28 @@ class AppPane {
     this.tell('visible', { visible: on });
     this.report();
     if (on && this.isHome) look();
-    // 没给出东西就离开，等于取消。
+    // 没给出东西就离开，等于取消。车机端给后台应用 10 秒宽限 + LRU 温热保活，避免频繁切回重连。
     if (this.ask && this.isGone) close(this);
     else if (!on) {
-      setTimeout(() => { if (this.isGone && !this.vouched && !this.waiting) close(this); }, 2000);
-      if (!SYS.in_car) setTimeout(tidy, 2600);
+      const grace = SYS.in_car ? 10000 : 2000;
+      setTimeout(() => { if (this.isGone && !this.vouched && !this.waiting) close(this); }, grace);
+      setTimeout(tidy, SYS.in_car ? 3000 : 2600);
     }
   }
-  /** 优先回到打开它的那个页面（含子分页哈希）；直接通过 /open/<id> 冷启动时再按归属兜底。 */
-  get cameFrom() { return this.returnTo || (this.app.in_settings ? '/settings#network' : '/'); }
+  /** 优先回到打开它的那个页面（无环栈顶）；直接通过 /open/<id> 冷启动时按归属兜底。 */
+  get cameFrom() {
+    const top = this.returnStack.at(-1);
+    if (top && openAppOf(top) !== this.key) return top;
+    return this.app.in_settings ? '/settings#network' : '/';
+  }
+  goBack() {
+    if (this.ask) {
+      Sys.call('share.cancel', { ask: this.ask.id }).catch((e) => toast(e.message, 'warning'));
+      return;
+    }
+    const nextStack = this.returnStack.slice(0, -1);
+    go(this.cameFrom, this.key, { goingBack: true, returnStack: nextStack });
+  }
   /** 全屏时被盖住的另一半还在桌面上。 */
   get isGone() { return !this.isShown && !slots.includes(this.key); }
   report() { Sys.call('shell.visible', { page: this.page, visible: this.isShown, playing: !!this.media?.playing }).catch(() => {}); }
@@ -368,6 +442,7 @@ class AppPane {
   close() {
     clearTimeout(this.watching);
     clearTimeout(this.peeking);
+    clearTimeout(this.splashTimer);
     this.el.remove();
     if (this.ask) Sys.call('share.cancel', { ask: this.ask.id }).catch(() => {});
     Sys.call('shell.close', { page: this.page }).catch(() => {});
@@ -423,15 +498,27 @@ function layout() {
 }
 /** 没人在看的应用，最久没看的在前。正在放声音、用摄像头、等着拿东西的不算。 */
 const idle = () => [...panes.values()].filter((p) => p !== system && !p.isHome && !slots.includes(p.key) && !p.media?.playing && !filming.has(p.key) && !p.waiting).sort((a, b) => a.hiddenAt - b.hiddenAt);
-/** 从别处看车机时，所有应用都在同一个地址。浏览器对一个地址最多同时连 6 条，每个应用一直占着一条，所以只多留一个，首页也算。刚退到后台的应用先留 2.5 秒让它收完 visible/hidden 消息。 */
+/** 车机端最多温热保活 3 个最近用过的后台应用（LRU），内存紧张时优先回收；远程端受单域连接数限制保留 1 个。 */
+const MAX_WARM_CAR_APPS = 3;
 function tidy() {
-  if (SYS.in_car) return;
   const now = Date.now();
-  idle().filter((p) => p.hiddenAt && now - p.hiddenAt > 2500).slice(0, homeId() ? undefined : -1).forEach(close);
+  const candidates = idle().filter((p) => p.hiddenAt && now - p.hiddenAt > 2500);
+  if (SYS.in_car) {
+    if (candidates.length > MAX_WARM_CAR_APPS) {
+      candidates.slice(0, candidates.length - MAX_WARM_CAR_APPS).forEach(close);
+    }
+    return;
+  }
+  candidates.slice(0, homeId() ? undefined : -1).forEach(close);
 }
 setInterval(tidy, 30e3);
-/** 车机内存不多了：关掉最久没看的一个。还不够的话，几秒后会再收到一次。 */
-Sys.on('memory.low', () => { if (SYS.in_car) idle().slice(0, 1).forEach(close); });
+/** 车机内存不多了：先关掉最久没看的应用，再清理后台缓存的系统页。 */
+Sys.on('memory.low', () => {
+  if (!SYS.in_car) return;
+  const old = idle();
+  if (old.length) old.slice(0, 1).forEach(close);
+  else system.evictHidden();
+});
 
 /** 地址栏跟着变，刷新和浏览器的返回都能回到原处。 */
 const urlOf = () => (slots[0] === SYSTEM ? system.url : slots[0] === homeId() ? '/' : `/open/${slots[0]}${panes.get(slots[0])?.fragment || ''}`);
@@ -476,13 +563,16 @@ function unfill() {
   panes.get(full)?.setFull(false);
   panes.forEach((p) => { clearTimeout(p.peeking); p.el.classList.remove('peek'); });
 }
+let navSeq = 0;
 /** 打开 `/`、`/settings#…` 或 `/open/<应用>`，放在 `from` 现在的位置。 */
-async function go(path, from = full || slots[0], { fresh = false, push = true, preserveReturn = false, returnTo = null } = {}) {
+async function go(path, from = full || slots[0], { fresh = false, push = true, preserveReturn = false, goingBack = false, returnTo = null, returnStack = null } = {}) {
+  const seq = ++navSeq;
   const isSettingsOrTheme = path === '/settings' || path.startsWith('/settings#') || path === '/theme' || path.startsWith('/theme#');
   if (isSettingsOrTheme) {
     const [, rawHash = ''] = path.split('#');
-    Desk.returnOrigin = from && from !== SYSTEM && panes.has(from)
-      ? { app: from, hash: rawHash ? `#${rawHash}` : '', returnTo: panes.get(from)?.returnTo ?? null }
+    const fromPane = from && from !== SYSTEM ? panes.get(from) : null;
+    Desk.returnOrigin = fromPane
+      ? { app: from, hash: rawHash ? `#${rawHash}` : '', returnStack: [...fromPane.returnStack] }
       : null;
   } else {
     Desk.returnOrigin = null;
@@ -495,11 +585,17 @@ async function go(path, from = full || slots[0], { fresh = false, push = true, p
     return;
   }
   let key = SYSTEM;
-  const hasPrior = from === SYSTEM ? !!system.inner : panes.has(from);
+  const fromPane = from !== SYSTEM ? panes.get(from) : null;
+  const hasPrior = from === SYSTEM ? !!system.inner : !!fromPane;
   const originUrl = !hasPrior ? null
     : from === SYSTEM ? system.url
     : from === homeId() ? '/'
-    : `/open/${from}${panes.get(from)?.fragment || ''}`;
+    : `/open/${from}${fromPane?.fragment || ''}`;
+  const parentStack = from === SYSTEM
+    ? []
+    : fromPane
+      ? (fromPane.returnStack.length ? [...fromPane.returnStack] : [fromPane.cameFrom])
+      : [];
   // 只接受哨兵的机位链接和远程的中转设置二维码，不能指定应用文件或请求参数。
   const [, id, hash] = path.match(/^\/open\/([a-z0-9.-]+)(#.*)?$/) || [];
   const camera = id === 'evui.sentry-viewer' && /^#live\/(?:front|back|(?:left|right)_(?:repeater|pillar))$/.test(hash);
@@ -508,19 +604,37 @@ async function go(path, from = full || slots[0], { fresh = false, push = true, p
     if (path === '/') key = await front();
     else if (id) {
       key = await put(id, fresh || !!fragment, fragment);
+      if (seq !== navSeq) return;
       const pane = panes.get(key);
       if (pane) {
-        if (originUrl && !preserveReturn && key !== from) pane.returnTo = originUrl;
-        else if (preserveReturn && !pane.returnTo && returnTo) pane.returnTo = returnTo;
+        if (goingBack || preserveReturn) {
+          if (Array.isArray(returnStack)) {
+            pane.returnStack = returnStack.filter((u) => typeof u === 'string' && openAppOf(u) !== key);
+          } else if (returnTo && !pane.returnStack.length && openAppOf(returnTo) !== key) {
+            pane.returnStack = [returnTo];
+          }
+        } else if (originUrl && key !== from) {
+          const cycleAt = parentStack.findIndex((u) => openAppOf(u) === key);
+          if (cycleAt >= 0) {
+            // 出现应用互跳闭环（如 远程 → 哨兵 → 远程）：自动裁剪回环，绝不产生「返回」死循环。
+            pane.returnStack = parentStack.slice(0, cycleAt);
+          } else {
+            pane.returnStack = [...parentStack, originUrl]
+              .filter((u) => typeof u === 'string' && openAppOf(u) !== key)
+              .slice(-8);
+          }
+        }
       }
     }
     else system.go(path);
   } catch (e) {
+    if (seq !== navSeq) return;
     toast(e.message, 'warning');
     // 刚打开时后面还什么都没有。
     if (from === SYSTEM ? system.inner : panes.get(from)) return;
     key = await front();
   }
+  if (seq !== navSeq) return;
   unfill();
   const at = Math.max(0, slots.indexOf(from));
   if (slots.includes(key) && slots[at] !== key) slots = [key];
@@ -664,6 +778,10 @@ Sys.on('desk.open', ({ page, path, shortcut }) => {
   if (p && shortcut) openShortcut(shortcut).catch((e) => toast(e.message, 'warning'));
   else if (p) go(path, p.key);
 });
+Sys.on('desk.close_app', ({ app_id }) => {
+  const p = app_id && panes.get(app_id);
+  if (p && p !== system) close(p);
+});
 Sys.on('statusbar.open', ({ url }) => { if (SYS.in_car && url) go(url); });
 function showViewing(what = []) {
   const badge = $('#watching');
@@ -733,8 +851,8 @@ window.Desk = {
   returnOrigin: null,
   reviewInstall: (v) => reviewInstall(v),
   go: (path, opts) => go(path, SYSTEM, opts),
-  shows: () => shows(SYSTEM),
-  hasInnerVeil: () => { try { return !!system.frame.contentDocument?.querySelector('.veil'); } catch { return false; } },
+  shows: (win) => shows(SYSTEM) && (!win || win === system.frame?.contentWindow),
+  hasInnerVeil: () => { try { return !!system.frame?.contentDocument?.querySelector('.veil'); } catch { return false; } },
   /** 首页、主题与设置里自己换了页。 */
   moved: (hash) => {
     system.url = system.inner === '/ui/settings' ? `/settings${hash}`
@@ -827,16 +945,19 @@ Sys.on('theme.changed', () => {
 });
 Sys.on('prompt', () => closeScreensaver(true));
 
-function isSafeForManualScreensaver() {
-  const c = Sys.car || {};
+function isStationarySafe(c) {
+  if (!c) return true;
   if (driving() || c.gear === 'reverse' || (typeof c.speed === 'number' && c.speed > 0) || c.driver_alert) return false;
-  if (c.connected && c.parked !== true) return false;
-  return true;
+  if (!c.connected) return true;
+  return c.parked === true || c.stationary === true || c.drive_rail_on === false;
+}
+function isSafeForManualScreensaver() {
+  return isStationarySafe(Sys.car || {});
 }
 function isSafeForAutoScreensaver() {
   const c = Sys.car || {};
   if (!SYS.in_car || document.visibilityState !== 'visible') return false;
-  if (c.parked !== true || c.driver_alert || driving()) return false;
+  if (!isStationarySafe(c)) return false;
   if (full || playing()?.media?.playing || filming.size > 0 || !shows(SYSTEM)) return false;
   return true;
 }
@@ -936,8 +1057,8 @@ function mountScreensaverDom(style) {
   if (style === 'energy_gauge' || style === 'car_stage') {
     stageEl = h('div', { class: 'ss-ring' },
       h('div', { class: 'ss-ring-in' },
-        h('div', { class: 'ss-soc-val', style: 'font-size:52px;font-weight:800;font-variant-numeric:tabular-nums' }),
-        h('div', { class: 'ss-chg-val', style: 'font-size:15px;color:#34d399;font-weight:600' }),
+        h('div', { class: 'ss-soc-val', style: 'font-size:52px;font-weight:700;font-variant-numeric:tabular-nums' }),
+        h('div', { class: 'ss-chg-val', style: 'font-size:15px;color:#34d399;font-weight:500' }),
         h('div', { class: 'ss-rng-val', style: 'font-size:14px;color:rgba(226,232,240,.65)' })));
   }
   const bg = appearanceOverview?.has_wallpaper

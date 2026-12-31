@@ -1657,6 +1657,386 @@ fn render_panel(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<PanelHi
     (c, hits)
 }
 
+const CAR_ICON_LONG_PRESS: Duration = Duration::from_millis(1600);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelMode {
+    Quick,
+    Rescue,
+}
+
+/// Bottom-left Tesla car icon (`🚗`) hotzone on the native dock. Reading raw `/dev/input/touch`
+/// lets the owner summon the native X11 rescue popup even if full-screen projection or Chromium freezes.
+fn is_car_icon_zone(x: i16, y: i16, screen_w: u16, screen_h: u16) -> bool {
+    let _ = screen_w;
+    let xi = i32::from(x);
+    let yi = i32::from(y);
+    let sh = i32::from(screen_h);
+    xi >= 0 && xi <= 144 && yi >= sh.saturating_sub(116) && yi <= sh
+}
+
+fn render_rescue_panel(light: bool, fonts: &mut FontEngine) -> (Canvas, Vec<PanelHit>) {
+    let rows: [(&str, &str, &str, Option<&str>, bool); 4] = [
+        ("强杀 EVUI 投屏", "立刻结束卡死的投屏进程与全屏遮挡", "rescue_kill_connect", None, true),
+        ("强杀全部应用后台", "清空全部子应用，保留 EvuiOS 与远程 SSH", "rescue_kill_all", None, false),
+        ("回到 EvuiOS 主页", "收起投屏并切回 EvuiOS 桌面", "open_app", Some("evuios"), false),
+        ("关闭急救面板", "取消并返回当前画面", "rescue_close", None, false),
+    ];
+    let head_h = 62u16;
+    let row_h = 60u16;
+    let h = head_h + row_h * rows.len() as u16 + 14;
+    let mut c = Canvas::new(PANEL_W, h);
+    let mut hits = Vec::new();
+
+    let bg = if light { Rgba(248, 250, 253, 248) } else { Rgba(20, 24, 33, 248) };
+    let card = if light { Rgba(236, 240, 246, 255) } else { Rgba(36, 42, 54, 255) };
+    let bd = if light { Rgba(0, 0, 0, 34) } else { Rgba(255, 255, 255, 44) };
+    let fg = if light { Rgba(20, 24, 32, 255) } else { Rgba(244, 247, 252, 255) };
+    let muted = if light { Rgba(96, 108, 124, 255) } else { Rgba(156, 168, 186, 255) };
+
+    c.fill_round_rect(1.0, 1.0, f32::from(PANEL_W - 2), f32::from(h - 2), 20.0, bg);
+    c.stroke_round_rect([1.0, 1.0, f32::from(PANEL_W - 2), f32::from(h - 2)], 20.0, 1.5, bd);
+
+    fonts.draw_text(&mut c, "EvuiOS 急救与后台管理", (18, 28), 16, false, fg);
+    fonts.draw_text(&mut c, "只强杀子应用，绝不停止 EvuiOS 主服务", (18, 48), 11, false, muted);
+
+    let mut y = head_h;
+    for (title, sub, action, arg, danger) in rows {
+        let row_bg = if danger { Rgba(185, 28, 28, 232) } else { card };
+        c.fill_round_rect(12.0, f32::from(y), f32::from(PANEL_W - 24), f32::from(row_h - 8), 12.0, row_bg);
+        let title_fg = if danger { Rgba(255, 255, 255, 255) } else { fg };
+        let sub_fg = if danger { Rgba(255, 224, 224, 244) } else { muted };
+        fonts.draw_text(&mut c, title, (22, i32::from(y) + 22), 14, false, title_fg);
+        fonts.draw_text(&mut c, sub, (22, i32::from(y) + 41), 11, false, sub_fg);
+        hits.push(PanelHit {
+            x0: 12,
+            y0: y as i16,
+            x1: (PANEL_W - 12) as i16,
+            y1: (y + row_h - 8) as i16,
+            action: action.into(),
+            arg: arg.map(str::to_owned),
+            disabled: false,
+        });
+        y += row_h;
+    }
+
+    (c, hits)
+}
+
+// ---------------------------------------------------------------- Linux evdev direct touch reader
+
+/// Tesla AMD V12 Xorg exposes no XInput2 touchscreen; QtCar and Tesla Chromium read Linux evdev
+/// `/dev/input/touch` directly. Mirror that read-only multitouch feed here so the native EvuiOS
+/// top status bar and quick panel respond immediately to finger taps on real vehicles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EvdevTouchEvent {
+    Down { slot: usize, x: i16, y: i16 },
+    Move { slot: usize, x: i16, y: i16 },
+    Up { slot: usize, x: i16, y: i16 },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EvdevSlot {
+    tracking_id: i32,
+    raw_x: i32,
+    raw_y: i32,
+    was_down: bool,
+    dirty: bool,
+}
+
+impl Default for EvdevSlot {
+    fn default() -> Self {
+        Self {
+            tracking_id: -1,
+            raw_x: 0,
+            raw_y: 0,
+            was_down: false,
+            dirty: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct EvdevTouchParser {
+    screen_w: u16,
+    screen_h: u16,
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+    cur_slot: usize,
+    saw_mt: bool,
+    slots: [EvdevSlot; 10],
+}
+
+impl EvdevTouchParser {
+    fn new(screen_w: u16, screen_h: u16, min_x: i32, max_x: i32, min_y: i32, max_y: i32) -> Self {
+        Self {
+            screen_w: screen_w.max(1),
+            screen_h: screen_h.max(1),
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            cur_slot: 0,
+            saw_mt: false,
+            slots: [EvdevSlot::default(); 10],
+        }
+    }
+
+    fn scale(raw: i32, lo: i32, hi: i32, dim: u16) -> i16 {
+        let max_px = i32::from(dim.saturating_sub(1));
+        if hi <= lo {
+            return raw.clamp(0, max_px) as i16;
+        }
+        let t = f64::from(raw - lo) / f64::from(hi - lo);
+        (t * f64::from(max_px)).round().clamp(0.0, f64::from(max_px)) as i16
+    }
+
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    fn feed(&mut self, ev_type: u16, code: u16, value: i32, out: &mut Vec<EvdevTouchEvent>) {
+        const EV_SYN: u16 = 0x00;
+        const SYN_REPORT: u16 = 0x00;
+        const SYN_DROPPED: u16 = 0x03;
+        const EV_KEY: u16 = 0x01;
+        const BTN_TOUCH: u16 = 0x14a;
+        const EV_ABS: u16 = 0x03;
+        const ABS_X: u16 = 0x00;
+        const ABS_Y: u16 = 0x01;
+        const ABS_MT_SLOT: u16 = 0x2f;
+        const ABS_MT_POSITION_X: u16 = 0x35;
+        const ABS_MT_POSITION_Y: u16 = 0x36;
+        const ABS_MT_TRACKING_ID: u16 = 0x39;
+
+        match ev_type {
+            EV_ABS => {
+                if code == ABS_MT_SLOT {
+                    if value >= 0 && (value as usize) < self.slots.len() {
+                        self.cur_slot = value as usize;
+                    }
+                } else {
+                    let s = &mut self.slots[self.cur_slot];
+                    match code {
+                        ABS_MT_TRACKING_ID => {
+                            s.tracking_id = value;
+                            s.dirty = true;
+                            self.saw_mt = true;
+                        }
+                        ABS_MT_POSITION_X => {
+                            s.raw_x = value;
+                            s.dirty = true;
+                            self.saw_mt = true;
+                        }
+                        ABS_MT_POSITION_Y => {
+                            s.raw_y = value;
+                            s.dirty = true;
+                            self.saw_mt = true;
+                        }
+                        ABS_X if !self.saw_mt => {
+                            self.slots[0].raw_x = value;
+                            self.slots[0].dirty = true;
+                        }
+                        ABS_Y if !self.saw_mt => {
+                            self.slots[0].raw_y = value;
+                            self.slots[0].dirty = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            EV_KEY if code == BTN_TOUCH && !self.saw_mt => {
+                self.slots[0].tracking_id = if value != 0 { 1 } else { -1 };
+                self.slots[0].dirty = true;
+            }
+            EV_SYN if code == SYN_DROPPED => {
+                self.release_all(out);
+            }
+            EV_SYN if code == SYN_REPORT => {
+                for (idx, s) in self.slots.iter_mut().enumerate() {
+                    if !s.dirty {
+                        continue;
+                    }
+                    s.dirty = false;
+                    let down = s.tracking_id >= 0;
+                    let sx = Self::scale(s.raw_x, self.min_x, self.max_x, self.screen_w);
+                    let sy = Self::scale(s.raw_y, self.min_y, self.max_y, self.screen_h);
+                    if !s.was_down && down {
+                        s.was_down = true;
+                        out.push(EvdevTouchEvent::Down { slot: idx, x: sx, y: sy });
+                    } else if s.was_down && !down {
+                        s.was_down = false;
+                        out.push(EvdevTouchEvent::Up { slot: idx, x: sx, y: sy });
+                    } else if s.was_down && down {
+                        out.push(EvdevTouchEvent::Move { slot: idx, x: sx, y: sy });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    fn release_all(&mut self, out: &mut Vec<EvdevTouchEvent>) {
+        for (idx, s) in self.slots.iter_mut().enumerate() {
+            if s.was_down {
+                let sx = Self::scale(s.raw_x, self.min_x, self.max_x, self.screen_w);
+                let sy = Self::scale(s.raw_y, self.min_y, self.max_y, self.screen_h);
+                out.push(EvdevTouchEvent::Up { slot: idx, x: sx, y: sy });
+            }
+            *s = EvdevSlot::default();
+        }
+        self.cur_slot = 0;
+    }
+}
+
+struct EvdevTouch {
+    fd: i32,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    screen_w: u16,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    screen_h: u16,
+    next_reopen: Instant,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    parser: EvdevTouchParser,
+}
+
+impl EvdevTouch {
+    fn open(screen_w: u16, screen_h: u16) -> Self {
+        let mut dev = Self {
+            fd: -1,
+            screen_w: screen_w.max(1),
+            screen_h: screen_h.max(1),
+            next_reopen: Instant::now(),
+            parser: EvdevTouchParser::new(
+                screen_w,
+                screen_h,
+                0,
+                i32::from(screen_w.saturating_sub(1)),
+                0,
+                i32::from(screen_h.saturating_sub(1)),
+            ),
+        };
+        dev.try_open_now();
+        dev
+    }
+
+    fn fd(&self) -> Option<i32> {
+        (self.fd >= 0).then_some(self.fd)
+    }
+
+    fn close(&mut self) {
+        if self.fd >= 0 {
+            // SAFETY: closing a valid owned file descriptor.
+            unsafe {
+                libc::close(self.fd);
+            }
+            self.fd = -1;
+        }
+    }
+
+    fn try_reopen_if_needed(&mut self) {
+        if self.fd < 0 && Instant::now() >= self.next_reopen {
+            self.next_reopen = Instant::now() + Duration::from_secs(2);
+            self.try_open_now();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_open_now(&mut self) {
+        use std::ffi::CString;
+        #[repr(C)]
+        #[derive(Default)]
+        struct InputAbsInfo {
+            value: i32,
+            minimum: i32,
+            maximum: i32,
+            fuzz: i32,
+            flat: i32,
+            resolution: i32,
+        }
+        let path = std::env::var("EVUIOS_TOUCH_DEVICE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/dev/input/touch".to_owned());
+        let Ok(cpath) = CString::new(path) else { return };
+        // SAFETY: valid NUL-terminated path and flags.
+        let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return;
+        }
+        let load_abs = |mt_code: u32, st_code: u32, def_hi: i32| -> (i32, i32) {
+            const EVIOCGABS_BASE: u32 = 0x8018_4540;
+            let mut info = InputAbsInfo::default();
+            // SAFETY: ioctl EVIOCGABS writes into valid InputAbsInfo struct.
+            if unsafe { libc::ioctl(fd, (EVIOCGABS_BASE + mt_code) as libc::Ioctl, &mut info) } == 0
+                && info.maximum > info.minimum
+            {
+                return (info.minimum, info.maximum);
+            }
+            info = InputAbsInfo::default();
+            if unsafe { libc::ioctl(fd, (EVIOCGABS_BASE + st_code) as libc::Ioctl, &mut info) } == 0
+                && info.maximum > info.minimum
+            {
+                return (info.minimum, info.maximum);
+            }
+            (0, def_hi)
+        };
+        let (min_x, max_x) = load_abs(0x35, 0x00, i32::from(self.screen_w.saturating_sub(1)));
+        let (min_y, max_y) = load_abs(0x36, 0x01, i32::from(self.screen_h.saturating_sub(1)));
+        self.fd = fd;
+        self.parser = EvdevTouchParser::new(self.screen_w, self.screen_h, min_x, max_x, min_y, max_y);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn try_open_now(&mut self) {}
+
+    #[cfg(target_os = "linux")]
+    fn drain(&mut self, out: &mut Vec<EvdevTouchEvent>) {
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct InputEvent {
+            tv_sec: libc::c_long,
+            tv_usec: libc::c_long,
+            type_: u16,
+            code: u16,
+            value: i32,
+        }
+        if self.fd < 0 {
+            return;
+        }
+        let mut buf = [InputEvent::default(); 64];
+        let elem_sz = std::mem::size_of::<InputEvent>();
+        loop {
+            // SAFETY: valid buffer pointer and length.
+            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len() * elem_sz) };
+            if n <= 0 {
+                if n < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
+                        break;
+                    }
+                }
+                self.parser.release_all(out);
+                self.close();
+                break;
+            }
+            let count = (n as usize) / elem_sz;
+            for ev in &buf[..count] {
+                self.parser.feed(ev.type_, ev.code, ev.value, out);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn drain(&mut self, _out: &mut Vec<EvdevTouchEvent>) {}
+}
+
+impl Drop for EvdevTouch {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 // ---------------------------------------------------------------- process entry point (`--role statusbar`)
 
 pub fn run(args: &[String]) -> i32 {
@@ -1698,6 +2078,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut pbar_mapped = false;
     let mut widget_mapped = [false; 3];
     let mut panel_open = false;
+    let mut panel_mode = PanelMode::Quick;
     let mut panel_touched = Instant::now();
     let mut bar_canvas = Canvas::new(120, BAR_H);
     let mut pbar_canvas = Canvas::new(x11.screen_w.max(320), 3);
@@ -1711,7 +2092,14 @@ pub fn run(args: &[String]) -> i32 {
     let mut panel_canvas = Canvas::new(PANEL_W, 120);
     let mut panel_hits: Vec<PanelHit> = Vec::new();
     let mut bar_x: i16 = 1000;
+    let mut panel_x: i16 = 1000;
+    let mut panel_y: i16 = PANEL_Y;
     let mut press: Option<(Instant, i16)> = None;
+    let mut evdev_touch = EvdevTouch::open(x11.screen_w, x11.screen_h);
+    let mut evdev_events: Vec<EvdevTouchEvent> = Vec::with_capacity(16);
+    let mut evdev_bar_slot: Option<usize> = None;
+    let mut evdev_panel_slot: Option<(usize, i16, i16)> = None;
+    let mut evdev_car_slot: Option<(usize, Instant, i16, i16)> = None;
     let mut line_buf = String::new();
 
     let send_action = |wr: &mut UnixStream, action: &str, arg: Option<&str>| {
@@ -1724,13 +2112,19 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     loop {
+        evdev_touch.try_reopen_if_needed();
         // Compute tight poll timeout (infinite when idle, exact ms when holding long-press or driving panel auto-close).
         let power_animating = snap.power_bar.visible && (snap.power_bar.power_kw - displayed_kw).abs() > 0.35;
         let mut timeout_ms: i32 = if power_animating { 40 } else { -1 };
         if let Some((at, _)) = press {
             let rem = LONG_PRESS.saturating_sub(at.elapsed()).as_millis() as i32;
             timeout_ms = if timeout_ms < 0 { rem.max(10) } else { timeout_ms.min(rem.max(10)) };
-        } else if panel_open && snap.panel.driving && snap.panel.auto_close_s > 0 {
+        }
+        if let Some((_, at, _, _)) = evdev_car_slot {
+            let rem = CAR_ICON_LONG_PRESS.saturating_sub(at.elapsed()).as_millis() as i32;
+            timeout_ms = if timeout_ms < 0 { rem.max(10) } else { timeout_ms.min(rem.max(10)) };
+        }
+        if panel_open && snap.panel.driving && snap.panel.auto_close_s > 0 {
             let lim = Duration::from_secs(snap.panel.auto_close_s);
             let rem = lim.saturating_sub(panel_touched.elapsed()).as_millis() as i32;
             timeout_ms = if timeout_ms < 0 { rem.max(50) } else { timeout_ms.min(rem.max(50)) };
@@ -1739,9 +2133,11 @@ pub fn run(args: &[String]) -> i32 {
         let mut fds = [
             libc::pollfd { fd: x11.sock.as_raw_fd(), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: daemon_rd.get_ref().as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: evdev_touch.fd().unwrap_or(-1), events: libc::POLLIN, revents: 0 },
         ];
-        // SAFETY: valid pollfd array of length 2.
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
+        let nfds: libc::nfds_t = if evdev_touch.fd().is_some() { 3 } else { 2 };
+        // SAFETY: valid pollfd array of length nfds (2 or 3).
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds, timeout_ms) };
         if rc < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() == std::io::ErrorKind::Interrupted {
@@ -1765,6 +2161,25 @@ pub fn run(args: &[String]) -> i32 {
                 "toggle_hidden" => send_action(&mut daemon_wr, "toggle_hidden", None),
                 _ => send_action(&mut daemon_wr, "open_app", Some("evuios")),
             }
+        }
+
+        // Check bottom-left Tesla car-icon long-press -> summon native X11 Rescue Panel above all windows.
+        if let Some((_, at, _, _)) = evdev_car_slot
+            && at.elapsed() >= CAR_ICON_LONG_PRESS
+        {
+            evdev_car_slot = None;
+            panel_mode = PanelMode::Rescue;
+            panel_open = true;
+            panel_touched = Instant::now();
+            let (pc, ph) = render_rescue_panel(snap.light, &mut fonts);
+            panel_canvas = pc;
+            panel_hits = ph;
+            panel_x = 20;
+            panel_y = (i32::from(x11.screen_h) - i32::from(panel_canvas.h) - 108).max(i32::from(PANEL_Y)) as i16;
+            let _ = x11.configure(panel_win, panel_x, panel_y, panel_canvas.w, panel_canvas.h);
+            let _ = x11.map(panel_win);
+            let _ = x11.raise(panel_win);
+            let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
         }
 
         // Auto-close quick panel after inactivity while driving.
@@ -1805,7 +2220,10 @@ pub fn run(args: &[String]) -> i32 {
 
         if redraw {
             if !snap.visible {
-                if panel_open {
+                press = None;
+                evdev_bar_slot = None;
+                if panel_open && panel_mode == PanelMode::Quick {
+                    evdev_panel_slot = None;
                     panel_open = false;
                     let _ = x11.unmap(panel_win);
                     send_action(&mut daemon_wr, "panel_open", Some("false"));
@@ -1841,13 +2259,22 @@ pub fn run(args: &[String]) -> i32 {
                 let _ = x11.put_image(bar_win, bar_gc, &bar_canvas);
 
                 if panel_open {
-                    let (pc, ph) = render_panel(&snap, &mut fonts);
-                    panel_canvas = pc;
-                    panel_hits = ph;
-                    let px = (i32::from(bar_x) + i32::from(bar_canvas.w) - i32::from(PANEL_W))
-                        .clamp(16, (i32::from(x11.screen_w) - i32::from(PANEL_W) - 16).max(16)) as i16;
-                    let _ = x11.configure(panel_win, px, PANEL_Y, panel_canvas.w, panel_canvas.h);
-                    let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                    if panel_mode == PanelMode::Rescue {
+                        let (pc, ph) = render_rescue_panel(snap.light, &mut fonts);
+                        panel_canvas = pc;
+                        panel_hits = ph;
+                        let _ = x11.configure(panel_win, panel_x, panel_y, panel_canvas.w, panel_canvas.h);
+                        let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                    } else {
+                        let (pc, ph) = render_panel(&snap, &mut fonts);
+                        panel_canvas = pc;
+                        panel_hits = ph;
+                        panel_x = (i32::from(bar_x) + i32::from(bar_canvas.w) - i32::from(PANEL_W))
+                            .clamp(16, (i32::from(x11.screen_w) - i32::from(PANEL_W) - 16).max(16)) as i16;
+                        panel_y = PANEL_Y;
+                        let _ = x11.configure(panel_win, panel_x, panel_y, panel_canvas.w, panel_canvas.h);
+                        let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                    }
                 }
             }
 
@@ -1919,6 +2346,91 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
 
+        // Shared short-tap handlers for both X11 pointer events and direct Linux `/dev/input/touch` taps.
+        let on_bar_release = |x11: &mut X11Conn,
+                              fonts: &mut FontEngine,
+                              local_x: i16,
+                              press: &mut Option<(Instant, i16)>,
+                              panel_open: &mut bool,
+                              panel_mode: &mut PanelMode,
+                              panel_touched: &mut Instant,
+                              panel_canvas: &mut Canvas,
+                              panel_hits: &mut Vec<PanelHit>,
+                              panel_x: &mut i16,
+                              panel_y: &mut i16,
+                              daemon_wr: &mut UnixStream| {
+            if let Some((at, _)) = press.take()
+                && at.elapsed() < LONG_PRESS
+            {
+                let clicked_id = bar_hits
+                    .iter()
+                    .find(|(x0, x1, _)| local_x >= *x0 && local_x <= *x1)
+                    .map(|(_, _, id)| id.as_str());
+                if clicked_id == Some("system.driving_hud") {
+                    if *panel_open {
+                        *panel_open = false;
+                        let _ = x11.unmap(panel_win);
+                        send_action(daemon_wr, "panel_open", Some("false"));
+                    }
+                    send_action(daemon_wr, "toggle_connect_quick_settings", None);
+                    return;
+                }
+                let was_quick = *panel_open && *panel_mode == PanelMode::Quick;
+                *panel_mode = PanelMode::Quick;
+                *panel_open = !was_quick;
+                send_action(daemon_wr, "panel_open", Some(if *panel_open { "true" } else { "false" }));
+                if *panel_open {
+                    *panel_touched = Instant::now();
+                    let (pc, ph) = render_panel(&snap, fonts);
+                    *panel_canvas = pc;
+                    *panel_hits = ph;
+                    *panel_x = (i32::from(bar_x) + i32::from(bar_canvas.w) - i32::from(PANEL_W))
+                        .clamp(16, (i32::from(x11.screen_w) - i32::from(PANEL_W) - 16).max(16)) as i16;
+                    *panel_y = PANEL_Y;
+                    let _ = x11.configure(panel_win, *panel_x, *panel_y, panel_canvas.w, panel_canvas.h);
+                    let _ = x11.map(panel_win);
+                    let _ = x11.raise(panel_win);
+                    let _ = x11.raise(bar_win);
+                    let _ = x11.put_image(panel_win, panel_gc, panel_canvas);
+                } else {
+                    let _ = x11.unmap(panel_win);
+                }
+            }
+        };
+
+        let on_panel_release = |x11: &mut X11Conn,
+                                local_x: i16,
+                                local_y: i16,
+                                panel_open: &mut bool,
+                                panel_mode: PanelMode,
+                                panel_touched: &mut Instant,
+                                panel_hits: &[PanelHit],
+                                daemon_wr: &mut UnixStream| {
+            if !*panel_open {
+                return;
+            }
+            *panel_touched = Instant::now();
+            if let Some(hit) = panel_hits
+                .iter()
+                .find(|h| local_x >= h.x0 && local_x <= h.x1 && local_y >= h.y0 && local_y <= h.y1)
+                && !hit.disabled
+            {
+                if hit.action != "rescue_close" {
+                    send_action(daemon_wr, &hit.action, hit.arg.as_deref());
+                }
+                if panel_mode == PanelMode::Rescue
+                    || hit.action == "open_app"
+                    || hit.action == "toggle_hidden"
+                    || hit.action == "disconnect_remote"
+                    || hit.action == "rescue_close"
+                {
+                    *panel_open = false;
+                    let _ = x11.unmap(panel_win);
+                    send_action(daemon_wr, "panel_open", Some("false"));
+                }
+            }
+        };
+
         // 2. Process X11 events.
         if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
             return 1;
@@ -1949,52 +2461,140 @@ pub fn run(args: &[String]) -> i32 {
                         press = Some((Instant::now(), x));
                     }
                     XEvent::ButtonRelease { win, x, .. } if win == bar_win => {
-                        if let Some((at, _)) = press.take()
-                            && at.elapsed() < LONG_PRESS
-                        {
-                            let clicked_id = bar_hits.iter().find(|(x0, x1, _)| x >= *x0 && x <= *x1).map(|(_, _, id)| id.as_str());
-                            if clicked_id == Some("system.driving_hud") {
-                                if panel_open {
-                                    panel_open = false;
-                                    let _ = x11.unmap(panel_win);
-                                    send_action(&mut daemon_wr, "panel_open", Some("false"));
-                                }
-                                send_action(&mut daemon_wr, "toggle_connect_quick_settings", None);
-                                continue;
-                            }
-                            panel_open = !panel_open;
-                            send_action(&mut daemon_wr, "panel_open", Some(if panel_open { "true" } else { "false" }));
-                            if panel_open {
-                                panel_touched = Instant::now();
-                                let (pc, ph) = render_panel(&snap, &mut fonts);
-                                panel_canvas = pc;
-                                panel_hits = ph;
-                                let px = (i32::from(bar_x) + i32::from(bar_canvas.w) - i32::from(PANEL_W))
-                                    .clamp(16, (i32::from(x11.screen_w) - i32::from(PANEL_W) - 16).max(16)) as i16;
-                                let _ = x11.configure(panel_win, px, PANEL_Y, panel_canvas.w, panel_canvas.h);
-                                let _ = x11.map(panel_win);
-                                let _ = x11.raise(panel_win);
-                                let _ = x11.raise(bar_win);
-                                let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
-                            } else {
-                                let _ = x11.unmap(panel_win);
-                            }
-                        }
+                        on_bar_release(
+                            &mut x11,
+                            &mut fonts,
+                            x,
+                            &mut press,
+                            &mut panel_open,
+                            &mut panel_mode,
+                            &mut panel_touched,
+                            &mut panel_canvas,
+                            &mut panel_hits,
+                            &mut panel_x,
+                            &mut panel_y,
+                            &mut daemon_wr,
+                        );
                     }
                     XEvent::ButtonRelease { win, x, y } if win == panel_win && panel_open => {
-                        panel_touched = Instant::now();
-                        if let Some(hit) = panel_hits.iter().find(|h| x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1)
-                            && !hit.disabled
+                        on_panel_release(
+                            &mut x11,
+                            x,
+                            y,
+                            &mut panel_open,
+                            panel_mode,
+                            &mut panel_touched,
+                            &panel_hits,
+                            &mut daemon_wr,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // 3. Process Linux evdev direct touchscreen taps (`/dev/input/touch`).
+        if nfds == 3 && (fds[2].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0) {
+            evdev_events.clear();
+            evdev_touch.drain(&mut evdev_events);
+            for ev in evdev_events.iter().copied() {
+                match ev {
+                    EvdevTouchEvent::Down { slot, x, y } => {
+                        let in_bar = bar_mapped
+                            && x >= bar_x.saturating_sub(4)
+                            && i32::from(x) < i32::from(bar_x) + i32::from(bar_canvas.w) + 4
+                            && y >= BAR_Y.saturating_sub(6)
+                            && i32::from(y) < i32::from(BAR_Y) + i32::from(BAR_H) + 6;
+                        let in_panel = panel_open
+                            && x >= panel_x
+                            && i32::from(x) < i32::from(panel_x) + i32::from(panel_canvas.w)
+                            && y >= panel_y
+                            && i32::from(y) < i32::from(panel_y) + i32::from(panel_canvas.h);
+                        let in_car_icon = is_car_icon_zone(x, y, x11.screen_w, x11.screen_h);
+                        if in_bar && evdev_bar_slot.is_none() {
+                            let lx = (x - bar_x).clamp(0, bar_canvas.w as i16);
+                            press = Some((Instant::now(), lx));
+                            evdev_bar_slot = Some(slot);
+                        } else if in_panel && evdev_panel_slot.is_none() {
+                            let lx = (x - panel_x).clamp(0, panel_canvas.w as i16);
+                            let ly = (y - panel_y).clamp(0, panel_canvas.h as i16);
+                            evdev_panel_slot = Some((slot, lx, ly));
+                        } else if in_car_icon && evdev_car_slot.is_none() {
+                            evdev_car_slot = Some((slot, Instant::now(), x, y));
+                        } else if panel_open && evdev_bar_slot.is_none() && evdev_panel_slot.is_none() {
+                            // Tapping outside the open quick/rescue panel dismisses it cleanly.
+                            panel_open = false;
+                            let _ = x11.unmap(panel_win);
+                            send_action(&mut daemon_wr, "panel_open", Some("false"));
+                        }
+                    }
+                    EvdevTouchEvent::Move { slot, x, y } => {
+                        if evdev_bar_slot == Some(slot)
+                            && let Some((_, start_lx)) = press
                         {
-                            send_action(&mut daemon_wr, &hit.action, hit.arg.as_deref());
-                            if hit.action == "open_app" || hit.action == "toggle_hidden" || hit.action == "disconnect_remote" {
-                                panel_open = false;
-                                let _ = x11.unmap(panel_win);
-                                send_action(&mut daemon_wr, "panel_open", Some("false"));
+                            let lx = x - bar_x;
+                            if (lx - start_lx).abs() > 48 || i32::from(y) > i32::from(BAR_Y) + i32::from(BAR_H) + 48 {
+                                press = None;
+                                evdev_bar_slot = None;
+                            }
+                        } else if let Some((cslot, _, sx, sy)) = evdev_car_slot
+                            && cslot == slot
+                        {
+                            if (x - sx).abs() > 48 || (y - sy).abs() > 48 {
+                                evdev_car_slot = None;
+                            }
+                        } else if let Some((pslot, ref mut lx, ref mut ly)) = evdev_panel_slot
+                            && pslot == slot
+                        {
+                            *lx = x - panel_x;
+                            *ly = y - panel_y;
+                        }
+                    }
+                    EvdevTouchEvent::Up { slot, x, y } => {
+                        if evdev_car_slot.is_some_and(|(cslot, _, _, _)| cslot == slot) {
+                            evdev_car_slot = None;
+                        }
+                        if evdev_bar_slot == Some(slot) {
+                            evdev_bar_slot = None;
+                            let lx = (x - bar_x).clamp(0, bar_canvas.w as i16);
+                            on_bar_release(
+                                &mut x11,
+                                &mut fonts,
+                                lx,
+                                &mut press,
+                                &mut panel_open,
+                                &mut panel_mode,
+                                &mut panel_touched,
+                                &mut panel_canvas,
+                                &mut panel_hits,
+                                &mut panel_x,
+                                &mut panel_y,
+                                &mut daemon_wr,
+                            );
+                        } else if let Some((pslot, _, _)) = evdev_panel_slot
+                            && pslot == slot
+                        {
+                            evdev_panel_slot = None;
+                            let lx = x - panel_x;
+                            let ly = y - panel_y;
+                            if lx >= 0
+                                && i32::from(lx) < i32::from(panel_canvas.w)
+                                && ly >= 0
+                                && i32::from(ly) < i32::from(panel_canvas.h)
+                            {
+                                on_panel_release(
+                                    &mut x11,
+                                    lx,
+                                    ly,
+                                    &mut panel_open,
+                                    panel_mode,
+                                    &mut panel_touched,
+                                    &panel_hits,
+                                    &mut daemon_wr,
+                                );
                             }
                         }
                     }
-                    _ => {}
                 }
             }
         }
@@ -2004,6 +2604,55 @@ pub fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn car_icon_rescue_zone_and_panel_hitboxes_are_valid() {
+        assert!(is_car_icon_zone(56, 1152, 1920, 1200));
+        assert!(is_car_icon_zone(0, 1199, 1920, 1200));
+        assert!(!is_car_icon_zone(300, 1152, 1920, 1200));
+        assert!(!is_car_icon_zone(56, 600, 1920, 1200));
+        let mut fonts = FontEngine::new();
+        let (canvas, hits) = render_rescue_panel(false, &mut fonts);
+        assert!(canvas.h >= 240);
+        assert_eq!(hits.len(), 4);
+        assert_eq!(hits[0].action, "rescue_kill_connect");
+        assert_eq!(hits[1].action, "rescue_kill_all");
+        assert_eq!(hits[2].action, "open_app");
+        assert_eq!(hits[3].action, "rescue_close");
+    }
+
+    #[test]
+    fn evdev_touch_parser_scales_and_tracks_multitouch_taps() {
+        // Tesla NVTCapacitiveTouchScreen commonly reports 0..1919 x 0..1199 or 0..3839 x 0..2399.
+        let mut p = EvdevTouchParser::new(1920, 1200, 0, 3838, 0, 2398);
+        let mut evs = Vec::new();
+        // Type-B touch down on top bar center (raw 2000, 56 -> ~1000, 28)
+        p.feed(0x03, 0x2f, 0, &mut evs); // ABS_MT_SLOT = 0
+        p.feed(0x03, 0x39, 42, &mut evs); // ABS_MT_TRACKING_ID = 42
+        p.feed(0x03, 0x35, 2000, &mut evs); // ABS_MT_POSITION_X
+        p.feed(0x03, 0x36, 56, &mut evs); // ABS_MT_POSITION_Y
+        p.feed(0x00, 0x00, 0, &mut evs); // SYN_REPORT
+        assert_eq!(evs, vec![EvdevTouchEvent::Down { slot: 0, x: 1000, y: 28 }]);
+
+        evs.clear();
+        p.feed(0x03, 0x35, 2010, &mut evs);
+        p.feed(0x00, 0x00, 0, &mut evs);
+        assert_eq!(evs, vec![EvdevTouchEvent::Move { slot: 0, x: 1005, y: 28 }]);
+
+        evs.clear();
+        p.feed(0x03, 0x39, -1, &mut evs); // Finger lifted
+        p.feed(0x00, 0x00, 0, &mut evs);
+        assert_eq!(evs, vec![EvdevTouchEvent::Up { slot: 0, x: 1005, y: 28 }]);
+
+        // SYN_DROPPED while pressed safely releases without stranding slot state.
+        evs.clear();
+        p.feed(0x03, 0x39, 43, &mut evs);
+        p.feed(0x00, 0x00, 0, &mut evs);
+        assert_eq!(evs.len(), 1);
+        evs.clear();
+        p.feed(0x00, 0x03, 0, &mut evs); // SYN_DROPPED
+        assert_eq!(evs, vec![EvdevTouchEvent::Up { slot: 0, x: 1005, y: 28 }]);
+    }
 
     #[test]
     fn bar_position_mirrors_safely_and_edge_avoidance_shifts_around_oem_icons() {

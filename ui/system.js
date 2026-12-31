@@ -33,7 +33,7 @@ const Sys = {
   emit(name, data) { for (const fn of this.listeners[name] ?? []) fn(data); for (const s of this.others) s.emit(name, data); },
   /** 去首页、设置或应用。 */
   go(path) { if (DESK) DESK.Desk.go(path); else location.href = path; },
-  visible: () => document.visibilityState === 'visible' && (!DESK || DESK.Desk.shows()),
+  visible: () => document.visibilityState === 'visible' && (!DESK || DESK.Desk.shows(window)),
 
   /** 本页的随机名字和请求的序号。断线重发时序号不变，同一件事不会做两遍。 */
   name: [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join(''),

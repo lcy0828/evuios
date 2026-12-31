@@ -2,7 +2,7 @@
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.theme-cyber",
   "name": "赛博赛道 · 主题与涂装套装",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "EvuiOS",
   "summary": "暗夜霓虹配色、16:10 赛道壁纸、原车 U 盘拉花车衣、双音和弦锁车音与顶部功率能量条预设",
   "icon": "icon.svg",
@@ -10,16 +10,16 @@
   "platform": { "api": 1 },
   "theme": {
     "is_light": false,
-    "bg": "#090d16",
-    "surface": "#101726",
-    "card": "#162033",
-    "card_active": "#1f2d47",
-    "border": "rgba(148, 163, 184, 0.16)",
-    "text": "#f1f5f9",
-    "muted": "#94a3b8",
+    "bg": "#0a0c10",
+    "surface": "#11141c",
+    "card": "#161a24",
+    "card_active": "#212736",
+    "border": "rgba(255, 255, 255, 0.09)",
+    "text": "#f3f5f8",
+    "muted": "#929cb0",
     "primary": "#e11d48",
     "radius_card": "16px",
-    "radius_btn": "10px"
+    "radius_btn": "11px"
   },
   "appearance": {
     "wallpaper": "assets/wallpaper.png",
