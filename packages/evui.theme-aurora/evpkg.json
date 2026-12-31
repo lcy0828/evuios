@@ -1,0 +1,44 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.theme-aurora",
+  "name": "极光液态 · Vision",
+  "version": "1.0.0",
+  "author": "EvuiOS",
+  "summary": "冷蓝极光流光配色、极地夜空壁纸、冰川极光渐变官方 UV 车衣与清脆水晶和弦锁车音",
+  "icon": "icon.svg",
+  "category": "外观套装",
+  "platform": {
+    "api": 1
+  },
+  "theme": {
+    "is_light": false,
+    "bg": "#08111f",
+    "surface": "#0f1c32",
+    "card": "#142440",
+    "card_active": "#1d3257",
+    "border": "rgba(125, 211, 252, 0.16)",
+    "text": "#f0f9ff",
+    "muted": "#94b3d4",
+    "primary": "#0ea5e9",
+    "radius_card": "20px",
+    "radius_btn": "999px"
+  },
+  "appearance": {
+    "wallpaper": "assets/wallpaper.png",
+    "dim_percent": 40,
+    "sounds": {
+      "lock_chime": "assets/lock_chime.wav"
+    },
+    "hud_preset": {
+      "power_bar": true,
+      "power_bar_height_px": 3,
+      "widgets": [
+        "climate_nav"
+      ]
+    }
+  },
+  "store": {
+    "description": "EvuiOS 官方零代码、零权限旗舰主题套装。包含专属配色、16:10 车载壁纸、符合特斯拉 custom-wraps 规范的 1024×1024 涂装车衣 PNG、原创 44.1kHz PCM 锁车音效 WAV 与顶栏预设。支持一键整套启用、自由混搭以及随时无损还原。",
+    "changelog": "官方首发旗舰套装，含标准 1024×1024 涂装车衣与高音质 PCM 锁车音效"
+  }
+}

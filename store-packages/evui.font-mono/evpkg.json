@@ -1,0 +1,23 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.font-mono",
+  "name": "霞鹜文楷等宽 · 极客数字混排",
+  "version": "1.0.0",
+  "author": "EvuiOS · SIL OFL 1.1",
+  "summary": "开源 SIL OFL 1.1 中英文等宽字体（LXGW WenKai Mono Lite Medium），胎压、续航与功率读数对齐极佳",
+  "icon": "icon.svg",
+  "category": "系统字体",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "font": {
+      "ui_font": "assets/LXGWWenKaiMonoLite-Medium.ttf",
+      "cjk_font": "assets/LXGWWenKaiMonoLite-Medium.ttf"
+    }
+  },
+  "store": {
+    "description": "开源 SIL OFL 1.1 中英文等宽字体（LXGW WenKai Mono Lite Medium），胎压、续航与功率读数对齐极佳。遵循 SIL Open Font License 1.1 开源协议。安装后既可在「主题与外观 → 主题风格」中 0 秒切换为 EvuiOS 全局界面字体，也可在「原车增强」中通过内存无损挂载为特斯拉原车全局字体（带 90 秒崩溃自动卸载保护）。",
+    "changelog": "首发合规 SIL OFL 1.1 中英文开源字体包"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.wrap-cute-pochacco",
+  "version": "1.0.0",
+  "name": "奶白黑耳小狗 · 滑板萌宠",
+  "author": "EvuiOS Official",
+  "summary": "元气滑板冰淇淋黑耳奶白小狗，彩虹涂鸦与爪印治愈痛车",
+  "category": "appearance",
+  "icon": "icon.svg",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "car_wrap": {
+      "wrap_png": "assets/wrap.png"
+    }
+  },
+  "store": {
+    "description": "元气滑板冰淇淋黑耳奶白小狗，彩虹涂鸦与爪印治愈痛车。1024×1024 标准 PNG（< 1 MB），支持痛车部位排版与按本车官方 UV 模板一键烘焙导出到 U 盘 /Wraps/。",
+    "screenshots": [
+      "assets/wrap.png"
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.wrap-cute-capybara",
+  "version": "1.0.0",
+  "name": "水豚噜噜温泉 · 佛系萌宠",
+  "author": "EvuiOS Official",
+  "summary": "头顶砂糖橘的佛系卡皮巴拉温泉痛车，抹茶奶油配色治愈解压",
+  "category": "appearance",
+  "icon": "icon.svg",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "car_wrap": {
+      "wrap_png": "assets/wrap.png"
+    }
+  },
+  "store": {
+    "description": "头顶砂糖橘的佛系卡皮巴拉温泉痛车，抹茶奶油配色治愈解压。1024×1024 标准 PNG（< 1 MB），支持痛车部位排版与按本车官方 UV 模板一键烘焙导出到 U 盘 /Wraps/。",
+    "screenshots": [
+      "assets/wrap.png"
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.theme-sakura",
+  "name": "樱吹雪 · 轻奢日间",
+  "version": "1.0.0",
+  "author": "EvuiOS",
+  "summary": "柔和奶白樱粉日间护眼座舱、丝缎樱韵壁纸、樱吹雪官方 UV 车衣与日系空灵风铃锁车音",
+  "icon": "icon.svg",
+  "category": "外观套装",
+  "platform": {
+    "api": 1
+  },
+  "theme": {
+    "is_light": true,
+    "bg": "#f7f1f4",
+    "surface": "#ffffff",
+    "card": "#ffffff",
+    "card_active": "#f3e5ec",
+    "border": "rgba(157, 23, 77, 0.10)",
+    "text": "#1f1620",
+    "muted": "#7a5c6c",
+    "primary": "#db2777",
+    "radius_card": "20px",
+    "radius_btn": "999px"
+  },
+  "appearance": {
+    "wallpaper": "assets/wallpaper.png",
+    "dim_percent": 25,
+    "sounds": {
+      "lock_chime": "assets/lock_chime.wav"
+    },
+    "hud_preset": {
+      "power_bar": false,
+      "power_bar_height_px": 3,
+      "widgets": [
+        "climate_nav"
+      ]
+    }
+  },
+  "store": {
+    "description": "EvuiOS 官方零代码、零权限旗舰主题套装。包含专属配色、16:10 车载壁纸、符合特斯拉 custom-wraps 规范的 1024×1024 涂装车衣 PNG、原创 44.1kHz PCM 锁车音效 WAV 与顶栏预设。支持一键整套启用、自由混搭以及随时无损还原。",
+    "changelog": "官方首发旗舰套装，含标准 1024×1024 涂装车衣与高音质 PCM 锁车音效"
+  }
+}

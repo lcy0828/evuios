@@ -1,0 +1,24 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.wrap-anime-street",
+  "version": "1.0.0",
+  "name": "新东京街头 · 二次元痛车",
+  "author": "EvuiOS Official",
+  "summary": "珍珠白潮酷涩谷街头痛车，高饱和珊瑚红与电光青涂鸦笔触",
+  "category": "appearance",
+  "icon": "icon.svg",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "car_wrap": {
+      "wrap_png": "assets/wrap.png"
+    }
+  },
+  "store": {
+    "description": "珍珠白潮酷涩谷街头痛车，高饱和珊瑚红与电光青涂鸦笔触。1024×1024 特斯拉官方喷漆车间标准 PNG（< 1 MB），支持 3D 实时展台试穿与一键同步 U 盘 /Wraps/。",
+    "screenshots": [
+      "assets/wrap.png"
+    ]
+  }
+}

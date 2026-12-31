@@ -16,7 +16,7 @@ use crate::core::Core;
 use crate::events::car_view;
 use crate::partners::{self, Right};
 use crate::privacy::{self, Way};
-use crate::{api, asks, automation, backup, car_skin, car_system, dashcam, devices, home, launcher, market, modes, module, native, ota, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
+use crate::{api, apviz_models, asks, automation, backup, car_skin, car_system, dashcam, devices, home, launcher, market, modes, module, native, ota, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
 
 fn bt_notify(core: &Arc<Core>) -> crate::bluetooth::NotifyFn {
     let core = Arc::clone(core);
@@ -398,6 +398,7 @@ fn appearance_workshop_view(core: &Core) -> Value {
         "safe_views": safe_views,
         "modules": modules,
         "drawer_apps": drawer_apps,
+        "apviz": apviz_models::view(core),
     })
 }
 
@@ -608,12 +609,21 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         | "appearance.delete_preset"
         | "appearance.reload_ui"
         | "appearance.reset_slot"
+        | "appearance.set_car_paint"
+        | "appearance.export_all_wraps"
         | "appearance.upload"
         | "appearance.usb_list"
         | "appearance.usb_import"
         | "appearance.diy_link"
         | "appearance.accept_phone"
         | "appearance.dismiss_phone"
+        | "apviz.view"
+        | "apviz.sync_repos"
+        | "apviz.add_repo"
+        | "apviz.remove_repo"
+        | "apviz.apply_builtin"
+        | "apviz.apply_remote"
+        | "apviz.restore_stock"
         | "mode.developer"
         | "mode.critical_raw_write"
         | "mode.maintenance"
@@ -1209,11 +1219,19 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
                         };
                         theme_dirty = true;
                     }
-                    if let Some(ff) = p["ui_font_family"].as_str()
-                        && matches!(ff, "system" | "rounded" | "serif" | "mono" | "custom")
-                    {
-                        s.appearance.ui_font_family = ff.to_owned();
-                        theme_dirty = true;
+                    if let Some(ff) = p["ui_font_family"].as_str() {
+                        let valid_ff = matches!(ff, "system" | "rounded" | "serif" | "mono" | "custom")
+                            || ff.strip_prefix("package:").is_some_and(|id| {
+                                evpkg_spec::is_valid_app_id(id)
+                                    && core
+                                        .apps
+                                        .manifest(id)
+                                        .is_some_and(|m| m.appearance.as_ref().and_then(|a| a.font.as_ref()).is_some())
+                            });
+                        if valid_ff {
+                            s.appearance.ui_font_family = ff.to_owned();
+                            theme_dirty = true;
+                        }
                     }
                     if let Some(ul) = p["ui_layout"].as_str()
                         && matches!(ul, "cockpit" | "zen" | "rail")
@@ -1266,6 +1284,16 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
                         && paint.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
                     {
                         s.appearance.preview_paint_hex = paint.to_ascii_lowercase();
+                    }
+                    if let Some(fin) = p["preview_paint_finish"].as_str()
+                        && matches!(fin, "gloss" | "metallic" | "matte")
+                    {
+                        s.appearance.preview_paint_finish = fin.to_owned();
+                    }
+                    if let Some(body) = p["preview_car_body"].as_str()
+                        && matches!(body, "model_y" | "model_3")
+                    {
+                        s.appearance.preview_car_body = body.to_owned();
                     }
                     if let Some(wh) = p["preview_wheel_style"].as_str()
                         && matches!(wh, "uberturbine" | "arachnid" | "cyber" | "sport" | "aero")
@@ -1373,6 +1401,143 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
             let slot: String = get(&p, "slot")?;
             let c = core.clone();
             blocking(move || car_skin::reset_slot(&c, &slot)).await?
+        }
+        "appearance.set_car_paint" => {
+            let reset = p["reset"].as_bool().unwrap_or(false);
+            let sync_oem = p["sync_oem"].as_bool().unwrap_or(true);
+            let mut hex_out = core
+                .settings
+                .read(|s| s.appearance.preview_paint_hex.clone());
+            let mut fin_out = core
+                .settings
+                .read(|s| s.appearance.preview_paint_finish.clone());
+            if reset {
+                hex_out = "#d8dde6".into();
+                fin_out = "metallic".into();
+            } else {
+                if let Some(hex) = p["hex"].as_str() {
+                    let h = hex.trim().to_ascii_lowercase();
+                    if h.len() != 7
+                        || !h.starts_with('#')
+                        || !h.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+                    {
+                        return Err("车漆颜色格式需为 #RRGGBB".into());
+                    }
+                    hex_out = h;
+                }
+                if let Some(fin) = p["finish"].as_str()
+                    && matches!(fin, "gloss" | "metallic" | "matte")
+                {
+                    fin_out = fin.to_owned();
+                }
+            }
+            let body_opt = p["body"]
+                .as_str()
+                .filter(|b| matches!(*b, "model_y" | "model_3"))
+                .map(str::to_owned);
+            let wheel_opt = p["wheel"]
+                .as_str()
+                .filter(|w| matches!(*w, "uberturbine" | "arachnid" | "cyber" | "sport" | "aero"))
+                .map(str::to_owned);
+            core.settings
+                .change(|s| {
+                    s.appearance.preview_paint_hex = hex_out.clone();
+                    s.appearance.preview_paint_finish = fin_out.clone();
+                    if let Some(b) = body_opt {
+                        s.appearance.preview_car_body = b;
+                    }
+                    if let Some(w) = wheel_opt {
+                        s.appearance.preview_wheel_style = w;
+                    }
+                })
+                .map_err(saved)?;
+            let mut synced_oem = false;
+            let mut oem_note = String::new();
+            if sync_oem && core.vehicle.is_connected() && core.vehicle.is_stationary_safe() {
+                if reset {
+                    let res = core
+                        .vehicle
+                        .raw_write_direct("evuios:paint", "GUI_paintColorOverride", "", false)
+                        .await;
+                    if matches!(
+                        res.outcome,
+                        evuios_vehicle::Outcome::Written | evuios_vehicle::Outcome::Confirmed
+                    ) {
+                        synced_oem = true;
+                        oem_note = "已恢复原车左屏 3D 原厂车漆".into();
+                    }
+                } else {
+                    let formatted = car_skin::format_tesla_paint_override(&hex_out, &fin_out)?;
+                    let res = core
+                        .vehicle
+                        .raw_write_direct(
+                            "evuios:paint",
+                            "GUI_paintColorOverride",
+                            &formatted,
+                            false,
+                        )
+                        .await;
+                    if matches!(
+                        res.outcome,
+                        evuios_vehicle::Outcome::Written | evuios_vehicle::Outcome::Confirmed
+                    ) {
+                        synced_oem = true;
+                        oem_note = "已实时同步到原车左屏 3D 车模".into();
+                    }
+                }
+            }
+            changed(core);
+            let message = if !oem_note.is_empty() {
+                oem_note
+            } else if reset {
+                "已恢复默认车漆预览".into()
+            } else if core.vehicle.is_connected() {
+                "已更新 3D 车漆预览（驻车时自动同步至原车左屏）".into()
+            } else {
+                "已更新 3D 车漆预览".into()
+            };
+            Ok(json!({
+                "hex": hex_out,
+                "finish": fin_out,
+                "synced_oem": synced_oem,
+                "message": message,
+            }))
+        }
+        "appearance.export_all_wraps" => {
+            let c = core.clone();
+            blocking(move || car_skin::export_all_wraps_to_usb(&c)).await?
+        }
+        "apviz.view" => {
+            let c = core.clone();
+            blocking(move || apviz_models::view(&c)).await
+        }
+        "apviz.sync_repos" => apviz_models::sync_repos(core).await,
+        "apviz.add_repo" => {
+            let url: String = get(&p, "url")?;
+            let normalized = apviz_models::add_repo(core, &url)?;
+            let view = apviz_models::sync_repos(core).await?;
+            Ok(json!({"url": normalized, "apviz": view}))
+        }
+        "apviz.remove_repo" => {
+            let url: String = get(&p, "url")?;
+            apviz_models::remove_repo(core, &url)?;
+            let c = core.clone();
+            blocking(move || apviz_models::view(&c)).await
+        }
+        "apviz.apply_builtin" => {
+            let req: apviz_models::BuiltinSwapRequest =
+                serde_json::from_value(p).map_err(|e| format!("参数错误：{e}"))?;
+            let c = core.clone();
+            blocking(move || apviz_models::apply_builtin(&c, req)).await?
+        }
+        "apviz.apply_remote" => {
+            let req: apviz_models::RemoteSwapRequest =
+                serde_json::from_value(p).map_err(|e| format!("参数错误：{e}"))?;
+            apviz_models::apply_remote(core, req).await
+        }
+        "apviz.restore_stock" => {
+            let c = core.clone();
+            blocking(move || apviz_models::restore_stock(&c)).await?
         }
         "appearance.upload" => {
             let slot: String = get(&p, "slot")?;

@@ -1,0 +1,28 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.wrap-carbon",
+  "name": "锻造碳纤维套件 · 科幻曲率收束",
+  "version": "1.0.0",
+  "author": "EvuiOS",
+  "summary": "1024×1024 特斯拉官方 UV 涂装车衣「锻造碳纤维套件」+ 原创锁车音效「科幻曲率收束」",
+  "icon": "icon.svg",
+  "category": "车身涂装",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "car_wrap": {
+      "wrap_png": "assets/wrap.png",
+      "base_color": "#23262c",
+      "wheel_style": "arachnid",
+      "badge": "暗黑性能"
+    },
+    "sounds": {
+      "lock_chime": "assets/lock_chime.wav"
+    }
+  },
+  "store": {
+    "description": "官方零代码车衣与锁车音效单品包。支持在「爱车 3D」展台实时上车预览，并自动同步至车机 U 盘 /Wraps/ 文件夹，在原车玩具箱涂装车间即可选用。",
+    "changelog": "官方首发精选涂装"
+  }
+}

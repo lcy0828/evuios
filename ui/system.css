@@ -14,43 +14,20 @@
 .icon.big { width: 80px; height: 80px; border-radius: 21px; box-shadow: 0 8px 20px rgba(15, 23, 42, .14); }
 .letter { display: grid; place-items: center; color: #fff; font-size: 34px; font-weight: 700; }
 
-/* 澎湃座舱首页（布局 A：6:4 双栏车况大卡 + 快捷双控 + 底部图标托盘） */
-.home-shell { display: flex; flex-direction: column; gap: 30px; min-height: calc(100dvh - 126px); justify-content: center; }
-.home-hero { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 18px; align-items: stretch; }
-.hero-car-card {
-  display: flex; flex-direction: column; justify-content: space-between; gap: 16px;
-  padding: 22px 24px; border-radius: var(--evui-radius-card);
-  background: var(--evui-card); border: 1px solid var(--evui-border);
-  box-shadow: 0 6px 20px rgba(15, 23, 42, .04);
-}
-.hero-car-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
-.hero-kicker { font-size: .875rem; font-weight: 500; color: var(--evui-muted); display: inline-flex; align-items: center; gap: 8px; }
-.hero-soc-row { display: flex; align-items: baseline; gap: 12px; margin-top: 6px; flex-wrap: wrap; }
-.hero-soc { font-size: 2.75rem; font-weight: 700; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
-.hero-meta { font-size: .96rem; font-weight: 400; color: var(--evui-muted); font-variant-numeric: tabular-nums; }
-.hero-bar-track { width: 100%; height: 8px; border-radius: 999px; background: var(--evui-card-active); overflow: hidden; }
-.hero-bar-fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--evui-primary), #22c55e); transition: width .3s ease; }
-.tire-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding-top: 14px; border-top: 1px solid var(--evui-border); }
-.tire-cell { padding: 10px 12px; border-radius: 12px; background: var(--evui-card-active); }
-.tire-cell small { display: flex; align-items: center; justify-content: space-between; font-size: .8rem; color: var(--evui-muted); }
-.tire-cell .tire-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--evui-success); opacity: .8; }
-.tire-cell.warn .tire-dot { background: var(--evui-warning); opacity: 1; }
-.tire-cell strong { display: block; margin-top: 4px; font-size: 1.04rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tire-cell strong span { font-size: .75rem; font-weight: 400; color: var(--evui-muted); margin-left: 2px; }
-.tire-cell.warn strong { color: var(--evui-warning); }
-
-.hero-side { display: grid; grid-template-rows: 1fr 1fr; gap: 14px; }
+/* EvuiOS 桌面首页（去重原车已有车况，聚焦应用入口与 EvuiOS 专属高频控制） */
+.home-shell { display: flex; flex-direction: column; gap: 22px; }
+.home-quick-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .ctrl-tile {
-  display: flex; align-items: center; justify-content: space-between; gap: 14px;
-  padding: 18px 20px; border-radius: var(--evui-radius-card);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 16px 18px; border-radius: var(--evui-radius-card);
   background: var(--evui-card); border: 1px solid var(--evui-border);
-  box-shadow: 0 6px 20px rgba(15, 23, 42, .04);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, .04);
   transition: border-color .15s ease, transform .1s ease;
 }
-.ctrl-tile:hover { border-color: color-mix(in srgb, var(--evui-primary) 35%, var(--evui-border)); }
+.ctrl-tile:hover { border-color: color-mix(in srgb, var(--evui-primary) 38%, var(--evui-border)); }
 .ctrl-tile-body { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 0; cursor: pointer; display: grid; gap: 5px; }
-.ctrl-tile-title { display: flex; align-items: center; gap: 9px; font-size: 1.08rem; font-weight: 500; }
-.ctrl-tile-sub { font-size: .86rem; color: var(--evui-muted); line-height: 1.45; }
+.ctrl-tile-title { display: flex; align-items: center; gap: 8px; font-size: .98rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ctrl-tile-sub { font-size: .82rem; color: var(--evui-muted); line-height: 1.4; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
 /* 布局 B/C：全屏极简 / 左侧常驻栏时隐藏首页重复顶栏 */
 .bar.zen-hide { display: none; }
@@ -91,7 +68,7 @@
 .zen-dock .evui-btn.on { background: color-mix(in srgb, var(--evui-primary) 13%, transparent); color: var(--evui-primary); }
 
 /* 布局 C：左侧常驻栏首页（2×2 紧凑高频磁贴 + 补充快捷项） */
-.rail-home { display: flex; flex-direction: column; gap: 20px; min-height: calc(100dvh - 108px); justify-content: center; }
+.rail-home { display: flex; flex-direction: column; gap: 18px; }
 .rail-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .rail-head h2 { font-size: 26px; font-weight: 700; letter-spacing: -.3px; }
 .rail-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
@@ -165,10 +142,15 @@
 .notice.danger { border-color: color-mix(in srgb, var(--evui-danger) 60%, var(--evui-border)); background: color-mix(in srgb, var(--evui-danger) 11%, var(--evui-card)); }
 .notice > .evui-grow { white-space: pre-line; overflow-wrap: anywhere; }
 
+@media (max-width: 1080px) {
+  .home-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 960px) {
-  .home-hero, .rail-tiles { grid-template-columns: 1fr; }
-  .tire-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rail-tiles { grid-template-columns: 1fr; }
   .zen-apps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+}
+@media (max-width: 640px) {
+  .home-quick-grid { grid-template-columns: 1fr; }
 }
 
 /* 系统弹窗。比页面亮一层，不描边，里面也不再套框；第二层文字用没有颜色的灰。 */

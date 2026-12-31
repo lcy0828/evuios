@@ -265,13 +265,18 @@ pub struct AppearanceConfig {
     pub car_model_source: Option<String>,
     pub font_source: Option<String>,
     pub lock_chime_source: Option<String>,
-    /// Custom 3D stage base paint hex (`#RRGGBB`) & wheel style when no wrap overrides it.
+    /// Custom 3D stage base paint hex (`#RRGGBB`), finish (`gloss`|`metallic`|`matte`), body (`model_y`|`model_3`), & wheel style.
     pub preview_paint_hex: String,
+    pub preview_paint_finish: String,
+    pub preview_car_body: String,
     pub preview_wheel_style: String,
     /// Per-app custom display title in the car's app drawer (`app_id -> custom_title`).
     pub launcher_titles: BTreeMap<String, String>,
     /// Non-safety `QtCar` `DisplayView` layout tweaks (`view_name -> tweak`).
     pub ui_tweaks: BTreeMap<String, UiViewTweak>,
+    /// Subscribed `apviz.json` v1 community 3D vehicle model repository URLs.
+    #[serde(default = "crate::apviz_models::default_repo_list")]
+    pub apviz_repos: Vec<String>,
 }
 
 impl Default for AppearanceConfig {
@@ -295,10 +300,13 @@ impl Default for AppearanceConfig {
             car_model_source: None,
             font_source: None,
             lock_chime_source: None,
-            preview_paint_hex: "#e2e8f0".into(),
+            preview_paint_hex: "#d8dde6".into(),
+            preview_paint_finish: "metallic".into(),
+            preview_car_body: "model_y".into(),
             preview_wheel_style: "uberturbine".into(),
             launcher_titles: BTreeMap::new(),
             ui_tweaks: BTreeMap::new(),
+            apviz_repos: crate::apviz_models::default_repo_list(),
         }
     }
 }

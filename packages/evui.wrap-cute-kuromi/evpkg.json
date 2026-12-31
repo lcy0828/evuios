@@ -1,0 +1,24 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.wrap-cute-kuromi",
+  "version": "1.0.0",
+  "name": "暗黑甜酷兔耳 · 紫黑萌系",
+  "author": "EvuiOS Official",
+  "summary": "暗紫蕾丝与粉心小恶魔兔耳萌宠痛车，甜酷暗夜赛道光纹",
+  "category": "appearance",
+  "icon": "icon.svg",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "car_wrap": {
+      "wrap_png": "assets/wrap.png"
+    }
+  },
+  "store": {
+    "description": "暗紫蕾丝与粉心小恶魔兔耳萌宠痛车，甜酷暗夜赛道光纹。1024×1024 标准 PNG（< 1 MB），支持痛车部位排版与按本车官方 UV 模板一键烘焙导出到 U 盘 /Wraps/。",
+    "screenshots": [
+      "assets/wrap.png"
+    ]
+  }
+}

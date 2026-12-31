@@ -86,6 +86,25 @@ pub fn count_system_font_targets(system_root: &Path) -> usize {
 const MAX_HISTORY_ENTRIES: usize = 8;
 const MAX_PRESET_ENTRIES: usize = 12;
 
+/// Format `#RRGGBB` + finish (`gloss` | `metallic` | `matte`) into Tesla QtCar's exact
+/// `GUI_paintColorOverride` string (`"<R>,<G>,<B>,<metallic>,<roughness>"`, verified from
+/// `ColorizerUtil::PaintColor::toString()` in Tesla 2026.26.200.11 `libQtCarUIFramework.so`).
+pub fn format_tesla_paint_override(hex: &str, finish: &str) -> Result<String, String> {
+    let raw = hex.trim().strip_prefix('#').ok_or("颜色格式需为 #RRGGBB")?;
+    if raw.len() != 6 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("颜色格式需为 #RRGGBB".into());
+    }
+    let r = u8::from_str_radix(&raw[0..2], 16).map_err(|_| "无效红色通道")?;
+    let g = u8::from_str_radix(&raw[2..4], 16).map_err(|_| "无效绿色通道")?;
+    let b = u8::from_str_radix(&raw[4..6], 16).map_err(|_| "无效蓝色通道")?;
+    let (metallic, roughness) = match finish {
+        "gloss" => ("0", "0.08"),
+        "matte" => ("0.15", "0.58"),
+        _ => ("0.85", "0.22"),
+    };
+    Ok(format!("{r},{g},{b},{metallic},{roughness}"))
+}
+
 /// Check which custom uploaded asset files exist locally on disk (even if not currently active).
 pub fn custom_uploads_present(core: &Core) -> Value {
     let dir = custom_dir(core);
@@ -369,14 +388,21 @@ fn apply_draft_to_settings(
             }
         }
     }
-    if let Some(ff) = draft["ui_font_family"].as_str()
-        && matches!(ff, "system" | "rounded" | "serif" | "mono" | "custom")
-        && (ff != "custom" || custom_dir(core).join("custom_font.otf").is_file())
-        && s.appearance.ui_font_family != ff
-    {
-        s.appearance.ui_font_family = ff.to_owned();
-        if !changed.contains(&"界面字体与字号") {
-            changed.push("界面字体与字号");
+    if let Some(ff) = draft["ui_font_family"].as_str() {
+        let valid_ff = matches!(ff, "system" | "rounded" | "serif" | "mono")
+            || (ff == "custom" && custom_dir(core).join("custom_font.otf").is_file())
+            || ff.strip_prefix("package:").is_some_and(|id| {
+                evpkg_spec::is_valid_app_id(id)
+                    && core
+                        .apps
+                        .manifest(id)
+                        .is_some_and(|m| m.appearance.as_ref().and_then(|a| a.font.as_ref()).is_some())
+            });
+        if valid_ff && s.appearance.ui_font_family != ff {
+            s.appearance.ui_font_family = ff.to_owned();
+            if !changed.contains(&"界面字体与字号") {
+                changed.push("界面字体与字号");
+            }
         }
     }
     if let Some(ss) = draft.get("screensaver").and_then(Value::as_object) {
@@ -1225,6 +1251,28 @@ pub fn read_custom_font_from_store(store_root: &Path) -> Option<(String, Vec<u8>
     Some((mime.into(), bytes))
 }
 
+/// Resolve the font file path inside an installed `evui.font-*` package (in-memory lookup only).
+pub fn package_font_path(core: &Core, app_id: &str) -> Option<PathBuf> {
+    if !evpkg_spec::is_valid_app_id(app_id) {
+        return None;
+    }
+    let m = core.apps.manifest(app_id)?;
+    let f = m.appearance.as_ref()?.font.as_ref()?;
+    let rel = f.cjk_font.as_deref().or(f.ui_font.as_deref())?;
+    if !evpkg_spec::is_safe_rel_path(rel) {
+        return None;
+    }
+    Some(core.apps.dir(app_id)?.join(rel))
+}
+
+/// Read and validate an OpenType/TrueType font file from disk.
+pub fn read_validated_font_file(path: &Path) -> Option<(String, Vec<u8>)> {
+    let bytes = fs::read(path).ok()?;
+    let _ = validate_opentype_font(&bytes).ok()?;
+    let mime = if bytes.starts_with(b"OTTO") { "font/otf" } else { "font/ttf" };
+    Some((mime.into(), bytes))
+}
+
 pub fn read_custom_asset(core: &Core, slot: &str) -> Option<(String, Vec<u8>)> {
     let dir = custom_dir(core);
     match slot {
@@ -1737,6 +1785,7 @@ pub fn sync_all(core: &Core) -> Result<SkinStatus, String> {
     if stealth || safe_active {
         let _ = cover::take_off(&work_root);
         let _ = fs::remove_dir_all(&hot_root);
+        crate::apviz_models::take_off(core);
         restore_usb_chime(&core.cfg.system_root);
         remove_usb_wrap(&core.cfg.system_root);
         let mut g = core.car_skin.inner.lock().unwrap();
@@ -2216,6 +2265,93 @@ fn stage_usb_wrap(system_root: &Path, png: &[u8]) {
     }
 }
 
+/// Bulk-export every installed official/third-party wrap PNG (plus any custom upload) into
+/// `<USB>/Wraps/EvuiOS_<slug>.png` so Tesla's native Toybox -> Paint Shop lists all wraps at once.
+pub fn export_all_wraps_to_usb(core: &Core) -> Result<Value, String> {
+    const TESLA_WRAP_LIMIT: usize = 1024 * 1024;
+    let usb_opt = usb_root_if_mounted(&core.cfg.system_root);
+    let hot_wraps = core.cfg.run_root.join("appearance/wraps");
+    let _ = fs::create_dir_all(&hot_wraps);
+    let usb_wraps = usb_opt.as_ref().map(|u| u.join("Wraps"));
+    if let Some(ref uw) = usb_wraps {
+        fs::create_dir_all(uw).map_err(|e| format!("无法在 U 盘创建 Wraps 目录：{e}"))?;
+    }
+
+    let mut exported: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    let snap = core.apps.snapshot();
+    for a in snap.apps.values() {
+        let m = a.manifest();
+        let Some(rel) = m
+            .appearance
+            .as_ref()
+            .and_then(|ap| ap.car_wrap.as_ref())
+            .and_then(|w| w.wrap_png.as_deref())
+        else {
+            continue;
+        };
+        let Some(dir) = core.apps.dir(&m.app_id) else { continue };
+        let Ok(bytes) = fs::read(dir.join(rel)) else { continue };
+        if bytes.len() > TESLA_WRAP_LIMIT || validate_png_bytes(&bytes, TESLA_WRAP_LIMIT, 1024).is_err() {
+            skipped.push(m.name.clone());
+            continue;
+        }
+        let raw_slug = m
+            .app_id
+            .rsplit('.')
+            .next()
+            .unwrap_or(&m.app_id)
+            .strip_prefix("theme-")
+            .or_else(|| m.app_id.rsplit('.').next().and_then(|s| s.strip_prefix("wrap-")))
+            .unwrap_or_else(|| m.app_id.rsplit('.').next().unwrap_or(&m.app_id));
+        let slug: String = raw_slug
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(18)
+            .collect();
+        let fname = format!("EvuiOS_{}.png", if slug.is_empty() { "wrap" } else { &slug });
+        let _ = atomic_write(&hot_wraps.join(&fname), &bytes);
+        if let Some(ref uw) = usb_wraps {
+            atomic_write(&uw.join(&fname), &bytes)?;
+        }
+        exported.push(fname);
+    }
+    if let Ok(custom_bytes) = fs::read(custom_dir(core).join("custom_wrap.png"))
+        && custom_bytes.len() <= TESLA_WRAP_LIMIT
+        && validate_png_bytes(&custom_bytes, TESLA_WRAP_LIMIT, 1024).is_ok()
+    {
+        let fname = "EvuiOS_Custom.png".to_owned();
+        let _ = atomic_write(&hot_wraps.join(&fname), &custom_bytes);
+        if let Some(ref uw) = usb_wraps {
+            atomic_write(&uw.join(&fname), &custom_bytes)?;
+        }
+        exported.push(fname);
+    }
+
+    let usb_ready = usb_wraps.is_some();
+    let msg = if exported.is_empty() {
+        "当前没有已安装的车衣包可导出".into()
+    } else if usb_ready {
+        format!(
+            "已将全部 {} 套车衣写入 U 盘 /Wraps/ 目录，前往「玩具箱 → 喷漆车间」即可任选",
+            exported.len()
+        )
+    } else {
+        format!(
+            "已就绪 {} 套车衣（未检测到车机 U 盘；插上 TeslaCam U 盘后点击即可一键写入 /Wraps/）",
+            exported.len()
+        )
+    };
+    core.audit("evuios", None, "system", &msg);
+    Ok(json!({
+        "exported": exported.len(),
+        "files": exported,
+        "skipped": skipped,
+        "usb_ready": usb_ready,
+        "message": msg,
+    }))
+}
+
 fn remove_usb_wrap(system_root: &Path) {
     let Some(usb) = usb_root_if_mounted(system_root) else { return };
     let _ = fs::remove_file(usb.join("Wraps/EvuiOS_Custom.png"));
@@ -2266,6 +2402,7 @@ pub fn take_off(core: &Core) {
 
 /// Full factory restoration (`system.restore_car` or Safe Mode).
 pub fn restore_all(core: &Core) {
+    let _ = crate::apviz_models::restore_stock(core);
     let _serial = core.car_skin.op_lock.lock().unwrap();
     let _ = cover::take_off(&skin_work_dir(core));
     let _ = cover::clear(&skin_work_dir(core));
@@ -2852,5 +2989,23 @@ mod tests {
         assert!(!is_skipped_usb_dir("Wallpapers"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tesla_paint_override_formats_exact_rgb_metallic_roughness() {
+        assert_eq!(
+            format_tesla_paint_override("#e11d48", "metallic").unwrap(),
+            "225,29,72,0.85,0.22"
+        );
+        assert_eq!(
+            format_tesla_paint_override("#ffffff", "gloss").unwrap(),
+            "255,255,255,0,0.08"
+        );
+        assert_eq!(
+            format_tesla_paint_override("#1f2937", "matte").unwrap(),
+            "31,41,55,0.15,0.58"
+        );
+        assert!(format_tesla_paint_override("red", "gloss").is_err());
+        assert!(format_tesla_paint_override("#12345", "gloss").is_err());
     }
 }

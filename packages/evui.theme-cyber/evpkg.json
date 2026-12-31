@@ -1,13 +1,15 @@
 {
   "schema": "evuios-evpkg/v2",
   "app_id": "evui.theme-cyber",
-  "name": "赛博赛道 · 主题与涂装套装",
-  "version": "1.0.3",
+  "name": "赛博赛道",
+  "version": "1.1.0",
   "author": "EvuiOS",
-  "summary": "暗夜霓虹配色、16:10 赛道壁纸、原车 U 盘拉花车衣、双音和弦锁车音与顶部功率能量条预设",
+  "summary": "暗夜霓虹配色、赛博公路壁纸、霓虹电路官方 UV 车衣、赛博双脉冲锁车音与功率能量条",
   "icon": "icon.svg",
   "category": "外观套装",
-  "platform": { "api": 1 },
+  "platform": {
+    "api": 1
+  },
   "theme": {
     "is_light": false,
     "bg": "#0a0c10",
@@ -24,21 +26,20 @@
   "appearance": {
     "wallpaper": "assets/wallpaper.png",
     "dim_percent": 40,
-    "car_wrap": {
-      "wrap_png": "assets/wrap.png",
-      "badge": "赛道涂装"
-    },
     "sounds": {
       "lock_chime": "assets/lock_chime.wav"
     },
     "hud_preset": {
       "power_bar": true,
       "power_bar_height_px": 3,
-      "widgets": ["tires", "power_battery"]
+      "widgets": [
+        "tires",
+        "power_battery"
+      ]
     }
   },
   "store": {
-    "description": "官方零代码、零权限声明式外观套装。安装后可在桌面打开「主题商店」整套一键启用，也可在自由混搭台实时预览暗夜赛道配色、机甲桌面壁纸、U 盘涂装车衣 PNG（在原车玩具箱涂装车间选用）、双音电子锁车音 WAV 或顶部动态功率能量条。\n\n所有部件均自动留存历史快照，支持一键回到出厂默认或开启「进店纯净原厂模式」无损还原。",
-    "changelog": "移除不可生效的 3D 车模占位项，专注 100% 实车真实生效的暗夜配色、壁纸、U 盘涂装车衣、锁车音效与功率能量条预设"
+    "description": "EvuiOS 官方零代码、零权限旗舰主题套装。包含专属配色、16:10 车载壁纸、符合特斯拉 custom-wraps 规范的 1024×1024 涂装车衣 PNG、原创 44.1kHz PCM 锁车音效 WAV 与顶栏预设。支持一键整套启用、自由混搭以及随时无损还原。",
+    "changelog": "官方首发旗舰套装，含标准 1024×1024 涂装车衣与高音质 PCM 锁车音效"
   }
 }

@@ -1,0 +1,45 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.theme-ultra",
+  "name": "澎湃竞速 · Ultra",
+  "version": "1.0.0",
+  "author": "EvuiOS",
+  "summary": "碳纤暗灰 × 闪电黄高对比赛道配色、碳纹壁纸、Ultra 双条纹官方 UV 车衣与超跑声浪锁车音",
+  "icon": "icon.svg",
+  "category": "外观套装",
+  "platform": {
+    "api": 1
+  },
+  "theme": {
+    "is_light": false,
+    "bg": "#0d0f13",
+    "surface": "#151820",
+    "card": "#1b1f29",
+    "card_active": "#262c3a",
+    "border": "rgba(245, 200, 18, 0.16)",
+    "text": "#f8fafc",
+    "muted": "#9ca3af",
+    "primary": "#eab308",
+    "radius_card": "14px",
+    "radius_btn": "10px"
+  },
+  "appearance": {
+    "wallpaper": "assets/wallpaper.png",
+    "dim_percent": 40,
+    "sounds": {
+      "lock_chime": "assets/lock_chime.wav"
+    },
+    "hud_preset": {
+      "power_bar": true,
+      "power_bar_height_px": 4,
+      "widgets": [
+        "tires",
+        "power_battery"
+      ]
+    }
+  },
+  "store": {
+    "description": "EvuiOS 官方零代码、零权限旗舰主题套装。包含专属配色、16:10 车载壁纸、符合特斯拉 custom-wraps 规范的 1024×1024 涂装车衣 PNG、原创 44.1kHz PCM 锁车音效 WAV 与顶栏预设。支持一键整套启用、自由混搭以及随时无损还原。",
+    "changelog": "官方首发旗舰套装，含标准 1024×1024 涂装车衣与高音质 PCM 锁车音效"
+  }
+}

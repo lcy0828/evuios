@@ -361,35 +361,59 @@ pub fn css(core: &Core) -> String {
     });
     let has_custom_font = font_family == "custom"
         && core.cfg.store_root.join("state/appearance/custom_font.otf").is_file();
-    render_css(&tokens, extra, font_scale, &font_family, has_custom_font)
+    let pkg_font_id = font_family
+        .strip_prefix("package:")
+        .filter(|id| {
+            evpkg_spec::is_valid_app_id(id)
+                && core
+                    .apps
+                    .manifest(id)
+                    .is_some_and(|m| m.appearance.as_ref().and_then(|a| a.font.as_ref()).is_some())
+        });
+    render_css(&tokens, extra, font_scale, &font_family, has_custom_font, pkg_font_id)
 }
 
-fn font_stack_for(family: &str, has_custom: bool) -> (&'static str, &'static str) {
+fn font_stack_for(family: &str, has_custom: bool, pkg_font_id: Option<&str>) -> (String, &'static str) {
     const OEM_BASE: &str = r#""UniversalSans", "Universal Sans", "Gotham", "Noto Sans CJK SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif"#;
+    if let Some(pkg_id) = pkg_font_id {
+        return (
+            format!(
+                "@font-face {{ font-family: \"EvuiPkgUI\"; src: url(\"pkg-font/{pkg_id}\"); font-display: swap; }}\n"
+            ),
+            r#""EvuiPkgUI", "UniversalSans", "Noto Sans CJK SC", "Noto Sans SC", sans-serif"#,
+        );
+    }
     match family {
         "custom" if has_custom => (
-            "@font-face { font-family: \"EvuiCustomUI\"; src: url(\"custom-font\"); font-display: swap; }\n",
+            "@font-face { font-family: \"EvuiCustomUI\"; src: url(\"custom-font\"); font-display: swap; }\n".into(),
             r#""EvuiCustomUI", "UniversalSans", "Noto Sans CJK SC", "Noto Sans SC", sans-serif"#,
         ),
         "rounded" => (
-            "",
+            String::new(),
             r#""SF Pro Rounded", "Hiragino Maru Gothic ProN", "MiSans", "HarmonyOS Sans SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif"#,
         ),
         "serif" => (
-            "",
+            String::new(),
             r#""Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif"#,
         ),
         "mono" => (
-            "",
+            String::new(),
             r#""JetBrains Mono", "SF Mono", "DejaVu Sans Mono", "Noto Sans CJK SC", "Noto Sans SC", monospace"#,
         ),
-        _ => ("", OEM_BASE),
+        _ => (String::new(), OEM_BASE),
     }
 }
 
-fn render_css(t: &ThemeTokens, extra_css: &str, font_scale: u8, font_family: &str, has_custom_font: bool) -> String {
+fn render_css(
+    t: &ThemeTokens,
+    extra_css: &str,
+    font_scale: u8,
+    font_family: &str,
+    has_custom_font: bool,
+    pkg_font_id: Option<&str>,
+) -> String {
     let scale = f32::from(font_scale.clamp(85, 130)) / 100.0;
-    let (font_face, font_stack) = font_stack_for(font_family, has_custom_font);
+    let (font_face, font_stack) = font_stack_for(font_family, has_custom_font, pkg_font_id);
     format!(
         "{font_face}:root {{
   color-scheme: {scheme};
@@ -423,9 +447,11 @@ mod tests {
         let mut own = pick_with_id("theme.v12-daylight", None, |_| None).0;
         own.bg = "red;} body{display:none".into();
         assert_eq!(pick_with_id("a.theme", None, |_| Some(own.clone())).0.bg, "#0f1013", "unsafe values are not used");
-        let css = render_css(&pick_with_id("theme.v12-daylight", None, |_| None).0, "", 112, "custom", true);
+        let css = render_css(&pick_with_id("theme.v12-daylight", None, |_| None).0, "", 112, "custom", true, None);
         assert!(css.contains("--evui-bg: #f3f5f8;"));
         assert!(css.contains("--evui-font-scale: 1.12;"));
         assert!(css.contains("@font-face { font-family: \"EvuiCustomUI\";"));
+        let pkg_css = render_css(&pick_with_id("theme.v12-daylight", None, |_| None).0, "", 100, "package:evui.font-wenkai", false, Some("evui.font-wenkai"));
+        assert!(pkg_css.contains("url(\"pkg-font/evui.font-wenkai\")"));
     }
 }

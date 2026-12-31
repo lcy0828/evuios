@@ -104,7 +104,14 @@ cat >"$REPO_DIR/preinstalled.json" <<'JSON'
  "upgrade_channels": ["evui.remote"],
  "in_settings": ["evui.hotspot", "evui.remote"],
  "hidden": ["evui.automation", "evui.trips"],
- "once": ["evui.store", "evui.sentry-viewer", "evui.automation", "evui.trips"],
+ "once": [
+   "evui.store", "evui.sentry-viewer", "evui.automation", "evui.trips",
+   "evui.theme-cyber", "evui.theme-ultra", "evui.theme-aurora", "evui.theme-sakura", "evui.theme-tactical",
+   "evui.wrap-anime-cyber", "evui.wrap-anime-sakura", "evui.wrap-anime-mecha", "evui.wrap-anime-starlight", "evui.wrap-anime-street",
+   "evui.wrap-cute-puppy", "evui.wrap-cute-capybara", "evui.wrap-cute-loopy", "evui.wrap-cute-shiba",
+   "evui.wrap-cute-kuromi", "evui.wrap-cute-pochacco", "evui.wrap-cute-thunder", "evui.wrap-cute-ocean", "evui.wrap-cute-lamb", "evui.wrap-cute-boy",
+   "evui.wrap-martini", "evui.wrap-carbon"
+ ],
  "retired": ["evui.workshop"]}
 JSON
 "$EVPKG" repo "$REPO_DIR" --key "$KEY_DIR/official/publisher.secret" --id evui.official --name "EvuiOS 自带应用"

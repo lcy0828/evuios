@@ -1,0 +1,24 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.wrap-anime-sakura",
+  "version": "1.0.0",
+  "name": "樱花和风少女 · 二次元痛车",
+  "author": "EvuiOS Official",
+  "summary": "柔粉珠光樱花和风少女痛车，绯红丝带与飘落花瓣质感拉满",
+  "category": "appearance",
+  "icon": "icon.svg",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "car_wrap": {
+      "wrap_png": "assets/wrap.png"
+    }
+  },
+  "store": {
+    "description": "柔粉珠光樱花和风少女痛车，绯红丝带与飘落花瓣质感拉满。1024×1024 特斯拉官方喷漆车间标准 PNG（< 1 MB），支持 3D 实时展台试穿与一键同步 U 盘 /Wraps/。",
+    "screenshots": [
+      "assets/wrap.png"
+    ]
+  }
+}

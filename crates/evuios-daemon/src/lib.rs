@@ -4,6 +4,7 @@
 //! owner. Everything they share lives in [`core::Core`].
 
 pub mod api;
+pub mod apviz_models;
 pub mod audio_focus;
 pub mod automation;
 pub mod backup;
@@ -246,6 +247,7 @@ pub async fn shut_down(core: &Arc<Core>, again: bool) {
         let _ = tokio::task::spawn_blocking(move || {
             c.audio_focus.recover_blocking();
             car_skin::take_off(&c);
+            apviz_models::take_off(&c);
             module::take_off_all(&c);
         })
         .await;

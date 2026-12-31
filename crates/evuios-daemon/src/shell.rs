@@ -26,6 +26,9 @@ pub const PHONE_ASK: &str = include_str!("../../../ui/phone-ask.html");
 pub const PHONE_RESTORE: &str = include_str!("../../../ui/phone-restore.html");
 const SYSTEM_JS: &str = include_str!("../../../ui/system.js");
 const SYSTEM_CSS: &str = include_str!("../../../ui/system.css");
+const CAR3D_JS: &str = include_str!("../../../ui/car3d.js");
+const CAR_MODEL_Y_GLB_GZ: &[u8] = include_bytes!("../../../ui/models/model_y.glb.gz");
+const CAR_MODEL_3_GLB_GZ: &[u8] = include_bytes!("../../../ui/models/model_3.glb.gz");
 const SDK_JS: &str = include_str!("../../../sdk/web/dist/evuios.js");
 const SDK_MJS: &str = include_str!("../../../sdk/web/dist/evuios.mjs");
 const SDK_CSS: &str = include_str!("../../../sdk/web/dist/evuios.css");
@@ -287,6 +290,18 @@ pub async fn shared(s: &mut TcpStream, core: &Core, path: &str) -> bool {
         http::send(s, "404 Not Found", http::TEXT, http::ANY_ORIGIN, b"").await;
         return true;
     }
+    if let Some(pkg_id) = path.strip_prefix("/sdk/v1/pkg-font/") {
+        if let Some(font_path) = crate::car_skin::package_font_path(core, pkg_id)
+            && let Ok(Some((mime, bytes))) =
+                tokio::task::spawn_blocking(move || crate::car_skin::read_validated_font_file(&font_path)).await
+        {
+            let hdrs = format!("{}Cache-Control: private, max-age=3600\r\n", http::ANY_ORIGIN);
+            http::send(s, "200 OK", &mime, &hdrs, &bytes).await;
+            return true;
+        }
+        http::send(s, "404 Not Found", http::TEXT, http::ANY_ORIGIN, b"").await;
+        return true;
+    }
     let css;
     let (kind, body): (&str, &str) = match path {
         "/sdk/v1/evuios.js" => ("text/javascript; charset=utf-8", SDK_JS),
@@ -302,9 +317,21 @@ pub async fn shared(s: &mut TcpStream, core: &Core, path: &str) -> bool {
 }
 
 pub async fn system_file(s: &mut TcpStream, path: &str) -> bool {
+    match path {
+        "/models/model_y.glb" => {
+            http::send(s, "200 OK", "model/gltf-binary", "Content-Encoding: gzip\r\n", CAR_MODEL_Y_GLB_GZ).await;
+            return true;
+        }
+        "/models/model_3.glb" => {
+            http::send(s, "200 OK", "model/gltf-binary", "Content-Encoding: gzip\r\n", CAR_MODEL_3_GLB_GZ).await;
+            return true;
+        }
+        _ => {}
+    }
     let (kind, body) = match path {
         "/system.js" => ("text/javascript; charset=utf-8", SYSTEM_JS),
         "/system.css" => ("text/css; charset=utf-8", SYSTEM_CSS),
+        "/car3d.js" => ("text/javascript; charset=utf-8", CAR3D_JS),
         _ => return false,
     };
     http::send(s, "200 OK", kind, "", body.as_bytes()).await;

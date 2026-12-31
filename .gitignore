@@ -34,3 +34,5 @@ __pycache__/
 /packages/*/program/target/
 /packages/evui.files/native/files
 /evuios-probe-*.txt
+/store-packages/*/assets/*.ttf
+/store-packages/*/assets/*.otf

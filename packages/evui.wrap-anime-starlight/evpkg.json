@@ -1,0 +1,24 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.wrap-anime-starlight",
+  "version": "1.0.0",
+  "name": "星空幻想少女 · 二次元痛车",
+  "author": "EvuiOS Official",
+  "summary": "深空极光蓝星轨少女痛车，金色星座细纹与梦幻流光星河",
+  "category": "appearance",
+  "icon": "icon.svg",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "car_wrap": {
+      "wrap_png": "assets/wrap.png"
+    }
+  },
+  "store": {
+    "description": "深空极光蓝星轨少女痛车，金色星座细纹与梦幻流光星河。1024×1024 特斯拉官方喷漆车间标准 PNG（< 1 MB），支持 3D 实时展台试穿与一键同步 U 盘 /Wraps/。",
+    "screenshots": [
+      "assets/wrap.png"
+    ]
+  }
+}

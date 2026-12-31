@@ -15,11 +15,7 @@
   }
   #wp-layer { position: fixed; inset: 0; z-index: -2; background: center / cover no-repeat; pointer-events: none; transition: opacity .25s ease; }
   #wp-dim { position: fixed; inset: 0; z-index: -1; background: var(--evui-bg); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
-  .soc-pill {
-    display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 999px;
-    background: var(--evui-card); border: 1px solid var(--evui-border); font-size: 14px; font-weight: 500;
-  }
-  .soc-pill[hidden], #wp-layer[hidden], #wp-dim[hidden] { display: none; }
+  #wp-layer[hidden], #wp-dim[hidden] { display: none; }
   .apps[data-cols="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .apps[data-cols="5"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .apps[data-cols="6"] { grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -37,7 +33,6 @@
   <a class="evui-btn" id="front" href="/" hidden></a>
   <h1 class="evui-title">EvuiOS</h1>
   <nav class="evui-tabs evui-grow" id="tabs"></nav>
-  <span class="soc-pill evui-num" id="soc" hidden></span>
   <button class="evui-btn" id="screensaver-btn" hidden title="打开驻车全屏屏保">屏保</button>
   <button class="evui-btn" id="phone">手机扫码</button>
 </header>
@@ -167,40 +162,6 @@ function banners() {
   return out;
 }
 
-function gearText(car) {
-  return { park: '驻车 P', drive: '行驶 D', reverse: '倒车 R', neutral: '空挡 N' }[car?.gear]
-    || (car?.drive_rail_on === false || car?.stationary ? '驻车待机' : car?.connected ? '车辆已就绪' : '待机中');
-}
-
-function tireEntries(car) {
-  const ex = car?.extended || {};
-  return [
-    ['左前', ex.tire_fl_bar],
-    ['右前', ex.tire_fr_bar],
-    ['左后', ex.tire_rl_bar],
-    ['右后', ex.tire_rr_bar],
-  ];
-}
-
-function tiresHealthy(car) {
-  const vals = tireEntries(car).map(([, v]) => v).filter((v) => typeof v === 'number');
-  if (!vals.length) return null;
-  return !vals.some((v) => v < 2.45 || v > 3.45);
-}
-
-function carMetaLine(car) {
-  const ex = car?.extended || {};
-  const rng = ex.rated_range_km ?? ex.est_range_km;
-  const parts = [];
-  if (typeof rng === 'number') parts.push(`续航 ${Math.round(rng)} km`);
-  if (typeof ex.inside_temp_c === 'number') parts.push(`车内 ${ex.inside_temp_c.toFixed(0)}°C`);
-  if (typeof ex.lv_battery_v === 'number') parts.push(`低压 ${ex.lv_battery_v.toFixed(1)}V`);
-  if (typeof ex.drive_power_kw === 'number' && Math.abs(ex.drive_power_kw) >= 0.5) {
-    parts.push(`${ex.drive_power_kw > 0 ? '+' : ''}${ex.drive_power_kw.toFixed(0)} kW`);
-  }
-  return parts.length ? parts.join(' · ') : (car?.connected ? '点击查看详细车况与控制' : '连接车辆后自动同步实时数据');
-}
-
 function makeHotspotSwitch() {
   const hs = state.hotspot || {};
   if (!hs.available) return null;
@@ -252,6 +213,60 @@ function sentryRemoteInfo() {
   return { hasRemote, hasSentry, sOn, remOn, sub: parts.join(' · '), target };
 }
 
+function makeOtaSwitch() {
+  const held = state.updates_held || {};
+  if (!held.possible) return null;
+  return h('input', {
+    type: 'checkbox', class: 'evui-switch', role: 'switch', 'aria-label': '系统 OTA 拦截', checked: !!held.on,
+    onchange: async (e) => {
+      const el = e.currentTarget;
+      el.disabled = true;
+      try {
+        await Sys.call('ota.hold', { on: el.checked });
+        toast(el.checked ? '已开启系统 OTA 阻断与防强启' : '已恢复原车系统 OTA 更新');
+        await refresh();
+      } catch (err) {
+        el.checked = !el.checked;
+        toast(err.message, 'warning');
+      } finally {
+        el.disabled = false;
+      }
+    },
+  });
+}
+
+function makeStealthSwitch() {
+  const on = !!state.appearance?.stealth_clean_mode;
+  return h('input', {
+    type: 'checkbox', class: 'evui-switch', role: 'switch', 'aria-label': '进店纯净原厂模式', checked: on,
+    onchange: async (e) => {
+      const el = e.currentTarget;
+      el.disabled = true;
+      try {
+        await Sys.call('appearance.configure', { stealth_clean_mode: el.checked });
+        toast(el.checked ? '已开启进店纯净模式（已临时隐藏顶栏与换肤）' : '已退出纯净模式');
+        await refresh();
+      } catch (err) {
+        el.checked = !el.checked;
+        toast(err.message, 'warning');
+      } finally {
+        el.disabled = false;
+      }
+    },
+  });
+}
+
+function otaInfo() {
+  const held = state.updates_held || {};
+  const on = !!held.on;
+  const sub = on
+    ? '已阻断固件拉取与云端强制重启'
+    : held.possible
+      ? '未拦截 · 点击右侧开关一键防升级'
+      : '前往车机防护查看 OTA 状态';
+  return { on, possible: !!held.possible, sub };
+}
+
 function desktopTiles() {
   const list = visibleApps().filter((a) => (a.has_ui || (!a.theme && !a.appearance)) && !a.in_settings);
   const shop = state.shop;
@@ -271,7 +286,7 @@ function desktopTiles() {
     });
   }
   items.push({
-    key: 'theme', name: '主题商店', update: false,
+    key: 'theme', name: '主题与外观', update: false,
     icon: h('img', { class: 'icon big', src: '/icon/theme', alt: '' }),
     go: () => Sys.go('/theme'),
   });
@@ -297,92 +312,80 @@ function desktopTiles() {
   return items;
 }
 
-function renderTireGrid(car) {
-  const entries = tireEntries(car);
-  return h('div', { class: 'tire-grid', id: 'hero-tires' }, ...entries.map(([lbl, val]) => {
-    const num = typeof val === 'number';
-    const warn = num && (val < 2.45 || val > 3.45);
-    return h('div', { class: `tire-cell${warn ? ' warn' : ''}` },
-      h('small', {}, lbl, num && h('i', { class: 'tire-dot', 'aria-hidden': 'true' })),
-      h('strong', {}, num ? [val.toFixed(2), h('span', {}, 'bar')] : '—'));
-  }));
-}
-
-/** 方案 A（默认）：澎湃双栏座舱（6:4 车况大卡 + 热点/哨兵双控 + 底部图标托盘） */
+/** 方案 A（默认）：应用入口置顶 + 4 项 EvuiOS 专属高频控制（不重复展示原车已有电量/挡位/胎压） */
 function renderCockpitHome() {
-  const car = state.car || {};
-  const soc = car.soc != null ? car.soc : null;
   const hs = hotspotInfo();
   const sr = sentryRemoteInfo();
+  const ota = otaInfo();
+  const stealth = !!state.appearance?.stealth_clean_mode;
   const tiles = desktopTiles();
   const configuredCols = Math.min(6, Math.max(4, Number(state.appearance?.config?.grid_columns || 5)));
   const cols = tiles.length > 0 && tiles.length < configuredCols ? Math.max(4, tiles.length) : configuredCols;
 
-  const carCard = h('section', { class: 'hero-car-card' },
-    h('div', { class: 'hero-car-top' },
-      h('div', {},
-        h('div', { class: 'hero-kicker' },
-          h('span', { class: `evui-dot ${car.connected ? 'ok' : ''}` }),
-          h('span', { id: 'hero-gear' }, gearText(car))),
-        h('div', { class: 'hero-soc-row' },
-          h('span', { class: 'hero-soc', id: 'hero-soc' }, soc != null ? `${soc}%` : '已就绪'),
-          h('span', { class: 'hero-meta', id: 'hero-meta' }, carMetaLine(car)))),
-      h('button', { class: 'evui-btn', style: 'min-height:42px;padding:0 16px;font-size:14px', onclick: () => Sys.go('/settings#car') }, '车况与控制 ›')),
-    h('div', { class: 'hero-bar-track' },
-      h('span', { class: 'hero-bar-fill', id: 'hero-soc-bar', style: `width:${soc != null ? Math.min(100, Math.max(4, soc)) : 68}%` })),
-    renderTireGrid(car));
-
-  const sideStack = h('div', { class: 'hero-side' },
-    h('div', { class: 'ctrl-tile' },
-      h('button', { class: 'ctrl-tile-body', onclick: () => Sys.go(hs.hs.available ? '/open/evui.hotspot' : '/settings#wifi') },
-        h('span', { class: 'ctrl-tile-title' },
-          h('span', { class: `evui-dot ${hs.ready ? 'ok' : ''}` }),
-          '车机 5 GHz 热点'),
-        h('span', { class: 'ctrl-tile-sub' }, hs.sub)),
-      makeHotspotSwitch()),
-    h('div', { class: 'ctrl-tile' },
-      h('button', { class: 'ctrl-tile-body', onclick: () => Sys.go(sr.target) },
-        h('span', { class: 'ctrl-tile-title' },
-          h('span', { class: `evui-dot ${sr.sOn || sr.remOn ? 'ok' : ''}`, id: 'hero-sr-dot' }),
-          '哨兵与手机远程'),
-        h('span', { class: 'ctrl-tile-sub', id: 'hero-sr-sub' }, sr.sub)),
-      h('span', { class: 'evui-muted', style: 'font-size:20px;padding-right:4px' }, '›')));
-
   const appRow = h('section', { class: 'evui-stack', style: 'gap:12px' },
     h('div', { class: 'evui-row', style: 'justify-content:space-between' },
-      h('span', { class: 'apps-label' }, '常用应用'),
-      h('button', { class: 'evui-btn-quiet plain evui-small evui-muted', onclick: () => Sys.go('/theme') }, '主题商店 ›')),
+      h('span', { class: 'apps-label' }, '我的应用'),
+      h('button', { class: 'evui-btn-quiet plain evui-small evui-muted', onclick: () => Sys.go('/theme#car3d') }, '爱车 3D 换模与车衣 ›')),
     h('div', { class: 'apps', 'data-cols': String(cols) },
       ...tiles.map((t) => h('button', { class: 'app', onclick: (e) => t.go(e.currentTarget) },
         t.update && h('span', { class: 'dot', title: '有新版本' }),
         t.icon,
         h('span', { class: 'clip' }, t.name)))));
 
-  return h('div', { class: 'home-shell' },
-    h('div', { class: 'home-hero' }, carCard, sideStack),
-    appRow);
+  const quickControls = h('section', { class: 'evui-stack', style: 'gap:10px' },
+    h('div', { class: 'evui-row', style: 'justify-content:space-between' },
+      h('span', { class: 'apps-label' }, 'EvuiOS 快捷控制'),
+      h('button', { class: 'evui-btn-quiet plain evui-small evui-muted', onclick: () => Sys.go('/settings#car') }, '更多原车增强 ›')),
+    h('div', { class: 'home-quick-grid' },
+      h('div', { class: 'ctrl-tile' },
+        h('button', { class: 'ctrl-tile-body', onclick: () => Sys.go(hs.hs.available ? '/open/evui.hotspot' : '/settings#wifi') },
+          h('span', { class: 'ctrl-tile-title' },
+            h('span', { class: `evui-dot ${hs.ready ? 'ok' : ''}` }),
+            '5 GHz 热点'),
+          h('span', { class: 'ctrl-tile-sub' }, hs.sub)),
+        makeHotspotSwitch()),
+      h('div', { class: 'ctrl-tile' },
+        h('button', { class: 'ctrl-tile-body', onclick: () => Sys.go(sr.target) },
+          h('span', { class: 'ctrl-tile-title' },
+            h('span', { class: `evui-dot ${sr.sOn || sr.remOn ? 'ok' : ''}`, id: 'hero-sr-dot' }),
+            '远程与 6 路哨兵'),
+          h('span', { class: 'ctrl-tile-sub', id: 'hero-sr-sub' }, sr.sub)),
+        h('span', { class: 'evui-muted', style: 'font-size:20px;padding-right:2px' }, '›')),
+      h('div', { class: 'ctrl-tile' },
+        h('button', { class: 'ctrl-tile-body', onclick: () => Sys.go('/settings#car') },
+          h('span', { class: 'ctrl-tile-title' },
+            h('span', { class: `evui-dot ${ota.on ? 'ok' : ''}` }),
+            '系统 OTA 拦截'),
+          h('span', { class: 'ctrl-tile-sub' }, ota.sub)),
+        makeOtaSwitch() || h('span', { class: 'evui-muted', style: 'font-size:20px;padding-right:2px' }, '›')),
+      h('div', { class: 'ctrl-tile' },
+        h('button', { class: 'ctrl-tile-body', onclick: () => Sys.go('/theme#enhance') },
+          h('span', { class: 'ctrl-tile-title' },
+            h('span', { class: `evui-dot ${stealth ? 'warn' : ''}` }),
+            '进店纯净模式'),
+          h('span', { class: 'ctrl-tile-sub' }, stealth ? '已临时隐藏顶栏与换肤' : '保养或借车一键隐藏痕迹')),
+        makeStealthSwitch())));
+
+  return h('div', { class: 'home-shell' }, appRow, quickControls);
 }
 
-/** 方案 B：澎湃极简沉浸（顶部轻胶囊 + 居中大图标阵 + 底部轻 Dock） */
+/** 方案 B：极简桌面（只放专属控制胶囊 + 居中大图标阵 + 轻 Dock） */
 function renderZenHome() {
-  const car = state.car || {};
   const hs = hotspotInfo();
+  const ota = otaInfo();
   const tiles = desktopTiles();
-  const tireOk = tiresHealthy(car);
   const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
   const upCount = updates().length;
 
   const topPill = h('div', { class: 'zen-pill-bar' },
     h('span', { class: 'evui-num', id: 'zen-clock' }, nowStr),
     h('span', { class: 'zen-sep' }),
-    h('button', { class: 'zen-pill-btn', onclick: () => Sys.go('/settings#car') },
-      h('span', { class: `evui-dot ${car.connected ? 'ok' : ''}` }),
-      h('span', { id: 'zen-car-pill' }, `${gearText(car)}${car.soc != null ? ` · ${car.soc}%` : ''}`)),
-    tireOk != null && [
-      h('span', { class: 'zen-sep' }),
-      h('button', { class: 'zen-pill-btn evui-muted', onclick: () => Sys.go('/settings#telemetry') },
-        tireOk ? '四轮胎压正常' : '请检查胎压'),
-    ]);
+    h('button', { class: 'zen-pill-btn', onclick: () => Sys.go(hs.hs.available ? '/open/evui.hotspot' : '/settings#wifi') },
+      h('span', { class: `evui-dot ${hs.ready ? 'ok' : ''}` }),
+      hs.ready ? `5G 热点 (${hs.hs.client_count || 0})` : '5G 热点未开'),
+    h('span', { class: 'zen-sep' }),
+    h('button', { class: 'zen-pill-btn evui-muted', onclick: () => Sys.go('/settings#car') },
+      ota.on ? 'OTA 已拦截' : 'OTA 防护'));
 
   const iconStage = h('div', { class: 'zen-apps' },
     ...tiles.map((t) => h('button', { class: 'zen-app', onclick: (e) => t.go(e.currentTarget) },
@@ -404,7 +407,7 @@ function renderZenHome() {
         finally { el.disabled = false; }
       },
     }, h('span', { class: `evui-dot ${hs.ready ? 'ok' : hs.on ? 'warn' : ''}` }), hs.ready ? '5G 热点已开' : hs.on ? '热点启动中…' : '开启 5G 热点'),
-    h('button', { class: 'evui-btn', onclick: () => Sys.go('/theme') }, '主题商店'),
+    h('button', { class: 'evui-btn', onclick: () => Sys.go('/theme') }, '主题与外观'),
     h('button', { class: 'evui-btn', onclick: (e) => Sys.run(e.currentTarget, phoneDialog) }, '手机扫码'),
     canShowScreensaver() && h('button', { class: 'evui-btn', onclick: () => DESK.Desk.openScreensaver() }, '驻车屏保'),
     h('button', { class: 'evui-btn', onclick: () => { location.hash = 'updates'; } }, upCount ? `更新 ${upCount}` : '系统更新'));
@@ -412,33 +415,25 @@ function renderZenHome() {
   return h('div', { class: 'zen-stage' }, topPill, iconStage, dock);
 }
 
-/** 布局 C：侧栏快切首页（2×2 紧凑信息磁贴，不与左侧栏重复堆砌） */
+/** 布局 C：侧栏快切首页（2×2 EvuiOS 专属高频能力磁贴，不与原车屏幕重复） */
 function renderRailHome() {
-  const car = state.car || {};
   const hs = hotspotInfo();
   const sr = sentryRemoteInfo();
+  const ota = otaInfo();
+  const stealth = !!state.appearance?.stealth_clean_mode;
   const hasConnect = visibleApps().some((a) => a.app_id === 'evui.connect');
-  const tireOk = tiresHealthy(car);
   const railIds = new Set(['evui.connect', 'evui.sentry-viewer', 'evui.remote', 'evui.store', 'evui.files', 'theme', 'settings']);
   const extraTiles = desktopTiles().filter((t) => !railIds.has(t.key));
 
   const header = h('div', { class: 'rail-head' },
     h('div', {},
-      h('h2', {}, car.connected ? (car.driving ? '行车中 · 祝一路平安' : '车辆已就绪') : 'EvuiOS 座舱'),
-      h('div', { class: 'evui-small evui-muted', id: 'rail-meta', style: 'margin-top:4px' },
-        `${gearText(car)}${car.soc != null ? ` · 电量 ${car.soc}%` : ''} · ${carMetaLine(car)}`)),
+      h('h2', {}, 'EvuiOS 快捷中控'),
+      h('div', { class: 'evui-small evui-muted', style: 'margin-top:4px' }, '左侧常驻栏直达常用应用 · 下方快速开关专属能力')),
     h('div', { class: 'evui-row evui-wrap', style: 'gap:10px' },
       canShowScreensaver() && h('button', { class: 'evui-btn', onclick: () => DESK.Desk.openScreensaver() }, '驻车屏保'),
       h('button', { class: 'evui-btn', onclick: (e) => Sys.run(e.currentTarget, phoneDialog) }, '手机扫码')));
 
-  const tile1 = h('div', { class: 'rail-tile clickable', onclick: () => Sys.go('/settings#car') },
-    h('div', { class: 'evui-row', style: 'justify-content:space-between' },
-      h('strong', { style: 'font-size:18px' }, '车辆与四轮胎压'),
-      h('span', { class: `evui-tag ${tireOk === false ? 'evui-tag-warning' : 'evui-tag-success'}` },
-        tireOk === false ? '胎压异常' : tireOk === true ? '胎压正常' : gearText(car))),
-    renderTireGrid(car));
-
-  const tile2 = h('div', { class: 'rail-tile' },
+  const tile1 = h('div', { class: 'rail-tile' },
     h('div', { class: 'evui-row', style: 'justify-content:space-between' },
       h('strong', { style: 'font-size:18px;cursor:pointer', onclick: () => Sys.go(hs.hs.available ? '/open/evui.hotspot' : '/settings#wifi') }, '车机 5 GHz 热点'),
       makeHotspotSwitch()),
@@ -448,25 +443,35 @@ function renderRailHome() {
         h('span', { class: 'evui-small evui-muted' }, hs.sub),
         h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:500;white-space:nowrap' }, '配置 ›'))));
 
-  const tile3 = h('div', { class: 'rail-tile clickable', onclick: () => Sys.go(hasConnect ? '/open/evui.connect' : '/theme') },
+  const tile2 = h('div', { class: 'rail-tile clickable', onclick: () => Sys.go(hasConnect ? '/open/evui.connect' : '/theme#car3d') },
     h('div', { class: 'evui-row', style: 'justify-content:space-between' },
-      h('strong', { style: 'font-size:18px' }, hasConnect ? 'EVUI 无线投屏' : '主题商店'),
-      h('span', { class: 'evui-tag' }, hasConnect ? 'CarPlay / CarLife' : '座舱主题')),
+      h('strong', { style: 'font-size:18px' }, hasConnect ? 'EVUI 无线投屏' : '爱车 3D 与主题'),
+      h('span', { class: 'evui-tag' }, hasConnect ? 'CarPlay / CarLife' : '实车 3D 换模')),
     h('div', { class: 'rail-tile-body' },
-      h('div', { class: 'rail-tile-kpi' }, hasConnect ? (hs.ready ? '通道已就绪' : '点击进入投屏') : '自由混搭与还原'),
+      h('div', { class: 'rail-tile-kpi' }, hasConnect ? (hs.ready ? '通道已就绪' : '点击进入投屏') : '主题 · 车衣 · 换模'),
       h('div', { class: 'evui-row', style: 'justify-content:space-between' },
-        h('span', { class: 'evui-small evui-muted' }, hasConnect ? '无线 CarPlay · 导航混音 · 全屏投屏' : '试穿预览配色、布局、顶栏与原车涂装，随时恢复默认'),
+        h('span', { class: 'evui-small evui-muted' }, hasConnect ? '无线 CarPlay · 导航混音 · 全屏投屏' : '左屏实车 3D 换模、12 套官方车衣与 10 款锁车音效'),
         h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:500;white-space:nowrap' }, '进入 ›'))));
 
-  const tile4 = h('div', { class: 'rail-tile clickable', onclick: () => Sys.go(sr.target) },
+  const tile3 = h('div', { class: 'rail-tile clickable', onclick: () => Sys.go(sr.target) },
     h('div', { class: 'evui-row', style: 'justify-content:space-between' },
-      h('strong', { style: 'font-size:18px' }, '哨兵与手机直连'),
-      h('span', { class: `evui-tag ${sr.sOn || sr.remOn ? 'evui-tag-success' : ''}`, id: 'rail-sr-tag' }, sr.sOn ? '守卫中' : '已待机')),
+      h('strong', { style: 'font-size:18px' }, '远程与 6 路哨兵'),
+      h('span', { class: `evui-tag ${sr.sOn || sr.remOn ? 'evui-tag-success' : ''}`, id: 'rail-sr-tag' }, sr.sOn ? '守卫中' : '已就绪')),
     h('div', { class: 'rail-tile-body' },
-      h('div', { class: 'rail-tile-kpi' }, sr.sOn ? '四路守卫中' : '远程待机中'),
+      h('div', { class: 'rail-tile-kpi' }, sr.sOn ? '6 路守卫中' : '手机远程待机'),
       h('div', { class: 'evui-row', style: 'justify-content:space-between' },
         h('span', { class: 'evui-small evui-muted', id: 'hero-sr-sub' }, sr.sub),
         h('span', { class: 'evui-small', style: 'color:var(--evui-primary);font-weight:500;white-space:nowrap' }, '查看 ›'))));
+
+  const tile4 = h('div', { class: 'rail-tile' },
+    h('div', { class: 'evui-row', style: 'justify-content:space-between' },
+      h('strong', { style: 'font-size:18px;cursor:pointer', onclick: () => Sys.go('/settings#car') }, 'OTA 防护与纯净模式'),
+      makeOtaSwitch()),
+    h('div', { class: 'rail-tile-body' },
+      h('div', { class: 'rail-tile-kpi' }, ota.on ? 'OTA 已阻断' : (stealth ? '纯净模式已开' : '原厂默认策略')),
+      h('div', { class: 'evui-row', style: 'justify-content:space-between' },
+        h('span', { class: 'evui-small evui-muted' }, ota.sub),
+        h('button', { class: 'evui-btn-quiet plain evui-small', style: 'color:var(--evui-primary);font-weight:500;white-space:nowrap', onclick: () => Sys.go('/theme#enhance') }, stealth ? '退出纯净 ›' : '纯净模式 ›'))));
 
   const extraStrip = extraTiles.length > 0 && h('div', { class: 'rail-strip' },
     h('span', { class: 'evui-small evui-muted', style: 'font-weight:500' }, '更多应用'),
@@ -523,8 +528,6 @@ function draw() {
   const mode = uiLayout();
   document.body.dataset.layout = mode;
   $('#topbar').classList.toggle('zen-hide', (mode === 'zen' || mode === 'rail') && tab() === 'apps' && innerWidth >= 900);
-  const socEl = $('#soc');
-  if (socEl) socEl.hidden = tab() === 'apps' || state.car?.soc == null;
   syncWallpaper();
   const phoneBtn = $('#phone');
   if (phoneBtn) phoneBtn.hidden = !SYS.in_car;
@@ -570,30 +573,13 @@ $('#phone').onclick = (e) => Sys.run(e.currentTarget, phoneDialog);
 $('#screensaver-btn').onclick = () => DESK?.Desk?.openScreensaver?.();
 Sys.on('theme.changed', () => { wpStamp = Date.now(); later(); });
 Sys.on('car.view', (c) => {
-  const el = $('#soc');
-  el.hidden = tab() === 'apps' || c.soc == null;
-  if (c.soc != null) el.replaceChildren(h('span', { class: `evui-dot ${c.soc <= 20 ? 'warn' : 'ok'}` }), `${gearText(c)} · ${c.soc}%`);
   if (state) {
     state.car = { ...state.car, ...c };
-    const gearEl = $('#hero-gear');
-    if (gearEl) gearEl.textContent = gearText(state.car);
-    const socEl = $('#hero-soc');
-    if (socEl && state.car.soc != null) socEl.textContent = `${state.car.soc}%`;
-    const metaEl = $('#hero-meta');
-    if (metaEl) metaEl.textContent = carMetaLine(state.car);
-    const barEl = $('#hero-soc-bar');
-    if (barEl && state.car.soc != null) barEl.style.width = `${Math.min(100, Math.max(4, state.car.soc))}%`;
-    const tiresEl = $('#hero-tires');
-    if (tiresEl) tiresEl.replaceWith(renderTireGrid(state.car));
     const sr = sentryRemoteInfo();
     const srSub = $('#hero-sr-sub');
     if (srSub) srSub.textContent = sr.sub;
     const srDot = $('#hero-sr-dot');
     if (srDot) srDot.className = `evui-dot ${sr.sOn || sr.remOn ? 'ok' : ''}`;
-    const zenCar = $('#zen-car-pill');
-    if (zenCar) zenCar.textContent = `${gearText(state.car)}${state.car.soc != null ? ` · ${state.car.soc}%` : ''}`;
-    const railMeta = $('#rail-meta');
-    if (railMeta) railMeta.textContent = `${gearText(state.car)}${state.car.soc != null ? ` · 电量 ${state.car.soc}%` : ''} · ${carMetaLine(state.car)}`;
     syncWallpaper();
   }
 });

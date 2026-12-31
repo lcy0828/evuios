@@ -335,7 +335,7 @@ class AppPane {
       await go(`/settings${sec}`, this.key);
     } else if (m.type === 'evuios:theme' && this.isShown) {
       const s = typeof m.section === 'string' ? m.section : '';
-      const valid = /^(discover|catalog|mixer|mine|style|packs|hud|car)$|^catalog\/(theme|layout|wallpaper|hud|wrap|chime|font|drawer)$/.test(s);
+      const valid = /^(themes|car3d|enhance|discover|catalog|mixer|mine|style|packs|hud|car)$|^catalog\/(theme|layout|wallpaper|hud|wrap|chime|font|drawer)$/.test(s);
       await go(`/theme${valid ? `#${s}` : ''}`, this.key);
     } else if (m.type === 'evuios:share-open' && this.isShown && !SYS.in_car && typeof m.path === 'string' && /^\/share\/[0-9a-f]{24,64}$/i.test(m.path)) {
       window.open(m.path, '_blank', 'noopener');

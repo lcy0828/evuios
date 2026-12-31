@@ -1,0 +1,24 @@
+{
+  "schema": "evuios-evpkg/v2",
+  "app_id": "evui.wrap-cute-boy",
+  "version": "1.0.0",
+  "name": "蜡笔涂鸦萌娃 · 元气童趣",
+  "author": "EvuiOS Official",
+  "summary": "手绘蜡笔风搞怪萌娃与小白狗小恐龙，红黄蓝活力涂鸦痛车",
+  "category": "appearance",
+  "icon": "icon.svg",
+  "platform": {
+    "api": 1
+  },
+  "appearance": {
+    "car_wrap": {
+      "wrap_png": "assets/wrap.png"
+    }
+  },
+  "store": {
+    "description": "手绘蜡笔风搞怪萌娃与小白狗小恐龙，红黄蓝活力涂鸦痛车。1024×1024 标准 PNG（< 1 MB），支持痛车部位排版与按本车官方 UV 模板一键烘焙导出到 U 盘 /Wraps/。",
+    "screenshots": [
+      "assets/wrap.png"
+    ]
+  }
+}
