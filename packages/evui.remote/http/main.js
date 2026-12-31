@@ -133,10 +133,13 @@ function menu() {
       others.has('evui.sentry-viewer') && link('远程哨兵（6 路实时与录像）', inCar ? '车外 6 路摄像头实时画面、历史回放与手机推送' : '直接查看车外 6 路实时摄像头、哨兵录像与抓拍', openApp('evui.sentry-viewer')),
       others.has('evui.files') && link('文件和终端', '在网页里管文件、敲命令', openApp('evui.files'))),
     list(
-      link('命令行（SSH）', !s.on ? '没有打开' : s.sessions.length ? `${s.sessions.length} 个正在连着` : s.wifi_ips.length ? `同一 Wi-Fi · 端口 ${s.port}` : s.free && t.phase === 'on' ? '同账号免密 · 端口 22' : s.trouble || (s.wifi && !s.keys.length && !s.password ? '请设置密码或公钥' : '已启用'), 'ssh'),
-      t.phase === 'on' && link('中转', best?.ms != null ? `直连不上时走${place(best.code)}，${best.ms} 毫秒` : '直连不上时用', 'relay'),
-      t.phase === 'on' && link('设备', `${t.peers.length} 台，${online} 台在线`, 'devices'),
-      inCar && link('Tailscale 设置', t.phase === 'on' ? t.account : t.on ? '取消连接、更换控制服务器' : '登录、车机名称和控制服务器', 'account'),
+      link('命令行（SSH）', !s.on ? '没有打开' : s.sessions.length ? `${s.sessions.length} 个正在连着` : s.wifi_ips.length ? `同一 Wi-Fi · 端口 ${s.port}` : s.free && t.phase === 'on' ? '同账号免密 · 端口 22' : s.trouble || (s.wifi && !s.keys.length && !s.password && !s.temp_password_until ? '请设置密码、公钥或临时救急密码' : '已启用'), 'ssh'),
+      t.phase === 'on' && link('在线设备（Peers）', `${t.peers.length} 台设备，${online} 台在线${online > 0 ? ' · ' + t.peers.filter((p) => p.online).slice(0, 3).map((p) => p.name).join(' / ') : ''}`, 'devices'),
+      t.phase === 'on' && link('中转与直连', best?.ms != null ? `直连不上时走${place(best.code)}，${best.ms} 毫秒` : '直连不上时用', 'relay'),
+      inCar && link('Tailscale 与 Headscale 控制端',
+        `${t.control ? `自建 Headscale：${t.control}` : '官方控制端'}${t.name ? ` · 节点名 ${t.name}` : ''}${t.phase === 'on' && t.account ? ` · ${t.account}` : ''}`,
+        'account'),
+      inCar && t.phase !== 'on' && line('一次性 Auth Key 免扫码登录', '适合自建 Headscale 或无法扫码的场景（密钥一次性使用，不落盘明文）', small('用密钥登录', withKey)),
       link('使用记录', now.log[0]?.text, 'log')));
 }
 
@@ -155,28 +158,69 @@ function addKey() {
       await post('ssh/keys', text ? { text } : { github });
     } });
 }
+let tempPassPlain = null;
+function importUSBKeys() {
+  return busy(document.body, async () => {
+    const r = await post('ssh/keys/usb-scan', {});
+    const found = r.keys || [];
+    if (!found.length) {
+      toast('未在手套箱 U 盘根目录或二级目录找到 *.pub / authorized_keys 公钥文件');
+      return;
+    }
+    const ok = await sheet({
+      title: `从 U 盘发现 ${found.length} 把 SSH 公钥`,
+      ok: `一键导入全部 (${found.length})`,
+      body: [
+        h('p', '确认以下公钥属于你本人，导入后将允许使用这些私钥以 root 登录独立 SSH 端口：'),
+        list(found.map((k) => line(k.name || k.file, `${k.kind} · ${k.print} · ${k.file}`))),
+      ],
+    });
+    if (!ok) return;
+    const res = await post('ssh/keys/usb-import', { lines: found.map((k) => k.line) });
+    toast(`已从 U 盘导入 ${res.imported || found.length} 把公钥`);
+  });
+}
 function ssh() {
   const s = now.ssh, t = now.tailscale;
-  const open = s.password || s.keys.length > 0;
+  const tempActive = s.temp_password_until && s.temp_password_until > now.now;
+  if (!tempActive) tempPassPlain = null;
+  const tempMins = tempActive ? Math.max(1, Math.ceil((s.temp_password_until - now.now) / 60000)) : 0;
+  const open = s.password || tempActive || s.keys.length > 0;
   const remotePath = !s.on ? null : t.phase !== 'on' ? h('p.sub', '请先在车机上登录 Tailscale') :
     [s.free && code(`ssh root@${t.host}`), open && code(`ssh -p ${s.port} root@${t.host}`), !s.free && !open && h('p.sub', '还没有设置密码或公钥')];
   if (!inCar) return page('命令行（SSH）', null, h('p.lead', '在车机的「设置 → 远程」管理开关、密码和密钥。'),
     s.on ? list(line('Tailscale', remotePath), s.wifi && line('同一个 Wi-Fi', s.wifi_ips.length ? s.wifi_ips.map((ip) => code(`ssh -p ${s.port} root@${ip}`)) : s.trouble || (open ? '车机尚未连接 Wi-Fi' : '请先设置密码或公钥')),
     line('车机指纹', h('span.print', s.host_print || s.trouble))) : list(line('命令行已关闭')));
   return page('命令行（SSH）', toggle('打开命令行', s.on, (on) => post('ssh', { on })),
-    !s.on && h('p.lead', '开启后，同一 Tailscale 账号的设备默认可以用 root 登录，能读写整个车机。Wi-Fi 入口需要单独开启并设置密码或公钥。'),
+    !s.on && h('p.lead', '开启后，同一 Tailscale 账号的设备默认可以用 root 登录，能读写整个车机。Wi-Fi 入口需要单独开启并设置密码或公钥。独立端口 SSH 行车挂挡时也不断连。'),
     s.on && list(
       h('div.evui-item.path', { 'data-key': 'tailnet' }, h('div.evui-grow', h('strong', 'Tailscale'), remotePath)),
       line('自己的设备不用密码', '端口 22 只认同一 Tailscale 账号，可直接以 root 登录，不再弹窗确认', toggle('自己的设备不用密码', s.free, (free) => post('ssh', { free })))),
     s.on && list(
       h('div.evui-item.path', { 'data-key': 'wifi' }, h('div.evui-grow', h('strong', '在同一个 Wi-Fi 里'),
-        !s.wifi ? null : !open ? h('p.sub', '先在下面设一个密码，或者加一把密钥') : s.wifi_ips.length ? s.wifi_ips.map((ip) => code(`ssh -p ${s.port} root@${ip}`)) : h('p.sub', '车机现在没有连 Wi-Fi'),
+        !s.wifi ? null : !open ? h('p.sub', '先在下面设一个密码、生成临时救急密码或导入公钥') : s.wifi_ips.length ? s.wifi_ips.map((ip) => code(`ssh -p ${s.port} root@${ip}`)) : h('p.sub', '车机现在没有连 Wi-Fi'),
         h('p.sub', s.trouble ?? 'Tailscale 出问题时，还能走这条路')), toggle('同一个 Wi-Fi 也能连', s.wifi, (wifi) => post('ssh', { wifi })))),
     s.on && s.sessions.length > 0 && [h('h2.group', '正在连着'), list(s.sessions.map((x) => h('div.evui-item', { 'data-key': x.id }, text(x.who, `${x.doing}，${x.way === 'wifi' ? '同一个 Wi-Fi' : 'Tailscale'}，${ago(x.since)}连上`), small('断开', () => post('ssh/end', { id: x.id })))))],
-    s.on && [h('h2.group', '密码和密钥'), list(
-      line('密码', s.password ? '已经设好' : '没有设', small(s.password ? '更换' : '设置', askPassword), s.password && small('删掉', () => post('ssh', { password: '' }))),
+    s.on && [h('h2.group', '30 分钟临时救急密码与公钥保险箱'), list(
+      line('临时救急密码（30 分钟自动失效）',
+        tempActive
+          ? (tempPassPlain ? `当前临时密码：${tempPassPlain}（约 ${tempMins} 分钟后自动失效，仅内存保存不落盘）` : `临时密码有效中（剩余约 ${tempMins} 分钟，如需查看可重新生成）`)
+          : '不背长期密码，临时连接调试时一键生成，30 分钟后自动销毁',
+        small(tempActive ? '重新生成' : '生成临时密码', async () => {
+          const r = await post('ssh/temp-password', { action: 'create' });
+          tempPassPlain = r.password || null;
+          toast(tempPassPlain ? `临时密码：${tempPassPlain}（30 分钟有效）` : '已生成 30 分钟临时密码');
+        }),
+        tempActive && small('立即失效', async () => {
+          await post('ssh/temp-password', { action: 'clear' });
+          tempPassPlain = null;
+          toast('临时救急密码已失效');
+        })),
+      tempActive && tempPassPlain && h('div.evui-item', h('div.evui-grow', h('strong', '本次临时密码（仅展示一次）'), code(tempPassPlain))),
+      line('常规密码', s.password ? '已经设好' : '没有设', small(s.password ? '更换' : '设置', askPassword), s.password && small('删掉', () => post('ssh', { password: '' }))),
       s.keys.map((k) => h('div.evui-item', { 'data-key': k.id }, text(k.name, `${k.kind} 密钥，${ago(k.added)}添加`), small('删掉', async () => { if (await sheet({ title: `删掉 ${k.name}？`, body: h('p', '这把密钥将失效。删掉最后一项凭据会断开独立端口的连接。'), ok: '删掉', danger: true })) await post('ssh/keys/remove', { id: k.id }); }))),
-      link('添加密钥', null, addKey))],
+      line('从 U 盘一键导入公钥', '扫描手套箱 U 盘里的 *.pub / authorized_keys 文件，车机免打字导入', small('扫描 U 盘', importUSBKeys)),
+      link('粘贴公钥或导入 GitHub 公钥', null, addKey))],
     s.on && list(
       line('端口', `${s.port}。与 22、2222 分开，可在 Tailscale 和 Wi-Fi 使用`, small('更换', () => sheet({ title: '更换端口', ok: '保存', body: h('input.evui-input', { name: 'port', type: 'number', min: 1024, max: 65535, value: s.port, required: true }), work: (f) => post('ssh', { port: Number(f.get('port')) }) }))),
       h('div.evui-item', h('div.evui-grow', h('strong', '车机的指纹'), h('p.sub.print', s.host_print), h('p.sub', '第一次连接时，电脑上显示的应当和这里一样')))),
@@ -229,12 +273,16 @@ function devices() {
 
 function account() {
   const t = now.tailscale;
-  return page('账号', null,
+  return page('Tailscale 与 Headscale 控制端', null,
     t.on && list(line(t.account || '尚未登录', 'Tailscale 账号', small('退出', async () => { if (await sheet({ title: '退出这个账号？', body: h('p', '手机和电脑会马上连不上车，要在车里重新扫码。'), ok: '退出', danger: true })) await post('tailscale/logout'); })),
       t.phase === 'on' && line('登录到什么时候', t.expires ? `${day(t.expires)}。在 Tailscale 后台能关掉这台车的到期` : '一直有效', t.expires && small('续期', () => post('tailscale', { on: true }))),
-      t.phase === 'on' && line('车的名字', `${t.host}，手机上用它当网址`, small('更改', () => sheet({ title: '车的名字', ok: '保存', body: h('input.evui-input', { name: 'name', value: t.name, maxlength: 40, pattern: '[A-Za-z0-9]([A-Za-z0-9\\-]*[A-Za-z0-9])?', placeholder: '字母、数字和减号', autocomplete: 'off', autocapitalize: 'off', required: true }), work: (f) => post('tailscale', { name: f.get('name').toLowerCase() }) }))),
-      t.phase === 'on' && line('地址', t.ip4)),
-    list(line('自己的控制服务器', t.control ?? '用官方的。搭了 Headscale 可以填在这里', small(t.control ? '更改' : '填写', () => sheet({ title: '自己的控制服务器', ok: '保存', body: [h('p', '换了以后要重新登录。空着就用官方的。'), h('input.evui-input', { name: 'control', type: 'url', value: t.control ?? '', placeholder: 'https://', autocomplete: 'off' }), null], work: (f) => post('tailscale', { control: f.get('control').trim() || null }) })))),
+      line('车辆节点名称（--hostname）', t.host ? `${t.host}，手机上用它当网址` : (t.name || 'tesla'), small('更改', () => sheet({ title: '车辆节点名称', ok: '保存', body: h('input.evui-input', { name: 'name', value: t.name, maxlength: 40, pattern: '[A-Za-z0-9]([A-Za-z0-9\\-]*[A-Za-z0-9])?', placeholder: '字母、数字和减号', autocomplete: 'off', autocapitalize: 'off', required: true }), work: (f) => post('tailscale', { name: f.get('name').toLowerCase() }) }))),
+      t.phase === 'on' && line('虚拟内网 IPv4', t.ip4)),
+    list(
+      line('自定义控制服务器（支持自建 Headscale）', t.control ?? '当前使用官方 Tailscale；留空即官方，填写自建 Headscale URL 即可直连私有控制端',
+        small(t.control ? '更改' : '填写', () => sheet({ title: '自定义控制服务器（Headscale）', ok: '保存并重连', body: [h('p', '切换控制服务器会自动隔离机器密钥并重新登录。留空恢复官方。'), h('input.evui-input', { name: 'control', type: 'url', value: t.control ?? '', placeholder: 'https://hs.example.com', autocomplete: 'off' }), null], work: (f) => post('tailscale', { control: f.get('control').trim() || null }) })),
+        t.control && small('恢复官方', () => post('tailscale', { control: null }))),
+      line('一次性 Auth Key 免扫码授权', '在官方或自建 Headscale 生成的 Pre-Auth Key，一次性使用不落盘明文', small('用密钥登录', withKey))),
     list(line('用 Tailscale 远程连接', '关闭后，独立的 Wi-Fi 命令行仍可使用', toggle('用 Tailscale 远程连接', t.on, (on) => post('tailscale', { on })))));
 }
 

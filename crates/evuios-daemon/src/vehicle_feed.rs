@@ -163,6 +163,7 @@ fn telemetry_line(s: &Snapshot, ctx: &OsFeedContext) -> String {
             "day_mode": s.day_mode,
             "ui_popup": s.ui_popup,
             "driver_alert": s.driver_alert,
+            "driver_alert_mask": s.driver_alert_mask,
             "gps": s.gps,
             "cabin": s.cabin,
             "os_overlay": ctx.os_overlay,
@@ -481,6 +482,7 @@ mod tests {
             "display_on": true,
             "ui_popup": true,
             "driver_alert": true,
+            "driver_alert_mask": 0x21u32,
             "cabin": {
                 "camera_on_the_left": true,
                 "left_turn_signal": true,
@@ -509,6 +511,7 @@ mod tests {
         assert_eq!(got["soc_percent"], 70);
         assert_eq!(got["ui_popup"], true);
         assert_eq!(got["driver_alert"], true);
+        assert_eq!(got["driver_alert_mask"], 0x21);
         assert_eq!(got["cabin"]["camera_on_the_left"], true);
         assert_eq!(got["cabin"]["left_turn_signal"], true);
         assert_eq!(got["cabin"]["cruise_set_kph"], 80);

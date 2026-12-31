@@ -15,4 +15,8 @@ pub mod table;
 pub use dbus::fake;
 pub use ledger::{Ledger, LedgerEntry, WRITABLE_SIGNALS};
 pub use service::{COMMAND_TIMEOUT, Hello, Outcome, RawCatalogEntry, RawReading, RawWriteOutcome, VehicleService};
-pub use snapshot::{CabinFeed, Gear, GpsFix, STALE_AFTER, Snapshot};
+pub use snapshot::{
+    ALERT_CRITICAL_MASK, ALERT_DISTRACTION, ALERT_DROWSINESS, ALERT_FCW, ALERT_HANDS_ON,
+    ALERT_IMAGE, ALERT_PARK_ASSIST, ALERT_TAKEOVER, ALERT_TAKEOVER_NOW, CabinFeed, Gear, GpsFix,
+    STALE_AFTER, Snapshot,
+};

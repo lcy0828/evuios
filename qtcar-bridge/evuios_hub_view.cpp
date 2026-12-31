@@ -18,6 +18,7 @@
 #include "car_table.gen.hpp"
 #include "load_guard.hpp"
 #include "qt4_abi.hpp"
+#include "qtcar_hooks.hpp"
 
 #include <cerrno>
 #include <cmath>
@@ -470,6 +471,9 @@ protected:
             steady_ = true;
             LoadGuard{}.note(0, waiting_);
         }
+        if ((tick_count_++ & 3U) == 0U) {
+            hooks_.poll_flags(is_flashing_busy());
+        }
         sync_tick();
         drain_daemon_commands();
     }
@@ -557,6 +561,10 @@ private:
         dv_alert_img_ = lookup_alert_dv("GUI_showingAlertImageContextMessage");
         dv_ap_takeover_ = lookup_alert_dv("GUI_autopilotNotificationTakeover");
         dv_center_takeover_ = lookup_alert_dv("GUI_centerDisplayTakeOverNow");
+
+        // Software update flashing interlocks (ensures deep OTA UI hooks yield during real installs).
+        dv_sw_installing_ = lookup_dv("GUI_softwareUpdateInProgress");
+        dv_sw_gw_installing_ = lookup_dv("GUI_softwareUpdateGatewayInProgress");
     }
 
     static QObject* verified_stw_btn(SteeringWheelControlsManager* stw, size_t off) noexcept {
@@ -705,21 +713,23 @@ private:
         invoke_stw_volume_mode_changed(stw);
     }
 
-    bool detect_driver_alert() const noexcept {
-        if (read_dv_truth(dv_park_assist_) == 1 ||
-            read_dv_truth(dv_park_ap_) == 1 ||
-            read_dv_truth(dv_alert_img_) == 1 ||
-            read_dv_truth(dv_ap_takeover_) == 1 ||
-            read_dv_truth(dv_center_takeover_) == 1) {
-            return true;
-        }
-        const int fcw = parse_dv_int(dv_fcw_, 0);
-        if (fcw >= 1 && fcw <= 12) return true;
+    bool is_flashing_busy() const noexcept {
+        return read_dv_truth(dv_sw_installing_) == 1 || read_dv_truth(dv_sw_gw_installing_) == 1;
+    }
+
+    uint32_t detect_driver_alert_mask() const noexcept {
+        uint32_t mask = 0;
+        if (read_dv_truth(dv_park_assist_) == 1 || read_dv_truth(dv_park_ap_) == 1) mask |= (1u << 0);
+        if (read_dv_truth(dv_alert_img_) == 1) mask |= (1u << 1);
+        if (read_dv_truth(dv_ap_takeover_) == 1) mask |= (1u << 2);
+        if (read_dv_truth(dv_center_takeover_) == 1) mask |= (1u << 3);
         const int hands = parse_dv_int(dv_hands_on_, 0);
-        if ((hands >= 3 && hands <= 7) || hands == 9 || hands == 10) return true;
-        if (parse_dv_int(dv_addw_, 0) == 2 && read_dv_truth(dv_addw_en_) != 0) return true;
-        if (parse_dv_int(dv_ddaw_, 0) == 1 && read_dv_truth(dv_ddaw_en_) != 0) return true;
-        return is_visual_fcw_active();
+        if ((hands >= 3 && hands <= 7) || hands == 9 || hands == 10) mask |= (1u << 4);
+        const int fcw = parse_dv_int(dv_fcw_, 0);
+        if ((fcw >= 1 && fcw <= 12) || is_visual_fcw_active()) mask |= (1u << 5);
+        if (parse_dv_int(dv_addw_, 0) == 2 && read_dv_truth(dv_addw_en_) != 0) mask |= (1u << 6);
+        if (parse_dv_int(dv_ddaw_, 0) == 1 && read_dv_truth(dv_ddaw_en_) != 0) mask |= (1u << 7);
+        return mask;
     }
 
     void restore_voice_native() noexcept {
@@ -861,7 +871,8 @@ private:
 
         const GpsSample gps = sample_gps();
         const bool ui_popup = detect_ui_popup(root);
-        const bool driver_alert = detect_driver_alert();
+        const uint32_t driver_alert_mask = detect_driver_alert_mask();
+        const bool driver_alert = driver_alert_mask != 0;
         sync_prompt_volume();
 
         const double raw_lat = (gps.valid ? gps.lat : parse_dv_double(reads_[kLatitude], 0.0)) * 1000000.0;
@@ -893,10 +904,11 @@ private:
             line, sizeof(line),
             "{\"type\":\"telemetry\",\"gear\":\"%s\",\"speed_kph\":%s,\"battery_soc_percent\":%s,"
             "\"day_mode\":%s,\"display_on\":%s,\"display_off_seconds\":%lld,"
-            "\"vin\":\"%s\",\"lat_e6\":%lld,\"lon_e6\":%lld,\"ui_popup\":%s,\"driver_alert\":%s,\"gps\":%s}\n",
+            "\"vin\":\"%s\",\"lat_e6\":%lld,\"lon_e6\":%lld,\"ui_popup\":%s,\"driver_alert\":%s,\"driver_alert_mask\":%u,\"gps\":%s}\n",
             gear, speed_txt, soc_txt, json_truth(read_dv_truth(reads_[kDayMode])), json_truth(display),
             static_cast<long long>(off_secs),
-            vin_, lat_e6, lon_e6, ui_popup ? "true" : "false", driver_alert ? "true" : "false", gps_json
+            vin_, lat_e6, lon_e6, ui_popup ? "true" : "false", driver_alert ? "true" : "false",
+            static_cast<unsigned>(driver_alert_mask), gps_json
         );
         if (n > 0 && size_t(n) < sizeof(line)) {
             send_line(line, size_t(n));
@@ -1077,6 +1089,13 @@ private:
             apply_ui_tweak(view_name, hidden);
         } else if (std::strcmp(cmd, "ui_tweak_reset") == 0) {
             restore_all_ui_tweaks();
+        } else if (std::strcmp(cmd, "hook_state") == 0) {
+            bool geo = false;
+            bool ota_ui = false;
+            const bool has_geo = extract_json_bool(json, "service_geofence", geo);
+            const bool has_ota = extract_json_bool(json, "ota_ui_suppress", ota_ui);
+            if (has_geo) hooks_.sync_geofence(geo);
+            if (has_ota) hooks_.sync_ota_ui(ota_ui, is_flashing_busy());
         }
     }
 
@@ -1298,6 +1317,10 @@ private:
     DataValue* dv_alert_img_ = nullptr;
     DataValue* dv_ap_takeover_ = nullptr;
     DataValue* dv_center_takeover_ = nullptr;
+    DataValue* dv_sw_installing_ = nullptr;
+    DataValue* dv_sw_gw_installing_ = nullptr;
+    QtCarHookController hooks_;
+    uint32_t tick_count_ = 0;
     QObject* voice_btn_ = nullptr;
     bool voice_capture_active_ = false;
     bool voice_hold_detached_ = false;

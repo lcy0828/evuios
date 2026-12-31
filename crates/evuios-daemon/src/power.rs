@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use evuios_api::rules::how_long;
 use evuios_api::{ApiError, ErrorCode};
-use evuios_policy::power::{BLIND_S, LOW_BATTERY_PERCENT, MAX_KEEP_AWAKE_S};
-use evuios_policy::{EndReason, PowerInput, PowerState, power_state};
+use evuios_policy::power::{BLIND_S, CONTINUOUS_UNTIL, MAX_KEEP_AWAKE_S, power_state_with_min_soc};
+use evuios_policy::{EndReason, PowerInput, PowerState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -104,13 +104,36 @@ pub fn load(store_root: &Path) -> Option<KeepAwake> {
     evuios_store::load_json(&store_root.join(FILE)).value()
 }
 
+pub fn min_soc(core: &Core) -> u8 {
+    core.settings.read(|s| s.keep_awake_min_soc.clamp(15, 50))
+}
+
+pub fn is_continuous(k: &KeepAwake) -> bool {
+    k.until == CONTINUOUS_UNTIL
+}
+
 /// How long it may be, and whether that is because the battery level is not known.
 pub fn allowed(core: &Core, minutes: &Value) -> Result<(u64, bool), ApiError> {
+    let cutoff = min_soc(core);
+    let wants_continuous = minutes.as_str() == Some("continuous");
+    if wants_continuous {
+        return match battery(core) {
+            Some(p) if p <= cutoff => Err(ApiError::new(
+                ErrorCode::VehicleRejected,
+                format!("电量只剩 {p}%，高于 {cutoff}% 时才能开启持续保持唤醒"),
+            )),
+            Some(_) => Ok((0, false)),
+            None => Err(ApiError::new(
+                ErrorCode::VehicleRejected,
+                "当前读不到车辆电量，无法开启“持续”模式；请选择 30 分钟或 1 小时定时档位",
+            )),
+        };
+    }
     let most = MAX_KEEP_AWAKE_S / 60;
-    let minutes = minutes.as_u64().filter(|m| (1..=most).contains(m)).ok_or_else(|| ApiError::invalid(format!("minutes 应为 1 到 {most}（{}），或 0", how_long(most * 60))))?;
+    let minutes = minutes.as_u64().filter(|m| (1..=most).contains(m)).ok_or_else(|| ApiError::invalid(format!("minutes 应为 1 到 {most}（{}）、0，或 continuous", how_long(most * 60))))?;
     match battery(core) {
-        Some(p) if p <= LOW_BATTERY_PERCENT => {
-            Err(ApiError::new(ErrorCode::VehicleRejected, format!("电量只剩 {p}%，高于 {LOW_BATTERY_PERCENT}% 时才能保持唤醒")))
+        Some(p) if p <= cutoff => {
+            Err(ApiError::new(ErrorCode::VehicleRejected, format!("电量只剩 {p}%，高于 {cutoff}% 时才能保持唤醒")))
         }
         Some(_) => Ok((minutes, false)),
         None => Ok((minutes.min(BLIND_S / 60), minutes > BLIND_S / 60)),
@@ -126,11 +149,13 @@ pub fn battery(core: &Core) -> Option<u8> {
 pub async fn keep_awake(core: &Arc<Core>, app_id: &str, minutes: &Value) -> Result<Value, ApiError> {
     if *minutes == 0 {
         core.end_keep_awake();
-        return Ok(json!({"until": null}));
+        return Ok(json!({"until": null, "continuous": false}));
     }
+    let wants_continuous = minutes.as_str() == Some("continuous");
     let (minutes, _) = allowed(core, minutes)?;
     let since = core.now();
-    let k = KeepAwake { app_id: app_id.into(), since, until: since + minutes * 60 };
+    let until = if wants_continuous { CONTINUOUS_UNTIL } else { since + minutes * 60 };
+    let k = KeepAwake { app_id: app_id.into(), since, until };
     let before = core.awake.set(Some(k.clone()));
     let awake = core.awake.clone();
     let told = tokio::task::spawn_blocking(move || awake.tell()).await.unwrap_or_else(|e| Err(e.to_string()));
@@ -138,9 +163,14 @@ pub async fn keep_awake(core: &Arc<Core>, app_id: &str, minutes: &Value) -> Resu
     if told.is_err() && core.awake.get().as_ref() == Some(&k) {
         core.awake.set(before);
     }
+    core.statusbar.notify();
     core.bus.send(To::System, "state.changed", json!({}));
     told.map_err(|why| ApiError::new(ErrorCode::VehicleRejected, why))?;
-    Ok(json!({"until": rfc3339(k.until)}))
+    Ok(json!({
+        "until": (!wants_continuous).then(|| rfc3339(k.until)),
+        "continuous": wants_continuous,
+        "min_soc": min_soc(core),
+    }))
 }
 
 /// Asks the car again, and says so when that is no use.
@@ -184,16 +214,17 @@ pub fn step(core: &Arc<Core>) {
         keep_awake_s: keep.as_ref().map(|k| (k.since, k.until)),
         now_s: now,
     };
-    let state = power_state(&input);
+    let cutoff = min_soc(core);
+    let state = power_state_with_min_soc(&input, cutoff);
     if let (PowerState::EndKeepAwake(why), Some(k)) = (state, &keep) {
         core.end_keep_awake();
         let text = match why {
             EndReason::TimeIsUp => None,
-            EndReason::LowBattery => Some("电量偏低，已停止保持唤醒"),
-            EndReason::BatteryUnknown => Some("超过 1 小时读不到电量，已停止保持唤醒"),
+            EndReason::LowBattery => Some(format!("电量偏低（已降至 {cutoff}% 以下），已自动停止保持唤醒")),
+            EndReason::BatteryUnknown => Some("超过 1 小时读不到电量，已停止保持唤醒".into()),
         };
         if let Some(t) = text {
-            notices::show(core, &k.app_id, "keep-awake-ended", t, "warning");
+            notices::show(core, &k.app_id, "keep-awake-ended", &t, "warning");
         }
     }
     if let (PowerState::Running | PowerState::KeptAwake, Some(k)) = (state, keep)

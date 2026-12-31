@@ -813,11 +813,17 @@ const views = {
       const held = o.updates_held;
       const otaLive = s.ota_live || {};
       const cache = s.ota_cache || {};
+      const guard = s.ota_guard || {};
+      const flashingBusy = !!(otaLive.flashing || guard.flashing_busy || cache.installing);
       const doRestart = async (target, title, body, caution, danger = false) => {
         if (!(await ask({ title, body: h('p', {}, body), caution, ok: '继续', style: danger ? 'danger' : 'primary' }))) return;
         if (target === 'reboot' && !(await ask({ title: '最后确认：执行整机重启？', body: h('p', {}, '请再次确认车辆已挂入 P 挡停稳。'), caution: '整机重启完成后，需重新手动启动 EvuiOS。', ok: '立即重启', style: 'danger' }))) return;
         const r = await Sys.call('system.restart', { target, confirmed: true });
         toast(r.message || '已发送重启请求');
+      };
+      const setOtaCfg = async (patch) => {
+        const r = await Sys.call('ota.configure', patch);
+        toast(r.message || 'OTA 防护策略已更新');
       };
       const OTA_STATE_ZH = {
         Downloading: '正在下载',
@@ -838,44 +844,92 @@ const views = {
       const otaRawState = otaLive.state || otaLive.status;
       const otaStateText = otaRawState ? (OTA_STATE_ZH[otaRawState] || otaRawState) : null;
       const otaSummary = otaLive.available
-        ? [otaLive.target_version && `目标版本 ${otaLive.target_version}`, otaStateText, otaLive.scheduled && '已预约安装', otaLive.flashing && '正在刷写中'].filter(Boolean).join(' · ') || '当前无待装更新'
+        ? [otaLive.target_version && `目标版本 ${otaLive.target_version}`, otaStateText, otaLive.scheduled && '已预约安装', flashingBusy && '正在刷写中'].filter(Boolean).join(' · ') || '当前无待装更新'
         : '未连接车机总线或暂无 OTA 队列信息';
+      const mapsGamesBytes = (cache.maps_bytes || 0) + (cache.games_bytes || 0);
+      const svText = `zen:${guard.sv_zen_updater || '--'} · envoy:${guard.sv_updater_envoy || '--'} · gadget:${guard.sv_gadget_updater || '--'}`;
       return [
         ...topHeader,
-        section('原车 OTA 升级状态与暂存',
+        section('原车 OTA 状态与四层零根分区防护',
           h('div', { class: 'evui-card evui-stack', style: 'gap:10px' },
             h('div', { class: 'evui-row evui-wrap' },
               h('div', { class: 'evui-grow' },
                 h('strong', {}, otaLive.target_version ? `排队版本：${otaLive.target_version}` : '原车系统升级状态'),
                 h('div', { class: 'evui-small evui-muted', style: 'margin-top:3px' }, otaSummary)),
-              otaLive.flashing && h('span', { class: 'evui-tag evui-tag-danger' }, '正在刷写 · 禁止清理'),
+              flashingBusy
+                ? h('span', { class: 'evui-tag evui-tag-danger' }, `正在刷写 · 已锁定保护${guard.flashing_reason ? ` (${guard.flashing_reason})` : ''}`)
+                : h('span', { class: 'evui-tag evui-tag-ok' }, '✓ 非刷写阶段 · 安全就绪'),
               otaLive.download_progress != null && h('span', { class: 'evui-tag evui-num' }, `下载 ${otaLive.download_progress}%`)),
             otaLive.download_progress != null && h('div', { class: 'ota-prog' }, h('i', { style: `width:${otaLive.download_progress}%` })),
-            cache.supported && h('div', { class: 'evui-row evui-wrap evui-small evui-muted', style: 'gap:16px' },
-              h('span', { class: 'evui-num' }, `固件暂存：${fmtBytes(cache.firmware_bytes)}`),
-              h('span', { class: 'evui-num' }, `地图暂存：${fmtBytes(cache.maps_bytes)}`),
-              h('span', { class: 'evui-num' }, `游戏暂存：${fmtBytes(cache.games_bytes)}`))),
+            h('div', { class: 'evui-row evui-wrap evui-small evui-muted', style: 'gap:14px' },
+              cache.supported && h('span', { class: 'evui-num' }, `固件暂存：${fmtBytes(cache.firmware_bytes)}`),
+              cache.supported && h('span', { class: 'evui-num' }, `地图/游戏暂存：${fmtBytes(mapsGamesBytes)}`),
+              h('span', { class: 'evui-num' }, `UID 防火墙：${guard.fw_rules_active ? '拦截中' : '默认放行'}`),
+              h('span', { class: 'evui-num' }, `va.tesla.cn：${guard.hosts_blocked ? '已屏蔽' : '默认'}`),
+              h('span', { class: 'evui-num' }, `云端强启防护：${guard.reboot_guard_active ? '生效中' : (guard.block_firmware && guard.block_cloud_reboot ? '已就绪' : '关闭')}`)),
+            h('div', { class: 'evui-small evui-muted evui-num' }, `更新守护状态：${svText}`)),
           list(
-            held.by ? item('系统升级已暂缓', `由“${held.by}”设置`, button('恢复升级', () => Sys.call('ota.hold', { on: false })))
-              : (held.on || held.possible)
-                ? item('暂缓系统升级', '打开后车机先不接收升级，安全更新也会错过。建议只短期使用', toggle(held.on, (on) => Sys.call('ota.hold', { on }), '暂缓系统升级'))
-                : item('暂缓系统升级', held.reason || '当前车机不支持独立暂缓系统升级', h('span', { class: 'evui-tag' }, '不可用')),
-            item('清理未安装的升级缓存',
+            held.by
+              ? item('系统升级已暂缓', `由“${held.by}”设置`, button('恢复升级', () => Sys.call('ota.hold', { on: false })))
+              : item('阻断系统固件 OTA 拉取',
+                  '三层零根分区拦截：挂起 zen-updater/updater-envoy + UID 防火墙精确放行车内 192.168.90.0/22 + 屏蔽 va.tesla.cn + 取消夜间 Wi-Fi 预约唤醒，不触发故障码',
+                  toggle(!!guard.block_firmware, (on) => setOtaCfg({ block_firmware: on }), '阻断系统固件 OTA 拉取')),
+            item('拦截云端强制重启任务（PROC_ICE_X_REBOOT）',
+              '通过 XPin 例外 + bind-mount 空退替换 Odin 强制重启任务，防止云端绕过设置强制重启刷写（随 OTA 阻断生效，关闭即恢复）',
+              toggle(guard.block_cloud_reboot !== false, (on) => setOtaCfg({ block_cloud_reboot: on }), '拦截云端强制重启任务')),
+            item('同时暂停导航地图与游戏包更新',
+              '默认关闭，以便仅冻结车机系统固件时仍可正常接收导航地图更新；开启后额外挂起并阻断 gadget-updater 外网拉取',
+              toggle(!!guard.block_maps_games, (on) => setOtaCfg({ block_maps_games: on }), '同时暂停导航地图与游戏包更新')),
+            item('启动时自动清理残留半成品固件包',
+              '开启 OTA 阻断期间，每次启动或唤醒处于 P 挡且非刷写态时，自动清理未下完的 .download* 与 zen-updater 分段暂存',
+              toggle(!!guard.auto_clean_on_boot, (on) => setOtaCfg({ auto_clean_on_boot: on }), '启动时自动清理残留半成品固件包')),
+            item('安全清理已下载的 OTA 安装包（并消黄钟）',
               !cache.supported ? (cache.reason || '未发现可清理的升级缓存目录')
-                : cache.installing ? (cache.reason || '车机正在刷写升级，禁止清理')
-                  : cache.files > 0 ? `可清理约 ${fmtBytes(cache.firmware_bytes)}（${cache.files} 个文件），需挂入 P 挡` : '当前没有待清理的固件暂存文件',
-              cache.supported && !cache.installing
-                ? button('清理缓存', async () => {
-                    if (!(await ask({
-                      title: '清理未安装的升级缓存？',
-                      body: h('p', {}, `将删除车机暂存目录中未安装的升级包${cache.files > 0 ? `（约 ${fmtBytes(cache.firmware_bytes)}，共 ${cache.files} 个文件）` : ''}。请确认车辆已挂入 P 挡且未在刷写系统。`),
-                      ok: '确认清理',
-                      style: 'danger',
-                    }))) return;
-                    toast((await Sys.call('system.extra', { key: 'clean_ota_cache', on: true })).message);
+                : flashingBusy ? (cache.reason || '车机正在刷写升级，禁止清理')
+                  : (cache.files > 0 || mapsGamesBytes > 0)
+                    ? `固件暂存 ${fmtBytes(cache.firmware_bytes)}（${cache.files} 个文件），地图/游戏 ${fmtBytes(mapsGamesBytes)}；清理后自动执行 update-progress reset 消除顶栏更新黄钟`
+                    : '暂存目录当前为空，点击仍可重置原车顶栏更新黄钟提示',
+              cache.supported && !flashingBusy
+                ? button('安全清理', async () => {
+                    let includeMaps = false;
+                    const body = h('div', { class: 'evui-stack', style: 'gap:10px' },
+                      h('p', {}, `已通过刷写态联锁核验（当前非刷写中）。将清空 /var/spool/zen-updater 与分段暂存（固件约 ${fmtBytes(cache.firmware_bytes)}），并执行 update-progress reset 消除顶栏黄钟提示。绝不触碰根分区与 EvuiOS 数据。`),
+                      mapsGamesBytes > 0 && h('label', { class: 'evui-row', style: 'gap:8px;cursor:pointer' },
+                        h('input', { type: 'checkbox', onchange: (e) => { includeMaps = !!e.target.checked; } }),
+                        h('span', {}, `同时清理未安装的导航地图与游戏暂存包（${fmtBytes(mapsGamesBytes)}）`)));
+                    if (!(await ask({ title: '确认安全清理已下载的 OTA 安装包？', body, ok: '确认安全清理', style: 'danger' }))) return;
+                    const r = await Sys.call('ota.clean', { scope: includeMaps ? 'all' : 'firmware' });
+                    toast(r.message || '清理完成');
                   })
-                : h('span', { class: 'evui-tag' }, cache.installing ? '刷写中' : '不可用')))),
-        SYS.in_car && s.restart && section('重启控制', list(
+                : h('span', { class: 'evui-tag' }, flashingBusy ? '刷写中锁定' : '不可用')))),
+        SYS.in_car && s.restart && section('系统维护与急救', list(
+          item('一键清理着色器与浏览器缓存', '清理 Mesa 着色器缓存、原车浏览器缓存与超大日志，释放空间且不影响设置与应用数据',
+            button('立即清理', async () => {
+              const r = await Sys.call('system.rescue', { action: 'clean_cache' });
+              toast(r.message || '清理完成');
+            })),
+          item('重启原车 OTA 更新器', '当原车软件页卡住或更新状态异常时调用原厂 emit-restart-updater 修复（需未开启 OTA 拦截且挂 P 挡）',
+            button('重启更新器', async () => {
+              if (!(await ask({ title: '重启原车 OTA 更新服务？', body: h('p', {}, '将重启特斯拉软件更新守护进程，请确认车辆处于 P 挡且未正在刷写。'), ok: '立即重启' }))) return;
+              const r = await Sys.call('system.rescue', { action: 'restart_updater' });
+              toast(r.message || '已重启 OTA 更新器');
+            })),
+          item('重载车机网络服务栈（ConnMan）', '解决偶发 Wi-Fi 无法连接或热点异常，执行后车机网络与远程连接会短暂断开数秒（需挂 P 挡）',
+            button('重载网络栈', async () => {
+              if (!(await ask({ title: '重载车机网络服务栈？', body: h('p', {}, '将执行 sv restart connman，Wi-Fi 与远程会话会中断数秒后自动恢复。请确认已挂入 P 挡。'), ok: '确认重载', style: 'danger' }))) return;
+              const r = await Sys.call('system.rescue', { action: 'reload_network' });
+              toast(r.message || '已发送重载指令');
+            })),
+          s.ssh_override && item('原厂 22 端口行车不断连（/var/etc/override-ssh）',
+            s.ssh_override.supported
+              ? '管理特斯拉原厂 /var/etc/override-ssh 标志位，解决挂 D/R 挡后直连原厂 22 端口 SSH 被踢下线（关闭即删除恢复原厂，随重启持久化）'
+              : (s.ssh_override.reason || '非实车环境暂不可用'),
+            s.ssh_override.supported
+              ? toggle(!!s.ssh_override.active, async (on) => {
+                  const r = await Sys.call('system.ssh_override', { enabled: on });
+                  toast(r.message || (on ? '已开启行车不断连' : '已恢复原厂策略'));
+                }, '原厂 22 端口行车不断连')
+              : h('span', { class: 'evui-tag' }, '不可用')),
           item('重启 EvuiOS 服务', '仅重启 EvuiOS 后台服务，不影响原车界面与行驶', button('重启服务', () => doRestart('evuios', '重启 EvuiOS 服务？', '页面连接会短暂中断几秒并自动恢复。', null))),
           item('软重载原车界面', s.restart.ui_reload ? '仅重启原车中控界面，EvuiOS 后台继续保留，需挂入 P 挡' : s.restart.ui_reload_reason,
             s.restart.ui_reload ? button('软重载', () => doRestart('ui', '软重载原车界面？', '中控屏会短暂黑屏后重新加载原车界面，请确认已停稳并挂入 P 挡。', '切勿在行驶中执行。', true), 'evui-btn-danger') : h('span', { class: 'evui-tag' }, '不可用')),
@@ -890,11 +944,36 @@ const views = {
       ...buildModesBlock(mv),
       section('锁车防休眠与快捷工具', list(
         o.keep_awake
-          ? item(`${o.keep_awake.app_name} 正在保持唤醒`, `到 ${until(o.keep_awake.until)}`, button('结束', () => Sys.call('power.end_keep_awake')))
+          ? item(`${o.keep_awake.app_name} 正在保持唤醒`,
+              o.keep_awake.continuous
+                ? `持续保活中（电量降至 ${o.keep_awake_min_soc || 20}% 自动停；关闭后将在当前 20 分钟续签窗口结束时休眠）`
+                : `到 ${until(o.keep_awake.until)}（每 20 分钟分段续签，电量降至 ${o.keep_awake_min_soc || 20}% 自动停）`,
+              button('结束', () => Sys.call('power.end_keep_awake')))
           : o.features['power.keep_awake'].available
-            ? item('锁车后保持唤醒', o.battery_known ? '期间会持续耗电，到时间或电量降到 20% 自动结束' : '现在读不到电量，一次最多 1 小时。到时间自动结束',
-              h('div', { class: 'evui-row' }, (o.battery_known ? [60, 240, 1440] : [60]).map((m) => button(m < 1440 ? `${m / 60} 小时` : '1 天', () => Sys.call('power.keep_awake', { minutes: m })))))
+            ? item('锁车后保持唤醒（5 档）',
+                o.battery_known
+                  ? `采用每 20 分钟分段续签防亏电，到时间或电量降至 ${o.keep_awake_min_soc || 20}% 自动停止`
+                  : '当前读不到车辆电量，定时档位最多 1 小时；读到电量后可开启“持续”档',
+                h('div', { class: 'evui-row evui-wrap', style: 'gap:6px' },
+                  (o.battery_known
+                    ? [[30, '30 分钟'], [60, '1 小时'], [120, '2 小时'], ['continuous', '持续']]
+                    : [[30, '30 分钟'], [60, '1 小时']]
+                  ).map(([val, lbl]) => button(lbl, () =>
+                    Sys.call('power.keep_awake', val === 'continuous' ? { continuous: true } : { minutes: val })))))
             : item('锁车后保持唤醒', '当前车机未提供防休眠程序', h('span', { class: 'evui-tag' }, '不可用')),
+        o.features['power.keep_awake'].available && item('保活低电量自动保护线',
+          '电量低于此值时立即自动终止锁车保持唤醒，防止车辆亏电趴窝',
+          h('div', { class: 'evui-row', style: 'gap:6px' }, [15, 20, 30].map((soc) =>
+            button(`${soc}%`, () => Sys.call('power.keep_awake', { min_soc: soc }),
+              (o.keep_awake_min_soc || 20) === soc ? 'evui-btn-primary' : '')))),
+        s.service_geofence && item('解除原厂菜单「服务模式地理围栏」（中国区）',
+          s.service_geofence.native_plugin
+            ? '通过零根分区 ELF GOT 内存挂钩解除中国区服务模式地理围栏，在任意地点均可在原车「软件」页直接进入服务模式；关闭或恢复原厂即无痕卸载'
+            : '已预留内存挂钩标志；待车机加载 libEvuiOsHubView.so 桥接组件后自动生效，不改动任何原车只读系统文件',
+          toggle(!!s.service_geofence.enabled, async (on) => {
+            const r = await Sys.call('system.geofence', { enabled: on });
+            toast(r.message || (on ? '已解除服务模式地理围栏' : '已恢复原厂限制'));
+          }, '解除服务模式地理围栏')),
         item('中控全屏截图',
           lastShot ? `最近截图：${lastShot.saved_path}（${lastShot.size_kb} KB）` : '保存无损 PNG 截图，优先写入 U 盘（EvuiOS_Screenshots 目录），未插 U 盘时存在车机本地',
           button('立即截屏', async () => {
@@ -1430,8 +1509,31 @@ const views = {
           await on('app.roll_back');
           toast(`已退回到 ${a.previous}`);
         })),
-        item('占用', [`程序 ${mb(a.program_bytes)}`, `数据 ${mb(a.data_bytes)}`, a.memory_bytes != null && `内存 ${mb(a.memory_bytes)}`].filter(Boolean).join(' · ')),
-        item('运行日志', '出问题时可以看这里', button('查看', () => logs(id, a.name))),
+        (a.plugin || a.native || a.module) && item('后台服务', '立即重启该应用的后台守护进程或插件（保留所有配置与数据）',
+          button('重启服务', async () => {
+            const r = await on('app.restart');
+            toast(r.message || '已重启后台服务');
+            setTimeout(draw, 500);
+          })),
+        item('占用', [`程序 ${mb(a.program_bytes)}`, `数据 ${mb(a.data_bytes)}`, a.memory_bytes != null && `内存 ${mb(a.memory_bytes)}`].filter(Boolean).join(' · '),
+          button('清空应用数据', async () => {
+            if (!(await ask({
+              title: `清空“${a.name}”的应用数据？`,
+              body: h('p', {}, `将清空该应用保存的数据与配置（约 ${mb(a.data_bytes)}），安装包与已授权限保留并自动重启服务。`),
+              ok: '确认清空数据',
+              style: 'danger',
+            }))) return;
+            const r = await on('app.data.clear');
+            toast(r.message || '应用数据已清空');
+            draw();
+          })),
+        item('实时运行日志', '支持自动刷新查看输出，或一键清空内存日志缓冲区',
+          h('div', { class: 'evui-row', style: 'gap:8px' },
+            button('查看日志', () => logs(id, a.name)),
+            button('清空日志', async () => {
+              await on('app.logs.clear');
+              toast('已清空运行日志');
+            }))),
         a.removable ? item('卸载', '数据会保留 30 天，重新安装后可以继续使用', button('卸载', () => uninstall(a), 'evui-btn-danger'))
           : item('不能卸载', '它是 EvuiOS 的一部分。不想让它在后台运行，可以在上面关掉'))),
       h('p', { class: 'evui-small evui-muted evui-text' }, `${id} · 发布者公钥 ${a.publisher_key}`),
@@ -1784,21 +1886,37 @@ const views = {
           (res.processes || []).length > 0 && list(...res.processes.map((pr) =>
             item(`服务进程：${pr.name}`, `PID ${pr.pid}`, h('span', { class: 'evui-num evui-muted' }, pr.rss_mb ? `${pr.rss_mb} MB` : '运行中')))))));
 
+    const tel = o.telemetry || {};
     return [
-      section('EvuiOS 系统', list(
+      section('EvuiOS 平台热自升级与回退', list(
         item(
-          [`EvuiOS ${p.version}`, ' ', h('span', { class: 'evui-tag evui-tag-success' }, upInfo ? `可升级 ${upInfo.version}` : '当前最新')],
-          p.busy ?? (p.firmware ? `原车系统 ${p.firmware} · 车机适配正常` : '本地独立运行 · 离线数据安全隔离'),
+          [`EvuiOS ${p.version}`, ' ', h('span', { class: 'evui-tag evui-tag-success' }, upInfo ? `可热升级 ${upInfo.version}` : '当前最新')],
+          p.busy ?? (p.firmware ? `原车系统 ${p.firmware} · 支持 --self-test 预检与 5 秒看门狗自动回滚 · 自建主源优先 + CF 优选回退` : '本地独立运行 · 支持 --self-test 预检与 5 秒看门狗自动回滚'),
           p.possible && !p.busy && !upInfo && button('检查更新', async () => {
             const { sources } = await Sys.call('store.sync');
             const after = await Sys.call('platform.view');
             const ota = sources.filter((s) => s.official && !s.url.startsWith('file:'));
-            toast(after.update ? `找到新版本 ${after.update.version}` : !ota.length ? '还没有添加提供 EvuiOS 更新的官方软件源' : ota.some((s) => s.error) ? '系统更新源刷新失败，请检查网络或查看软件源' : '已经是最新版本');
+            toast(after.update ? `找到新版本 ${after.update.version}，点击下方即可 2 秒热自升级` : !ota.length ? '还没有添加提供 EvuiOS 更新的官方软件源' : ota.some((s) => s.error) ? '系统更新源刷新失败，已尝试主源与 CF 优选回退，请检查网络' : '已经是最新版本');
           })),
         !p.busy && update,
-        p.previous && !p.busy && SYS.in_car && item(`退回到 ${p.previous}`, '新版本有问题时使用。设置和应用数据也会回到升级之前', button('退回', async () => {
-          if (await ask({ title: `退回到 EvuiOS ${p.previous}？`, caution: '升级之后改过的设置、新保存的应用数据都会丢失。', ok: '退回', style: 'danger' })) await Sys.call('platform.roll_back');
+        p.previous && !p.busy && SYS.in_car && item(`一键热回退至 ${p.previous}`, '新版本有问题时快速回退，设置和应用数据一并回到升级之前', button('一键热回退', async () => {
+          if (await ask({ title: `退回到 EvuiOS ${p.previous}？`, caution: '升级之后改过的设置、新保存的应用数据都会丢失。', ok: '确认热回退', style: 'danger' })) await Sys.call('platform.roll_back');
         })))),
+      section('遇错脱敏诊断上报与下载容灾', list(
+        item('遇错自动脱敏上报日志',
+          '默认关闭。开启后发生平台或安装异常时自动剥离 VIN、密码、密钥与 Token，60 秒去重后静默上报，协助快速修复兼容问题',
+          toggle(!!tel.auto_error_report, async (on) => {
+            await Sys.call('telemetry.configure', { auto_error_report: on });
+            toast(on ? '已开启遇错自动脱敏上报' : '已关闭遇错自动上报');
+          }, '遇错自动脱敏上报日志')),
+        item('手动一键脱敏上报诊断快照',
+          tel.resolved_endpoint ? `上报地址：${tel.resolved_endpoint}（仅含版本、固件、余量与最近 30 行脱敏日志）` : '尚未配置官方软件源或诊断端点，添加官方源后可用',
+          button('立即上报', async () => {
+            const r = await Sys.call('telemetry.report', { source: 'manual', message: '车主手动一键上报诊断快照' });
+            toast(r.message || '诊断快照已上报');
+          })),
+        item('下载节点容灾策略', '软件源索引、应用包与平台自升级均默认优先直连自建主源，网络异常时自动并发竞速 Cloudflare 优选公共节点（保留真实域名 TLS 证书校验）',
+          h('span', { class: 'evui-tag evui-tag-ok' }, '自建优先 + CF 回退')))),
       diagBlock,
       section('高级选项', list(
         item('显示已隐藏的自带应用', '重新显示默认隐藏的「自动化」「行程记录」等自带组件',
@@ -1831,8 +1949,32 @@ async function uninstall(a) {
   if (left) await dialog({ title: `“${a.name}”已卸载`, body: h('p', {}, `${left}。`), choices: [{ value: 'close', label: '知道了' }] }).answer;
 }
 async function logs(id, name) {
-  const { lines } = await Sys.call('app.logs', { app_id: id });
-  await dialog({ title: `${name} 的运行日志`, body: h('pre', { class: 'evui-text' }, lines.map((l) => `${new Date(l.at_ms).toLocaleTimeString('zh-CN')} [${l.from}] ${l.text}`).join('\n') || '还没有日志'), choices: [{ value: 'close', label: '关闭' }] }).answer;
+  const pre = h('pre', { class: 'evui-text', style: 'max-height:52vh;overflow:auto;white-space:pre-wrap;word-break:break-word' }, '正在读取日志…');
+  let alive = true;
+  const loadLogs = async () => {
+    try {
+      const { lines } = await Sys.call('app.logs', { app_id: id });
+      if (!alive) return;
+      pre.textContent = lines.map((l) => `${new Date(l.at_ms).toLocaleTimeString('zh-CN')} [${l.from}] ${l.text}`).join('\n') || '（暂无运行日志）';
+      pre.scrollTop = pre.scrollHeight;
+    } catch (_) {}
+  };
+  await loadLogs();
+  const timer = setInterval(loadLogs, 1800);
+  const toolbar = h('div', { class: 'evui-row evui-wrap', style: 'gap:8px;margin-bottom:8px' },
+    h('span', { class: 'evui-small evui-muted evui-grow' }, '每 1.8 秒自动实时刷新 · 敏感密钥已自动脱敏'),
+    button('刷新', loadLogs),
+    button('清空日志', async () => {
+      await Sys.call('app.logs.clear', { app_id: id });
+      pre.textContent = '（日志已清空）';
+      toast('已清空运行日志');
+    }));
+  try {
+    await dialog({ title: `${name} · 实时运行日志`, body: h('div', {}, toolbar, pre), choices: [{ value: 'close', label: '关闭' }] }).answer;
+  } finally {
+    alive = false;
+    clearInterval(timer);
+  }
 }
 async function makeBackup() {
   toast('正在备份…');

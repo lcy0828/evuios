@@ -4,7 +4,9 @@ use serde::Serialize;
 
 pub const LOW_BATTERY_PERCENT: u8 = 20;
 pub const DISPLAY_OFF_DELAY_S: u64 = 30;
-/// The longest that can be asked for at a time. What ends it is the battery, long before that.
+/// Sentinel `until` value representing continuous Keep Awake (ends on low battery, 1h unknown SOC, or manual stop).
+pub const CONTINUOUS_UNTIL: u64 = u64::MAX;
+/// The longest finite duration that can be asked for at a time.
 pub const MAX_KEEP_AWAKE_S: u64 = 7 * 24 * 3600;
 /// How far a clock may go back when it is only corrected.
 const CLOCK_SLACK_S: u64 = 600;
@@ -44,19 +46,26 @@ pub enum PowerState {
 }
 
 pub fn power_state(i: &PowerInput) -> PowerState {
+    power_state_with_min_soc(i, LOW_BATTERY_PERCENT)
+}
+
+pub fn power_state_with_min_soc(i: &PowerInput, min_soc: u8) -> PowerState {
+    let cutoff = min_soc.clamp(15, 50);
     if let Some((since, until)) = i.keep_awake_s {
         // While somebody looks at the screen the car takes care of its battery itself. A screen we
         // know nothing about may just as well be off.
         if i.display_on != Some(true) {
-            if i.soc_percent.is_some_and(|p| p <= LOW_BATTERY_PERCENT) {
+            if i.soc_percent.is_some_and(|p| p <= cutoff) {
                 return PowerState::EndKeepAwake(EndReason::LowBattery);
             }
             if i.soc_unknown_s >= BLIND_S {
                 return PowerState::EndKeepAwake(EndReason::BatteryUnknown);
             }
         }
-        // The second half: a clock that was set back must not make it last for days.
-        if i.now_s >= until || i.now_s + CLOCK_SLACK_S < since {
+        // Continuous mode (`CONTINUOUS_UNTIL`) never expires by wall-clock time; finite durations
+        // expire at `until`. Either way, a major backward clock jump still stops it safely.
+        let expired = until != CONTINUOUS_UNTIL && i.now_s >= until;
+        if expired || i.now_s + CLOCK_SLACK_S < since {
             return PowerState::EndKeepAwake(EndReason::TimeIsUp);
         }
         if i.display_on == Some(false) {

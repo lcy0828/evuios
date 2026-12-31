@@ -131,8 +131,97 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+CF_WINNER_IP=""
+cf_is_public_ipv4() {
+    local ip="${1:-}" a b c d
+    [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}" c="${BASH_REMATCH[3]}" d="${BASH_REMATCH[4]}"
+    [ "$a" -le 255 ] && [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ] || return 1
+    [ "$a" -eq 0 ] || [ "$a" -eq 10 ] || [ "$a" -eq 127 ] || [ "$a" -ge 224 ] && return 1
+    [ "$a" -eq 169 ] && [ "$b" -eq 254 ] && return 1
+    [ "$a" -eq 192 ] && [ "$b" -eq 168 ] && return 1
+    [ "$a" -eq 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ] && return 1
+    [ "$a" -eq 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ] && return 1
+    [ "$a" -eq 198 ] && { [ "$b" -eq 18 ] || [ "$b" -eq 19 ]; } && return 1
+    return 0
+}
+
+select_cf_ip_for_host() {
+    local host="$1" probe_url="$2" rdir ip dom added dup ex best
+    [ "${EVUIOS_NO_CF_PREFER:-0}" != 1 ] || return 1
+    if [ -n "${EVUIOS_CF_IP:-}" ] && cf_is_public_ipv4 "$EVUIOS_CF_IP"; then
+        CF_WINNER_IP="$EVUIOS_CF_IP"
+        return 0
+    fi
+    if [ -n "$CF_WINNER_IP" ]; then
+        return 0
+    fi
+    local -a cands=()
+    if command -v getent >/dev/null 2>&1; then
+        for dom in cf.090227.xyz cloudflare.182682.xyz freeyx.cloudflare88.eu.org; do
+            added=0
+            while read -r ip _; do
+                if cf_is_public_ipv4 "$ip"; then
+                    dup=0
+                    for ex in "${cands[@]}"; do [ "$ex" = "$ip" ] && dup=1 && break; done
+                    if [ "$dup" -eq 0 ]; then
+                        cands+=("$ip")
+                        added=$((added + 1))
+                        [ "$added" -ge 3 ] && break
+                    fi
+                fi
+            done < <(getent ahostsv4 "$dom" 2>/dev/null | awk '{print $1}' | sort -u || true)
+        done
+    fi
+    [ "${#cands[@]}" -gt 0 ] || return 1
+    rdir="$(mktemp -d "$WORK/cfrace.XXXXXX")"
+    local idx=0 pids=()
+    for ip in "${cands[@]}"; do
+        idx=$((idx + 1))
+        (
+            local meta code ttot ms
+            meta="$(curl -q -4 -fsS --proto '=https' --connect-timeout 2 --max-time 3 \
+                --resolve "${host}:443:${ip}" -o /dev/null -w '%{http_code}|%{time_total}' \
+                "$probe_url" 2>/dev/null || true)"
+            code="${meta%%|*}"
+            ttot="${meta#*|}"
+            if [ "$code" = 200 ]; then
+                ms="$(awk -v t="$ttot" 'BEGIN{printf "%06d", int(t*1000+0.5)}' 2>/dev/null || echo 009999)"
+                printf '%s|%s\n' "$ms" "$ip" >"$rdir/ok.$idx"
+            fi
+        ) &
+        pids+=("$!")
+    done
+    for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
+    best="$(cat "$rdir"/ok.* 2>/dev/null | sort -n | head -n1 || true)"
+    rm -rf "$rdir"
+    [ -n "$best" ] || return 1
+    CF_WINNER_IP="${best#*|}"
+    info "主源直连受限，已自动优选 Cloudflare 节点 ${CF_WINNER_IP}"
+    return 0
+}
+
 fetch() {
-    curl -q -fsS --proto '=https' --connect-timeout 15 --max-time 300 --retry 2 -o "$2" "$1"
+    local url="$1" dst="$2" host
+    # 1. Self-hosted primary direct first (fast connect timeout so fallback triggers promptly).
+    if curl -q -fsS --proto '=https' --connect-timeout 8 --max-time 300 --retry 1 -o "$dst" "$url"; then
+        return 0
+    fi
+    # 2. Automatic Cloudflare preferred-IP race fallback (preserving real domain TLS SNI).
+    host="$(printf '%s' "$url" | sed -E 's#^https://([^/:]+).*#\1#')"
+    if [ -n "$host" ] && [ "$host" != "$url" ] && select_cf_ip_for_host "$host" "$url"; then
+        if curl -q -4 -fsS --proto '=https' --connect-timeout 8 --max-time 300 --retry 1 \
+            --resolve "${host}:443:${CF_WINNER_IP}" -o "$dst" "$url"; then
+            return 0
+        fi
+        CF_WINNER_IP=""
+    fi
+    # 3. Optional fallback mirror URL if configured.
+    if [ -n "${EVUIOS_FALLBACK_DOWNLOAD:-}" ] && [[ "$url" == "$DOWNLOAD"* ]]; then
+        local alt="${EVUIOS_FALLBACK_DOWNLOAD}${url#"$DOWNLOAD"}"
+        curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 300 --retry 1 -o "$dst" "$alt" && return 0
+    fi
+    return 1
 }
 
 # An unreadable gear is never treated as P. The explicit flag is reserved
@@ -560,9 +649,22 @@ do_activate() { # <start: 0|1> <package size in bytes>
     if [ -n "${3:-}" ]; then
         [ "$(sha256sum "$incoming/package" | cut -d' ' -f1)" = "$3" ] || die "暂存的安装包发生变化"
     fi
-    car_popup "[3/4] 正在写入持久化目录（保留已装应用，零根分区修改）..." "#e2e8f0"
+    car_popup "[3/4] 正在预检新版本二进制 (--self-test)..." "#e2e8f0"
     tar -xzf "$incoming/package" -C "$incoming"
     for part in $PARTS; do [ -d "$incoming/evuios/$part" ] || die "安装包不完整，缺少 $part"; done
+    # Pre-switch offline self-test BEFORE touching the currently running daemon (0s downtime on bad archive).
+    if [ -s "$incoming/evuios/bin/evuios-daemon" ]; then
+        mkdir -p "$RUN"
+        cp -f "$incoming/evuios/bin/evuios-daemon" "$RUN/.selftest-daemon"
+        chmod 700 "$RUN/.selftest-daemon"
+        if ! "$RUN/.selftest-daemon" --self-test --store-root "$STORE" >/dev/null 2>&1; then
+            rm -f "$RUN/.selftest-daemon"
+            rm -rf "$incoming"
+            die "新版本自检（--self-test）未通过，已中止升级并保留当前运行版本"
+        fi
+        rm -f "$RUN/.selftest-daemon"
+    fi
+    car_popup "[3/4] ✓ 新版本自检通过，正在写入持久化目录（零根分区修改）..." "#e2e8f0"
 
     was_running=0
     [ -z "$(daemon_pid)" ] || was_running=1
@@ -591,14 +693,27 @@ do_activate() { # <start: 0|1> <package size in bytes>
     [ ! -f "$STORE/.previous/version" ] || record done "$new_ver"
     car_popup "[3/4] ✓ 持久化组件部署完成 (v${new_ver})" "#34d399"
     if [ "$1" = 1 ]; then
-        car_popup "[4/4] 正在启动本地守护进程、顶栏与车机应用图标..." "#e2e8f0"
+        car_popup "[4/4] 正在启动新版本并执行 5 秒看门狗健康核验..." "#e2e8f0"
         start_daemon || restore_previous "$was_running"
+        # Strict 5-second health watchdog: verify live daemon answers & reports expected new version.
+        watchdog_ok=0
+        for _tick in $(seq 1 20); do
+            if [ -n "$(daemon_pid)" ] && responds && [ "$("$RUN/bin/evuios-daemon" --version 2>/dev/null || true)" = "$new_ver" ]; then
+                watchdog_ok=1
+                break
+            fi
+            sleep 0.25
+        done
+        if [ "$watchdog_ok" -ne 1 ]; then
+            car_popup "✗ 5 秒看门狗核验超时，正在自动热回滚至上一版本..." "#ef4444"
+            restore_previous "$was_running"
+        fi
         # From here on the keeper goes back by itself if the new version keeps crashing.
         [ ! -f "$STORE/.previous/version" ] || touch "$STORE/.previous/ready"
         ver="$("$RUN/bin/evuios-daemon" --version)"
         echo "已启动，版本 ${ver}"
         entry_note
-        car_popup "✓ EvuiOS v${ver} 安装并启动完成！可从车机应用抽屉打开" "#34d399"
+        car_popup "✓ EvuiOS v${ver} 热升级并通过 5 秒看门狗核验！" "#34d399"
     else
         take_icons_down
         car_popup "✓ EvuiOS v${new_ver} 已部署（未启动，可稍后运行 start 启动）" "#34d399"

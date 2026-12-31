@@ -10,6 +10,18 @@ use serde_json::{Value, json};
 /// The plugin reports every 250 ms. Together with the ticker this locks within 3 s of silence.
 pub const STALE_AFTER: Duration = Duration::from_secs(2);
 
+/// Graded driver-alert bitmask flags (`Snapshot::driver_alert_mask`).
+pub const ALERT_PARK_ASSIST: u32 = 1 << 0;
+pub const ALERT_IMAGE: u32 = 1 << 1;
+pub const ALERT_TAKEOVER: u32 = 1 << 2;
+pub const ALERT_TAKEOVER_NOW: u32 = 1 << 3;
+pub const ALERT_HANDS_ON: u32 = 1 << 4;
+pub const ALERT_FCW: u32 = 1 << 5;
+pub const ALERT_DISTRACTION: u32 = 1 << 6;
+pub const ALERT_DROWSINESS: u32 = 1 << 7;
+/// High-severity alerts (FCW & immediate AP takeover) that must never be silently dismissed.
+pub const ALERT_CRITICAL_MASK: u32 = ALERT_FCW | ALERT_TAKEOVER_NOW;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Gear {
@@ -113,6 +125,8 @@ pub struct Snapshot {
     pub ui_popup: Option<bool>,
     /// Whether an ADAS / FCW / ADDW / DDAW / Park Assist / AP takeover alert is active.
     pub driver_alert: Option<bool>,
+    /// Bitmask of active driver alert sources (`ALERT_*` constants). `0` when clear or unknown.
+    pub driver_alert_mask: u32,
     /// Unified cabin projection, cluster, and native audio/Bluetooth snapshot.
     pub cabin: CabinFeed,
     /// Extended vehicle telemetry readings keyed by canonical signal ID from `evpkg_spec::VEHICLE_SIGNALS`.

@@ -18,7 +18,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use crate::dbus::{Answer, Bus, Whom};
-use crate::{CabinFeed, RawCatalogEntry, RawReading, VehicleService, WRITABLE_SIGNALS};
+use crate::{
+    ALERT_DISTRACTION, ALERT_DROWSINESS, ALERT_FCW, ALERT_HANDS_ON, ALERT_IMAGE,
+    ALERT_PARK_ASSIST, ALERT_TAKEOVER, ALERT_TAKEOVER_NOW, CabinFeed, RawCatalogEntry, RawReading,
+    VehicleService, WRITABLE_SIGNALS,
+};
 
 const SOCKET: &str = "var/run/dbus/system_bus_socket";
 const CAR: Whom = Whom { service: "com.tesla.Debug", path: "/Debug", interface: "com.tesla.Debug" };
@@ -425,11 +429,38 @@ impl Car {
         let ui_popup = POPUP_BOOL_SIGNALS.iter().any(|sig| said(sig).and_then(yes) == Some(true))
             || said(VOICE_REC_STATE).is_some_and(|v| !matches!(v, "Inactive" | "0" | "None" | ""));
         let int_of = |sig: &str| said(sig).and_then(|v| v.trim().parse::<i32>().ok());
-        let driver_alert = ALERT_BOOL_SIGNALS.iter().any(|sig| said(sig).and_then(yes) == Some(true))
-            || int_of("DAS_longCollisionWarning").is_some_and(|v| (1..=12).contains(&v))
-            || int_of("DAS_autopilotHandsOnState").is_some_and(|v| matches!(v, 3..=7 | 9..=10))
-            || (int_of("APP_ADDWSystemStatus") == Some(2) && said("GUI_driverDistractionWarningEnabled").and_then(yes) != Some(false))
-            || (int_of("APP_DDAWSystemStatus") == Some(1) && said("GUI_driverDrowsinessWarningEnabled").and_then(yes) != Some(false));
+        let mut driver_alert_mask: u32 = 0;
+        if said("GUI_parkAssistActive").and_then(yes) == Some(true)
+            || said("PARK_AP_parkAssistActive").and_then(yes) == Some(true)
+        {
+            driver_alert_mask |= ALERT_PARK_ASSIST;
+        }
+        if said("GUI_showingAlertImageContextMessage").and_then(yes) == Some(true) {
+            driver_alert_mask |= ALERT_IMAGE;
+        }
+        if said("GUI_autopilotNotificationTakeover").and_then(yes) == Some(true) {
+            driver_alert_mask |= ALERT_TAKEOVER;
+        }
+        if said("GUI_centerDisplayTakeOverNow").and_then(yes) == Some(true) {
+            driver_alert_mask |= ALERT_TAKEOVER_NOW;
+        }
+        if int_of("DAS_autopilotHandsOnState").is_some_and(|v| matches!(v, 3..=7 | 9..=10)) {
+            driver_alert_mask |= ALERT_HANDS_ON;
+        }
+        if int_of("DAS_longCollisionWarning").is_some_and(|v| (1..=12).contains(&v)) {
+            driver_alert_mask |= ALERT_FCW;
+        }
+        if int_of("APP_ADDWSystemStatus") == Some(2)
+            && said("GUI_driverDistractionWarningEnabled").and_then(yes) != Some(false)
+        {
+            driver_alert_mask |= ALERT_DISTRACTION;
+        }
+        if int_of("APP_DDAWSystemStatus") == Some(1)
+            && said("GUI_driverDrowsinessWarningEnabled").and_then(yes) != Some(false)
+        {
+            driver_alert_mask |= ALERT_DROWSINESS;
+        }
+        let driver_alert = driver_alert_mask != 0;
         tell.push(json!({
             "type": "telemetry",
             "gear": said("gear").map_or("unknown", gear),
@@ -444,6 +475,7 @@ impl Car {
             "lon_e6": degrees("longitude"),
             "ui_popup": ui_popup,
             "driver_alert": driver_alert,
+            "driver_alert_mask": driver_alert_mask,
             "cabin": cabin,
             "extended": extended,
         }));

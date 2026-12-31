@@ -165,6 +165,38 @@ EXPORT bool VehicleUtils::inDrivingGear(bool) { return false; }
 EXPORT SteeringWheelControlsManager* SteeringWheelControlsManager::instance() { return wheel; }
 EXPORT void AppManager::discoverApps(const QString&, bool) {}
 
+// Exported with default visibility and called across PLT/GOT inside libQtCarGUI.so so the
+// real x86_64 RELRO + BIND_NOW ELF GOT/PLT hook path in `qtcar_hooks.hpp` is exercised live!
+EXPORT int fake_sw_rescan_calls = 0;
+extern "C" {
+EXPORT bool _ZN12VehicleUtils35isServiceModeAllowedOutsideGeofenceEv() { return false; }
+EXPORT void* _ZN21SoftwareUpdateManager8instanceEv() {
+    static int dummy = 1;
+    return &dummy;
+}
+EXPORT void _ZN21SoftwareUpdateManager27checkForStagedIndicatorFileEv(void*) {
+    ++fake_sw_rescan_calls;
+}
+EXPORT int _ZN21SoftwareUpdateManager21checkSentinelFileNameENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE(
+    void*, std::string folder) {
+    return folder == "fw" ? 1 : 2;
+}
+EXPORT bool _ZNK26VersionInfoAndReleaseNotes34shouldRequestCurrentServiceFirmareEv(const void*) {
+    return true;
+}
+// Thin callers inside libQtCarGUI.so that invoke the symbols above through their PLT/GOT entries.
+EXPORT bool fake_gui_call_geofence() {
+    return _ZN12VehicleUtils35isServiceModeAllowedOutsideGeofenceEv();
+}
+EXPORT int fake_gui_call_check_sentinel(const char* folder) {
+    return _ZN21SoftwareUpdateManager21checkSentinelFileNameENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE(
+        _ZN21SoftwareUpdateManager8instanceEv(), std::string(folder));
+}
+EXPORT bool fake_gui_call_should_request_fw() {
+    return _ZNK26VersionInfoAndReleaseNotes34shouldRequestCurrentServiceFirmareEv(nullptr);
+}
+}
+
 #else  // ------------------------------------------------------------------- the program
 
 #include <dlfcn.h>
@@ -186,6 +218,10 @@ extern std::map<const DisplayView*, Shown> views;
 extern std::map<std::string, DisplayView*> named;
 extern bool in_reverse;
 extern SteeringWheelControlsManager* wheel;
+extern int fake_sw_rescan_calls;
+extern "C" bool fake_gui_call_geofence();
+extern "C" int fake_gui_call_check_sentinel(const char* folder);
+extern "C" bool fake_gui_call_should_request_fw();
 
 static int failures = 0;
 #define CHECK(what, ok)                                                     \
@@ -204,7 +240,8 @@ EXPORT DataValue VAPI_shiftState, VAPI_vehicleSpeed, VAPI_usableBatteryLevel, LO
     GUI_hvacPopupActive, GUI_steeringWheelControlsMode, GUI_messageDisplayState,
     GUI_audioVolume, GUI_navAudioVolume, GUI_muteAudioRequest, GUI_muteNavVolume,
     DAS_longCollisionWarning, APP_ADDWSystemStatus, APP_DDAWSystemStatus,
-    GUI_driverDistractionWarningEnabled, GUI_driverDrowsinessWarningEnabled;
+    GUI_driverDistractionWarningEnabled, GUI_driverDrowsinessWarningEnabled,
+    GUI_softwareUpdateInProgress, GUI_softwareUpdateGatewayInProgress;
 EXPORT void VAPI_notASignal() {}
 EXPORT QObject* _ZN19VoiceControlHandler8instanceEv() {
     static QObject handler;
@@ -485,13 +522,33 @@ int main(int argc, char** argv) {
     set(GUI_hvacPopupActive, "false");
     set(DAS_longCollisionWarning, "2");
     Host::tick();
-    CHECK("前碰告警状态上报", has(last(d.hear(), "telemetry"), "\"driver_alert\":true"));
+    CHECK("前碰告警状态与掩码上报", has(last(d.hear(), "telemetry"), "\"driver_alert\":true,\"driver_alert_mask\":32"));
     set(DAS_longCollisionWarning, "0");
     set(APP_ADDWSystemStatus, "2");
     Host::tick();
-    CHECK("分心告警状态上报", has(last(d.hear(), "telemetry"), "\"driver_alert\":true"));
+    CHECK("分心告警状态与掩码上报", has(last(d.hear(), "telemetry"), "\"driver_alert\":true,\"driver_alert_mask\":64"));
     set(APP_ADDWSystemStatus, "0");
     Host::tick();
+
+    // Live x86_64 RELRO + BIND_NOW ELF GOT/PLT hooks: Service Mode geofence bypass + deep OTA UI suppression
+    CHECK("服务模式地理围栏默认生效", !fake_gui_call_geofence());
+    CHECK("OTA 暂存与软件页检查默认生效", fake_gui_call_check_sentinel("fw") == 1 && fake_gui_call_check_sentinel("map") == 2 && fake_gui_call_should_request_fw());
+    set(GUI_softwareUpdateInProgress, "false");
+    set(GUI_softwareUpdateGatewayInProgress, "false");
+    const int rescans_before = fake_sw_rescan_calls;
+    d.say("{\"cmd\":\"hook_state\",\"service_geofence\":true,\"ota_ui_suppress\":true}");
+    Host::tick();
+    CHECK("服务模式地理围栏 GOT 挂钩解除成功", fake_gui_call_geofence());
+    CHECK("OTA 暂存过滤保留地图且拦截软件页自动检查", fake_gui_call_check_sentinel("fw") == 0 && fake_gui_call_check_sentinel("map") == 2 && !fake_gui_call_should_request_fw() && fake_sw_rescan_calls > rescans_before);
+    // Active flashing MUST disable OTA UI suppression automatically!
+    set(GUI_softwareUpdateInProgress, "true");
+    d.say("{\"cmd\":\"hook_state\",\"ota_ui_suppress\":true}");
+    Host::tick();
+    CHECK("正在刷写时自动撤销 OTA UI 屏蔽", fake_gui_call_check_sentinel("fw") == 1 && fake_gui_call_should_request_fw());
+    set(GUI_softwareUpdateInProgress, "false");
+    d.say("{\"cmd\":\"hook_state\",\"service_geofence\":false,\"ota_ui_suppress\":false}");
+    Host::tick();
+    CHECK("关闭后无痕恢复原厂 GOT 槽位", !fake_gui_call_geofence() && fake_gui_call_check_sentinel("fw") == 1 && fake_gui_call_should_request_fw());
 
     auto ask = [&](const std::string& c, const char* type) {
         d.say(c);

@@ -600,14 +600,20 @@ pub fn snapshot(core: &Core) -> Value {
     if let Some(k) = &keep_awake
         && !cfg.hidden_items.contains("system.keep_awake")
     {
-        let label = "唤醒".to_owned();
+        let continuous = crate::power::is_continuous(k);
+        let label = if continuous { "持续唤醒".to_owned() } else { "唤醒".to_owned() };
+        let detail = if continuous {
+            format!("持续保活中（电量低于 {}% 自动停）", crate::power::min_soc(core))
+        } else {
+            format!("{} 保持唤醒中", core.app_name(&k.app_id))
+        };
         let w = core.statusbar.stabilize_width("system.keep_awake", estimate_item_width_px(&label, true, true, false), now);
         bar_items.push(BarItemView {
             id: "system.keep_awake".into(),
             kind: "system".into(),
             icon: "awake".into(),
             label,
-            detail: Some(format!("{} 保持唤醒中", core.app_name(&k.app_id))),
+            detail: Some(detail),
             tone: "ok".into(),
             dot: true,
             tabular: false,
@@ -921,21 +927,18 @@ pub fn snapshot(core: &Core) -> Value {
             danger: false,
         });
     }
-    let ota_held = core.vehicle.changed_by(api::OTA_KEY).is_some();
-    let ota_possible = core.unavailable("system.ota_block").is_none();
-    if ota_held || ota_possible {
-        let block_driving = !parked && car.connected;
-        controls.push(PanelControl {
-            id: "toggle_ota_hold".into(),
-            title: "暂缓系统升级".into(),
-            subtitle: if ota_held { "已暂缓（点击恢复升级）" } else { "短期阻止原车安装更新" }.into(),
-            on: ota_held,
-            requires_park: true,
-            disabled: block_driving,
-            disabled_reason: block_driving.then(|| "需挂入 P 挡".into()),
-            danger: false,
-        });
-    }
+    let ota_held = core.settings.read(|s| s.ota_guard.block_firmware) || core.vehicle.changed_by(api::OTA_KEY).is_some();
+    let block_driving = !parked && car.connected;
+    controls.push(PanelControl {
+        id: "toggle_ota_hold".into(),
+        title: "OTA 升级拦截".into(),
+        subtitle: if ota_held { "已阻断固件拉取与云端强启" } else { "阻断 OTA 拉取与云端强启" }.into(),
+        on: ota_held,
+        requires_park: true,
+        disabled: block_driving,
+        disabled_reason: block_driving.then(|| "需挂入 P 挡".into()),
+        danger: false,
+    });
     controls.push(PanelControl {
         id: "toggle_stealth_clean".into(),
         title: "进店纯净原厂模式".into(),
@@ -960,6 +963,38 @@ pub fn snapshot(core: &Core) -> Value {
         disabled_reason: None,
         danger: false,
     });
+
+    // App-registered topbar quick sub-switches (up to 10 total switches in the dropdown).
+    const MAX_PANEL_CONTROLS: usize = 10;
+    let installed_apps = core.apps.snapshot().apps;
+    for app in installed_apps.values() {
+        let m = app.manifest();
+        if core.is_app_hidden(&m.app_id) || m.quick_switches.is_empty() {
+            continue;
+        }
+        let values = core.settings.read(|s| s.values_for(m));
+        for sw in m.quick_switches.iter().take(3) {
+            if controls.len() >= MAX_PANEL_CONTROLS {
+                break;
+            }
+            let on = values.get(&sw.setting_key).and_then(Value::as_bool).unwrap_or(false);
+            let block_driving = sw.park_only && !parked && car.connected;
+            controls.push(PanelControl {
+                id: format!("app_switch:{}:{}", m.app_id, sw.id),
+                title: sw.title.clone(),
+                subtitle: if sw.subtitle.is_empty() {
+                    format!("来自 {}", m.name)
+                } else {
+                    sw.subtitle.clone()
+                },
+                on,
+                requires_park: sw.park_only,
+                disabled: block_driving,
+                disabled_reason: block_driving.then(|| "需挂入 P 挡".into()),
+                danger: false,
+            });
+        }
+    }
 
     let mut apps = vec![PanelApp { app_id: "evuios".into(), title: "EvuiOS 首页".into(), target: "/".into() }];
     for (id, title) in [
@@ -1366,18 +1401,19 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
             if core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
                 return Err("请先挂入 P 挡并停稳".into());
             }
-            let held = core.vehicle.changed_by(api::OTA_KEY).is_some();
-            if held {
-                core.vehicle.release_key(api::OTA_KEY);
-                let _ = core.settings.change(|s| s.oem_extras.remove("ota_guard"));
-                core.statusbar.notify();
-                core.bus.send(To::System, "state.changed", json!({}));
-                return Ok(json!({"message": "已恢复系统升级", "on": false}));
-            }
-            api::hold_updates(core, "evuios").await.map_err(|e| e.message)?;
-            core.statusbar.notify();
-            core.bus.send(To::System, "state.changed", json!({}));
-            Ok(json!({"message": "已暂缓系统升级", "on": true}))
+            let held = core.settings.read(|s| s.ota_guard.block_firmware) || core.vehicle.changed_by(api::OTA_KEY).is_some();
+            let next = !held;
+            let _ = core.settings.change(|s| {
+                s.ota_guard.block_firmware = next;
+                if !next {
+                    s.oem_extras.remove("ota_guard");
+                }
+            });
+            let _ = crate::ota::apply_all(core).await?;
+            Ok(json!({
+                "message": if next { "已开启 OTA 升级拦截与云端强启防护" } else { "已恢复原车系统升级" },
+                "on": next,
+            }))
         }
         "toggle_stealth_clean" => {
             let next = !core.settings.read(|s| s.statusbar.stealth_clean_mode);
@@ -1442,6 +1478,45 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
                 .unwrap_or(false);
             }
             Ok(json!({"url": target, "window_opened": spawned_win}))
+        }
+        other if other.starts_with("app_switch:") => {
+            let mut parts = other.splitn(3, ':');
+            let _ = parts.next();
+            let app_id = parts.next().ok_or_else(|| "无效的应用开关".to_owned())?;
+            let sw_id = parts.next().ok_or_else(|| "无效的应用开关".to_owned())?;
+            let app = core.apps.get(app_id).ok_or_else(|| "应用没有安装".to_owned())?;
+            let m = app.manifest().clone();
+            let sw = m
+                .quick_switches
+                .iter()
+                .find(|s| s.id == sw_id)
+                .ok_or_else(|| "未找到该快捷开关".to_owned())?;
+            if sw.park_only && core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
+                return Err("请先挂入 P 挡并停稳".into());
+            }
+            let cur = core
+                .settings
+                .read(|s| s.values_for(&m).get(&sw.setting_key).and_then(Value::as_bool).unwrap_or(false));
+            let next = !cur;
+            core.settings
+                .change(|s| {
+                    s.app_settings
+                        .entry(app_id.to_owned())
+                        .or_default()
+                        .insert(sw.setting_key.clone(), Value::Bool(next));
+                })
+                .map_err(|e| format!("保存开关失败：{e}"))?;
+            core.bus.send(
+                To::App(app_id.to_owned()),
+                "settings.changed",
+                json!({"key": sw.setting_key, "value": next}),
+            );
+            core.statusbar.notify();
+            core.bus.send(To::System, "state.changed", json!({}));
+            Ok(json!({
+                "message": format!("已{}{}", if next { "开启" } else { "关闭" }, sw.title),
+                "on": next,
+            }))
         }
         _ => Err(format!("不支持的顶栏动作：{action}")),
     }

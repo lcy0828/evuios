@@ -374,9 +374,13 @@ pub fn wants_icon(core: &Core, m: &Manifest) -> bool {
     if m.ui.is_none() || !is_valid_app_id(&m.app_id) || core.is_app_hidden(&m.app_id) {
         return false;
     }
-    core.settings
-        .read(|s| s.launcher_icons.get(&m.app_id).copied())
-        .unwrap_or_else(|| default_has_icon(core, &m.app_id))
+    if let Some(explicit) = core.settings.read(|s| s.launcher_icons.get(&m.app_id).copied()) {
+        return explicit;
+    }
+    if m.is_iconless_instant() {
+        return false;
+    }
+    default_has_icon(core, &m.app_id)
 }
 
 /// Validate that a custom PNG can be decoded and normalized cleanly for Tesla's app drawer

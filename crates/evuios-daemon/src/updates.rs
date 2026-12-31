@@ -43,6 +43,23 @@ fn offer(core: &Core) -> Option<(String, PlatformRelease)> {
     core.sources.platform_update(VERSION)
 }
 
+/// Offline pre-switch self-test invoked by `on_car.sh activate` before touching the live daemon.
+pub fn self_test(store_root: &std::path::Path) -> Result<String, String> {
+    // Verify embedded system pages and default settings schema deserialize cleanly.
+    let _settings = crate::state::Settings::default();
+    let serialized = serde_json::to_string(&_settings).map_err(|e| format!("配置序列化失败：{e}"))?;
+    let _: crate::state::Settings = serde_json::from_str(&serialized).map_err(|e| format!("配置反序列化失败：{e}"))?;
+    if crate::shell::PHONE.is_empty() {
+        return Err("内嵌界面资源损坏".into());
+    }
+    let existing = store_root.join("state/settings.json");
+    if existing.is_file() {
+        let raw = std::fs::read_to_string(&existing).map_err(|e| format!("无法读取现有配置：{e}"))?;
+        let _: crate::state::Settings = serde_json::from_str(&raw).map_err(|e| format!("新版本不兼容当前 settings.json：{e}"))?;
+    }
+    Ok(format!("evuios-daemon self-test ok v{VERSION}"))
+}
+
 pub fn view(core: &Core) -> Value {
     let car = firmware(core);
     let update = offer(core).map(|(_, p)| {
@@ -52,8 +69,14 @@ pub fn view(core: &Core) -> Value {
         json!({"version": p.version, "failed": failed, "notes": p.notes, "size_bytes": p.size_bytes, "fits": fits})
     });
     let kept = core.cfg.store_root.join(".previous/version");
-    json!({"version": VERSION, "firmware": car, "update": update, "car_table": crate::car_table::view(core), "possible": script(core).exists(), "busy": *core.updates.0.lock().unwrap(),
-        "previous": std::fs::read_to_string(kept).ok().map(|s| s.trim().to_owned())})
+    json!({
+        "version": VERSION, "firmware": car, "update": update,
+        "car_table": crate::car_table::view(core), "possible": script(core).exists(),
+        "busy": *core.updates.0.lock().unwrap(),
+        "previous": std::fs::read_to_string(kept).ok().map(|s| s.trim().to_owned()),
+        "self_test_supported": true,
+        "watchdog_seconds": 5,
+    })
 }
 
 fn say(core: &Core, what: Option<&'static str>) {
@@ -181,7 +204,8 @@ pub async fn run_watcher(core: Arc<Core>) {
         _ => None,
     };
     if said.as_ref().is_some_and(|(_, level)| *level == "warning") {
-        let _ = core.settings.change(|s| s.failed_update = version);
+        let _ = core.settings.change(|s| s.failed_update = version.clone());
+        crate::telemetry::report_error_bg(&core, "platform_update", None, format!("EvuiOS 更新回滚/失败: {version}"));
     }
     if let Some((text, level)) = said {
         core.audit("evuios", None, "system", &text);

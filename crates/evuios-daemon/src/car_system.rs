@@ -623,167 +623,29 @@ pub fn set_oem_hotspot(system: &Path, enable: bool) -> (bool, String) {
     }
 }
 
-/// Explicit residual OTA cache subdirectories under `system_root`. Only regular files inside these
-/// directories are inspected or deleted; active partitions and symlinks are never touched.
-const OTA_CACHE_DIRS: &[&str] = &[
-    "var/spool/ota/incoming",
-    "var/spool/ota/downloads",
-    "var/spool/ota/cache",
-    "tmp/ota-cache",
-];
-
-/// Markers indicating that an OTA update is actively installing/flashing.
-const OTA_ACTIVE_MARKERS: &[&str] = &[
-    "var/spool/ota/installing",
-    "var/spool/ota/updating",
-    "var/spool/ota/.lock",
-    "run/ota.lock",
-    "run/updater.lock",
-];
-
-fn is_active_file(name: &str) -> bool {
-    name.ends_with(".installing") || name.ends_with(".applying") || name.ends_with(".lock")
-}
-
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
-}
-
-fn scan_dir(dir: &Path, files: &mut usize, bytes: &mut u64, active: &mut bool) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if entry.file_name().to_str().is_some_and(is_active_file) {
-            *active = true;
-        }
-        if meta.file_type().is_dir() {
-            scan_dir(&p, files, bytes, active);
-        } else if meta.file_type().is_file() {
-            *files += 1;
-            *bytes = bytes.saturating_add(meta.len());
-        }
-    }
-}
-
-fn clean_dir_contents(dir: &Path, removed_files: &mut usize, removed_bytes: &mut u64) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|e| format!("无法读取缓存目录：{e}"))?;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.file_type().is_dir() {
-            clean_dir_contents(&p, removed_files, removed_bytes)?;
-            let _ = fs::remove_dir(&p);
-        } else if meta.file_type().is_file() {
-            let len = meta.len();
-            fs::remove_file(&p).map_err(|e| format!("删除缓存文件失败：{e}"))?;
-            *removed_files += 1;
-            *removed_bytes = removed_bytes.saturating_add(len);
-        }
-    }
-    Ok(())
-}
-
+/// OTA spool & flashing checks now live in `crate::ota`.
 /// Whether the car appears to be actively staging or installing an OTA update.
 pub fn ota_is_installing(system: &Path) -> bool {
-    if OTA_ACTIVE_MARKERS.iter().any(|m| system.join(m).exists()) {
-        return true;
-    }
-    let (mut files, mut bytes, mut active) = (0, 0, false);
-    for rel in OTA_CACHE_DIRS {
-        let p = system.join(rel);
-        if is_real_dir(&p) {
-            scan_dir(&p, &mut files, &mut bytes, &mut active);
-        }
-    }
-    active
+    crate::ota::ota_is_installing(system)
 }
 
-/// Separate map and game staging subdirectories under `system_root` (reported in OTA details).
-const OTA_MAP_DIRS: &[&str] = &[
-    "var/spool/ota/maps",
-    "var/spool/maps",
-];
-const OTA_GAME_DIRS: &[&str] = &[
-    "var/spool/ota/games",
-    "var/spool/games",
-];
-
-/// Inspect residual OTA cache status directly without PlaidBox toolbox.
+/// Inspect residual OTA cache status across both INFOZ real spool directories and legacy paths.
 pub fn ota_cache_status(system: &Path) -> OtaCacheStatus {
-    let dirs: Vec<PathBuf> = OTA_CACHE_DIRS.iter().map(|rel| system.join(rel)).filter(|p| is_real_dir(p)).collect();
-    let map_dirs: Vec<PathBuf> = OTA_MAP_DIRS.iter().map(|rel| system.join(rel)).filter(|p| is_real_dir(p)).collect();
-    let game_dirs: Vec<PathBuf> = OTA_GAME_DIRS.iter().map(|rel| system.join(rel)).filter(|p| is_real_dir(p)).collect();
-    let base_exists = is_real_dir(&system.join("var/spool/ota")) || !dirs.is_empty() || !map_dirs.is_empty() || !game_dirs.is_empty();
-    if !base_exists {
-        return OtaCacheStatus {
-            supported: false,
-            installing: false,
-            files: 0,
-            bytes: 0,
-            firmware_bytes: 0,
-            maps_bytes: 0,
-            games_bytes: 0,
-            reason: Some("这台车没有发现可清理的系统升级缓存目录".into()),
-        };
-    }
-    let mut files = 0usize;
-    let mut firmware_bytes = 0u64;
-    let mut maps_bytes = 0u64;
-    let mut games_bytes = 0u64;
-    let mut active = OTA_ACTIVE_MARKERS.iter().any(|m| system.join(m).exists());
-    for d in &dirs {
-        scan_dir(d, &mut files, &mut firmware_bytes, &mut active);
-    }
-    let mut extra_files = 0usize;
-    for d in &map_dirs {
-        scan_dir(d, &mut extra_files, &mut maps_bytes, &mut active);
-    }
-    for d in &game_dirs {
-        scan_dir(d, &mut extra_files, &mut games_bytes, &mut active);
-    }
-    let bytes = firmware_bytes.saturating_add(maps_bytes).saturating_add(games_bytes);
-    OtaCacheStatus {
-        supported: true,
-        installing: active,
-        files,
-        bytes,
-        firmware_bytes,
-        maps_bytes,
-        games_bytes,
-        reason: active.then(|| "车机正在准备或安装系统升级，当前不能清理缓存".into()),
-    }
+    crate::ota::ota_cache_status(system)
 }
 
 /// Clean residual uninstalled OTA cache files natively. Caller must enforce P-gear interlock first.
 pub fn clean_ota_cache(system: &Path) -> (bool, String) {
-    let status = ota_cache_status(system);
-    if !status.supported {
-        return (false, status.reason.unwrap_or_else(|| "这台车不支持清理系统升级缓存".into()));
-    }
-    if status.installing {
-        return (false, status.reason.unwrap_or_else(|| "车机正在安装系统升级，当前禁止清理缓存".into()));
-    }
-    if status.files == 0 {
-        return (true, "当前没有未安装的升级缓存文件".into());
-    }
-    let (mut removed_files, mut removed_bytes) = (0usize, 0u64);
-    for rel in OTA_CACHE_DIRS {
-        let p = system.join(rel);
-        if is_real_dir(&p)
-            && let Err(e) = clean_dir_contents(&p, &mut removed_files, &mut removed_bytes)
-        {
-            return (false, e);
+    let run = std::env::temp_dir().join(format!("evuios-ota-clean-{}", std::process::id()));
+    let cfg = crate::state::OtaGuardConfig::default();
+    match crate::ota::clean_host_spool(system, &run, "firmware", &cfg, None) {
+        Ok((0, 0, _)) => (true, "当前没有未安装的升级缓存文件".into()),
+        Ok((removed_files, removed_bytes, _)) => {
+            let mb = (removed_bytes as f64) / 1_048_576.0;
+            (true, format!("已清理 {removed_files} 个升级缓存文件（释放 {mb:.1} MB）"))
         }
+        Err(e) => (false, e),
     }
-    let mb = (removed_bytes as f64) / 1_048_576.0;
-    (true, format!("已清理 {removed_files} 个升级缓存文件（释放 {mb:.1} MB）"))
 }
 
 /// Independent check for whether native service-mode-persist control exists on this car.
@@ -793,6 +655,201 @@ pub fn service_persist_status(_system: &Path) -> EnhancementStatus {
     EnhancementStatus {
         available: false,
         reason: Some("当前车机未发现独立的工程模式跨重启开关，已解除对第三方工具箱的依赖，待实车适配".into()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RescueKind {
+    CleanCache,
+    RestartUpdater,
+    ReloadNetwork,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RescueResult {
+    pub action: String,
+    pub freed_kb: u64,
+    pub removed_files: usize,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SshOverrideStatus {
+    pub supported: bool,
+    pub active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Inspect OEM port-22 driving SSH override (`/var/etc/override-ssh`, honored by `/sbin/ssh-config`).
+pub fn ssh_driving_override_status(system: &Path) -> SshOverrideStatus {
+    let var_etc = system.join("var/etc");
+    let flag = var_etc.join("override-ssh");
+    let supported = var_etc.is_dir() || system.join("sbin/ssh-config").is_file();
+    SshOverrideStatus {
+        supported,
+        active: flag.is_file(),
+        reason: (!supported).then(|| "当前环境不存在 /var/etc 目录（非实车环境）".into()),
+    }
+}
+
+/// Toggle OEM port-22 driving SSH override (`/var/etc/override-ssh`).
+pub fn set_ssh_driving_override(system: &Path, enable: bool) -> Result<String, String> {
+    let var_etc = system.join("var/etc");
+    let flag = var_etc.join("override-ssh");
+    if !enable {
+        if flag.exists() {
+            fs::remove_file(&flag).map_err(|e| format!("移除 /var/etc/override-ssh 失败：{e}"))?;
+        }
+        return Ok("已恢复原厂行车 SSH 策略（挂 D/R 挡限制新连入原厂 22 端口）".into());
+    }
+    if !var_etc.is_dir() {
+        fs::create_dir_all(&var_etc).map_err(|e| format!("创建 /var/etc 目录失败：{e}"))?;
+    }
+    fs::write(&flag, "# EvuiOS driving SSH override\n")
+        .map_err(|e| format!("写入 /var/etc/override-ssh 失败：{e}"))?;
+    Ok("已开启原厂 22 端口行车不断连（/var/etc/override-ssh 已置位）".into())
+}
+
+fn clean_tree_files(dir: &Path, removed_files: &mut usize, freed_bytes: &mut u64) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_dir() {
+            clean_tree_files(&p, removed_files, freed_bytes);
+            let _ = fs::remove_dir(&p);
+        } else if meta.file_type().is_file() {
+            let len = meta.len();
+            if fs::remove_file(&p).is_ok() {
+                *removed_files += 1;
+                *freed_bytes = freed_bytes.saturating_add(len);
+            }
+        }
+    }
+}
+
+/// Run a quick rescue maintenance action (cache cleanup / restart updater / reload ConnMan network stack).
+pub fn execute_rescue(
+    system: &Path,
+    run_root: &Path,
+    kind: RescueKind,
+    ota_block_active: bool,
+) -> Result<RescueResult, String> {
+    match kind {
+        RescueKind::CleanCache => {
+            let mut removed_files = 0usize;
+            let mut freed_bytes = 0u64;
+            let mesa = system.join("home/tesla/.cache/mesa_shader_cache");
+            if mesa.is_dir() {
+                clean_tree_files(&mesa, &mut removed_files, &mut freed_bytes);
+            }
+            let cef_root = system.join("home/tesla-cef");
+            if let Ok(entries) = fs::read_dir(&cef_root) {
+                for e in entries.flatten() {
+                    let profile = e.path();
+                    if !fs::symlink_metadata(&profile).is_ok_and(|m| m.file_type().is_dir()) {
+                        continue;
+                    }
+                    for sub in ["Cache", "Code Cache"] {
+                        let d = profile.join(sub);
+                        if d.is_dir() {
+                            clean_tree_files(&d, &mut removed_files, &mut freed_bytes);
+                        }
+                    }
+                }
+            }
+            let tmp = system.join("tmp");
+            if let Ok(entries) = fs::read_dir(&tmp) {
+                for e in entries.flatten() {
+                    if e.file_name().to_str().is_some_and(|n| n.starts_with("evuios-tmp.")) {
+                        let p = e.path();
+                        if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
+                            let len = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                            if fs::remove_file(&p).is_ok() {
+                                removed_files += 1;
+                                freed_bytes = freed_bytes.saturating_add(len);
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = crate::updates::trim_log(run_root);
+            let freed_kb = freed_bytes.div_ceil(1024);
+            let mb = (freed_bytes as f64) / 1_048_576.0;
+            let message = if removed_files == 0 {
+                "缓存目录已很干净，同步整理了运行日志".into()
+            } else {
+                format!("已清理 {removed_files} 个着色器与浏览器缓存文件（释放 {mb:.1} MB）")
+            };
+            Ok(RescueResult {
+                action: "clean_cache".into(),
+                freed_kb,
+                removed_files,
+                message,
+            })
+        }
+        RescueKind::RestartUpdater => {
+            if crate::ota::ota_is_installing(system) {
+                return Err("车机正在刷写系统升级，禁止重启 OTA 更新器".into());
+            }
+            if ota_block_active {
+                return Err("当前已开启 OTA 升级拦截，请先关闭拦截再重启原车更新器".into());
+            }
+            let emit = system.join("usr/local/bin/emit-restart-updater");
+            if emit.is_file() {
+                let cmd = Command::new(emit);
+                if run_cmd_timeout(cmd, Duration::from_secs(6)).is_some_and(|o| o.status.success()) {
+                    return Ok(RescueResult {
+                        action: "restart_updater".into(),
+                        freed_kb: 0,
+                        removed_files: 0,
+                        message: "已通过原厂指令重启 OTA 软件更新服务".into(),
+                    });
+                }
+            }
+            let sv = [system.join("sbin/sv"), system.join("usr/bin/sv")]
+                .into_iter()
+                .find(|p| p.is_file())
+                .ok_or_else(|| "当前环境未找到 OTA 更新器服务控制工具".to_owned())?;
+            let mut cmd = Command::new(sv);
+            cmd.args(["restart", "updater"]);
+            let out = run_cmd_timeout(cmd, Duration::from_secs(6))
+                .ok_or_else(|| "重启 OTA 更新器超时".to_owned())?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                return Err(format!("重启 OTA 更新器失败：{err}"));
+            }
+            Ok(RescueResult {
+                action: "restart_updater".into(),
+                freed_kb: 0,
+                removed_files: 0,
+                message: "已重启 OTA 软件更新服务".into(),
+            })
+        }
+        RescueKind::ReloadNetwork => {
+            let sv = [system.join("sbin/sv"), system.join("usr/bin/sv")]
+                .into_iter()
+                .find(|p| p.is_file())
+                .ok_or_else(|| "当前环境未找到网络栈服务控制工具（connman）".to_owned())?;
+            let mut cmd = Command::new(sv);
+            cmd.args(["restart", "connman"]);
+            let out = run_cmd_timeout(cmd, Duration::from_secs(8))
+                .ok_or_else(|| "重载网络栈超时".to_owned())?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                return Err(format!("重载网络栈失败：{err}"));
+            }
+            Ok(RescueResult {
+                action: "reload_network".into(),
+                freed_kb: 0,
+                removed_files: 0,
+                message: "已发送网络服务栈（ConnMan）重载指令，Wi-Fi 与热点将在数秒内恢复".into(),
+            })
+        }
     }
 }
 

@@ -5,9 +5,10 @@
 //! its own encryption and its own list of whom to trust, so an old or a new system makes no difference.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -362,12 +363,117 @@ pub async fn start_on(mut r: AppRequest, line: Line, called: &str) -> Result<Rep
     Ok(reply)
 }
 
+const CF_PREFERRED_HOSTS: &[&str] = &[
+    "cf.090227.xyz",
+    "cloudflare.182682.xyz",
+    "freeyx.cloudflare88.eu.org",
+];
+const CF_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+
+static CF_WINNER_CACHE: OnceLock<Mutex<Option<(Instant, IpAddr)>>> = OnceLock::new();
+
+pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    !(a == 0
+        || a == 10
+        || a == 127
+        || a >= 224
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 198 && (b == 18 || b == 19)))
+}
+
+async fn resolve_cf_candidates() -> Vec<IpAddr> {
+    if let Ok(explicit) = std::env::var("EVUIOS_CF_IP")
+        && let Ok(IpAddr::V4(v4)) = explicit.trim().parse::<IpAddr>()
+        && is_public_ipv4(v4)
+    {
+        return vec![IpAddr::V4(v4)];
+    }
+    let mut cands = Vec::new();
+    if let Some((at, ip)) = *CF_WINNER_CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap()
+        && at.elapsed() < CF_CACHE_TTL
+    {
+        cands.push(ip);
+    }
+    for host in CF_PREFERRED_HOSTS {
+        if let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_secs(2), tokio::net::lookup_host((*host, 443))).await {
+            let mut added = 0;
+            for addr in addrs {
+                if let IpAddr::V4(v4) = addr.ip()
+                    && is_public_ipv4(v4)
+                    && !cands.contains(&IpAddr::V4(v4))
+                {
+                    cands.push(IpAddr::V4(v4));
+                    added += 1;
+                    if added >= 3 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    cands.truncate(8);
+    cands
+}
+
+/// Primary direct connection first; if an HTTPS :443 owner request hits a network failure,
+/// race Cloudflare preferred public IPv4 nodes while keeping the original hostname for TLS SNI.
+pub async fn send_owner_with_cf_fallback(r: AppRequest) -> Result<Reply, ApiError> {
+    match start_with(r.clone(), Reach::Owner).await {
+        Ok(reply) => Ok(reply),
+        Err(first_err) => {
+            if first_err.code != ErrorCode::NetworkFailed || std::env::var("EVUIOS_NO_CF_PREFER").as_deref() == Ok("1") {
+                return Err(first_err);
+            }
+            let Ok((host, port)) = split_url(&r.url) else {
+                return Err(first_err);
+            };
+            if !r.url.starts_with("https://") || port != 443 || host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok() {
+                return Err(first_err);
+            }
+            let cands = resolve_cf_candidates().await;
+            if cands.is_empty() {
+                return Err(first_err);
+            }
+            // Race TCP+TLS+HTTP connects in parallel; first candidate to answer wins.
+            let mut set = tokio::task::JoinSet::new();
+            for ip in cands {
+                let req_clone = r.clone();
+                set.spawn(async move {
+                    let addr = SocketAddr::new(ip, 443);
+                    let res = tokio::time::timeout(
+                        Duration::from_secs(4),
+                        start_at(req_clone, &[addr], Proof::Public),
+                    )
+                    .await;
+                    match res {
+                        Ok(Ok(reply)) => Some((ip, reply)),
+                        _ => None,
+                    }
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                if let Ok(Some((winner_ip, reply))) = joined {
+                    *CF_WINNER_CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some((Instant::now(), winner_ip));
+                    set.abort_all();
+                    return Ok(reply);
+                }
+            }
+            Err(first_err)
+        }
+    }
+}
+
 /// Asks for a file of a software source. Release hosts such as GitHub redirect; every hop is checked again.
+/// Automatically tries self-hosted primary first and falls back to Cloudflare preferred-IP race on network errors.
 /// `raw`: see [`AppRequest`].
 pub async fn follow(url: &str, headers: BTreeMap<String, String>, raw: bool) -> Result<Reply, ApiError> {
     let mut r = AppRequest { url: url.to_owned(), headers, raw, ..AppRequest::default() };
     for _ in 0..5 {
-        let reply = start_with(r.clone(), Reach::Owner).await?;
+        let reply = send_owner_with_cf_fallback(r.clone()).await?;
         if !matches!(reply.status, 301 | 302 | 303 | 307 | 308) {
             return Ok(reply);
         }

@@ -68,8 +68,61 @@ pub struct Manifest {
     /// Values and actions other apps and automations may use, if the owner lets them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provides: Option<Provides>,
+    /// Declared presentation surfaces (`drawer`, `home`, `topbar`, `switch`).
+    /// Packages with only `topbar` / `switch` install instantaneously without touching the car drawer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<Surface>,
+    /// Quick-toggle sub-switches exposed inside the EvuiOS top-bar Quick Control panel (max 3 per app).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quick_switches: Vec<QuickSwitchSpec>,
     #[serde(default)]
     pub store: Store,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    Drawer,
+    Home,
+    Topbar,
+    Switch,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickSwitchSpec {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    /// Boolean setting key in `manifest.settings` toggled by this topbar switch.
+    pub setting_key: String,
+    #[serde(default)]
+    pub park_only: bool,
+}
+
+impl Manifest {
+    /// True when this package targets only topbar/switch/home surfaces and requires no OEM drawer icon.
+    pub fn is_iconless_instant(&self) -> bool {
+        if self.surfaces.is_empty() {
+            return self.ui.is_none() && !self.quick_switches.is_empty();
+        }
+        !self.surfaces.contains(&Surface::Drawer)
+            && (self.surfaces.contains(&Surface::Topbar) || self.surfaces.contains(&Surface::Switch))
+    }
+
+    pub fn surface_badge(&self) -> Option<&'static str> {
+        if !self.is_iconless_instant() {
+            return None;
+        }
+        let has_topbar = self.surfaces.contains(&Surface::Topbar);
+        let has_switch = self.surfaces.contains(&Surface::Switch) || !self.quick_switches.is_empty();
+        match (has_topbar, has_switch) {
+            (true, true) => Some("顶栏+开关 · 免刷新秒装"),
+            (true, false) => Some("纯顶栏 · 免刷新秒装"),
+            (false, true) => Some("纯开关 · 免刷新秒装"),
+            (false, false) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -60,6 +60,7 @@ pub fn list(core: &Core, icon: impl Fn(&str, &str) -> Option<String>) -> Value {
             "permissions": m.caps().into_iter().map(|c| json!({"cap": c, "title": c.title_zh(), "level": c.level(), "reason": m.reason_for(c)})).collect::<Vec<_>>(),
             "high": m.declares(Cap::Root), "has_ui": m.ui.is_some(), "theme": m.theme.is_some(), "appearance": m.appearance.is_some(),
             "appearance_tags": appearance_tags, "background": m.works_behind(), "driving": m.driving(),
+            "surfaces": &m.surfaces, "surface_badge": m.surface_badge(), "iconless_instant": m.is_iconless_instant(),
             "missing": m.platform.features.iter().filter(|f| core.unavailable(f).is_some()).collect::<Vec<_>>(),
             "installed": here.map(|a| &a.manifest().version), "update": here.is_some_and(|a| o.updates(a)), "other_publisher": here.is_some_and(|a| !o.continues(a)),
             "in_settings": core.preinstalled.is_in_settings(&m.app_id),

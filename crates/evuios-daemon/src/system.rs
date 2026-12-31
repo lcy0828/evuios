@@ -16,7 +16,7 @@ use crate::core::Core;
 use crate::events::car_view;
 use crate::partners::{self, Right};
 use crate::privacy::{self, Way};
-use crate::{api, asks, automation, backup, car_skin, car_system, dashcam, devices, home, launcher, market, modes, module, native, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
+use crate::{api, asks, automation, backup, car_skin, car_system, dashcam, devices, home, launcher, market, modes, module, native, ota, places, power, qr_pocket, shell, store, themes, updates, usage, wants};
 
 fn bt_notify(core: &Arc<Core>) -> crate::bluetooth::NotifyFn {
     let core = Arc::clone(core);
@@ -27,16 +27,8 @@ fn bt_notify(core: &Arc<Core>) -> crate::bluetooth::NotifyFn {
 async fn set_extra(core: &Arc<Core>, key: &str, on: bool) -> Result<String, String> {
     match key {
         "clean_ota_cache" => {
-            if core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
-                return Err("请先挂入 P 挡并停稳".into());
-            }
-            let system = core.cfg.system_root.clone();
-            let (done, message) = blocking(move || car_system::clean_ota_cache(&system)).await?;
-            if !done {
-                return Err(message);
-            }
-            core.audit("evuios", None, "system", &message);
-            Ok(message)
+            let res = ota::clean_now(core, "firmware").await?;
+            Ok(res.message)
         }
         "prevent_service_persist" => {
             let status = car_system::service_persist_status(&core.cfg.system_root);
@@ -64,38 +56,62 @@ fn ota_block_reason(reason: evuios_api::FeatureReason) -> &'static str {
     }
 }
 
-/// One switch for the owner, backed solely by EvuiOS's own vehicle interface (no toolbox fallback).
+/// Unified OTA block toggle backed by EvuiOS's 4-layer zero-rootfs OTA guard + vehicle signal.
 async fn hold_updates(core: &Arc<Core>, on: bool) -> Result<(), String> {
-    if !on {
-        core.vehicle.release_key(api::OTA_KEY);
-        let _ = core.settings.change(|s| s.oem_extras.remove(HOLD_UPDATES));
-        changed(core);
-        return Ok(());
+    if on {
+        let host_ok = ota::host_guard_supported(&core.cfg.system_root);
+        if !host_ok && let Some(reason) = core.unavailable("system.ota_block") {
+            return Err(ota_block_reason(reason).into());
+        }
     }
-    if let Some(reason) = core.unavailable("system.ota_block") {
-        return Err(ota_block_reason(reason).into());
-    }
-    api::hold_updates(core, "evuios").await.map_err(|e| e.message)?;
-    changed(core);
+    core.settings
+        .change(|s| {
+            s.ota_guard.block_firmware = on;
+            if !on {
+                s.oem_extras.remove(HOLD_UPDATES);
+            }
+        })
+        .map_err(|e| format!("保存失败：{e}"))?;
+    let st = ota::apply_all(core).await?;
+    let msg = if on {
+        if st.reboot_guard_active || st.block_cloud_reboot {
+            "已开启系统 OTA 阻断与云端强启防护"
+        } else {
+            "已开启系统 OTA 阻断"
+        }
+    } else {
+        "已恢复原车系统 OTA 更新"
+    };
+    core.audit("evuios", None, "system", msg);
+    notify_car_popup(core, format!("✓ EvuiOS · {msg}"), if on { "#34d399" } else { "#60a5fa" });
     Ok(())
 }
 
 fn updates_held(core: &Core) -> Value {
     let by = core.vehicle.changed_by(api::OTA_KEY);
-    let on = by.is_some();
+    let guard_on = core.settings.read(|s| s.ota_guard.block_firmware);
+    let on = guard_on || by.is_some();
     let unavailable = core.unavailable("system.ota_block");
-    let possible = unavailable.is_none();
-    let reason = unavailable.map(ota_block_reason);
+    let host_ok = ota::host_guard_supported(&core.cfg.system_root);
+    let possible = unavailable.is_none() || host_ok;
+    let reason = (!possible).then(|| unavailable.map(ota_block_reason)).flatten();
     json!({"on": on, "possible": possible, "reason": reason, "by": by.filter(|a| a != "evuios").map(|a| core.app_name(&a))})
 }
 
 async fn restore_car(core: &Arc<Core>) -> Result<(), String> {
     core.end_keep_awake();
+    ota::disable_all(core).await;
     let _ = modes::exit_all(core).await;
     core.vehicle.release_all();
     let c_skin = core.clone();
     let _ = blocking(move || car_skin::restore_all(&c_skin)).await;
-    let _ = core.settings.change(|s| s.oem_extras.clear());
+    let _ = core.settings.change(|s| {
+        s.oem_extras.clear();
+        s.ssh_driving_override = false;
+        s.service_geofence_bypass = false;
+    });
+    let sys_ssh = core.cfg.system_root.clone();
+    let _ = blocking(move || car_system::set_ssh_driving_override(&sys_ssh, false)).await;
     core.audit("evuios", None, "system", "已恢复车辆原厂默认设置");
     core.statusbar.notify();
     core.theme_changed();
@@ -429,9 +445,16 @@ fn overview(core: &Core, in_car: bool) -> Value {
         "hotspot": hotspot,
         "privacy": privacy_summary,
         "apps": core.apps.snapshot().apps.values().map(|a| app_card(core, a)).collect::<Vec<_>>(),
-        "keep_awake": keep.map(|k| json!({"until": rfc3339(k.until), "app_id": k.app_id, "app_name": core.app_name(&k.app_id)})),
+        "keep_awake": keep.map(|k| json!({
+            "until": (!power::is_continuous(&k)).then(|| rfc3339(k.until)),
+            "continuous": power::is_continuous(&k),
+            "app_id": k.app_id,
+            "app_name": core.app_name(&k.app_id),
+        })),
+        "keep_awake_min_soc": power::min_soc(core),
         "battery_known": power::battery(core).is_some(),
         "updates_held": updates_held(core),
+        "telemetry": crate::telemetry::view(core),
         "phone_offer": phone, "notices": core.notices.list(), "wants": wants::view(core), "shortcuts": shortcuts(core),
         "window": core.windows.active(), "installs": store::waiting(core), "home": home::view(core), "shop": home::shop(core),
         "appearance": appearance_overview(core),
@@ -505,12 +528,185 @@ fn detail(core: &Core, app_id: &str) -> Result<Value, String> {
 }
 
 pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<Value, String> {
+    match method {
+        "telemetry.view"
+        | "telemetry.configure"
+        | "telemetry.report"
+        | "platform.view"
+        | "platform.update"
+        | "platform.roll_back"
+        | "overview"
+        | "backup.view"
+        | "backup.make"
+        | "backup.receive"
+        | "backup.cancel"
+        | "backup.restore"
+        | "backup.erase"
+        | "store.sources"
+        | "store.add_source"
+        | "store.remove_source"
+        | "store.sync"
+        | "store.prepare"
+        | "store.stop"
+        | "store.install"
+        | "store.cancel"
+        | "app.detail"
+        | "app.saving"
+        | "app.stop_saving"
+        | "usage.view"
+        | "app.uninstall"
+        | "app.roll_back"
+        | "app.set_grant"
+        | "app.set_signal_denied"
+        | "vehicle.catalog"
+        | "raw.index"
+        | "raw.read"
+        | "raw.diff"
+        | "raw.write"
+        | "app.set_partner"
+        | "app.find_devices"
+        | "app.link_device"
+        | "app.unlink_device"
+        | "app.set_setting"
+        | "place.list"
+        | "place.save_here"
+        | "place.set_radius"
+        | "place.remove"
+        | "app.set_rule"
+        | "app.set_background"
+        | "app.logs"
+        | "app.logs.clear"
+        | "app.restart"
+        | "app.data.clear"
+        | "prompt.answer"
+        | "want.ask"
+        | "shell.bind"
+        | "shell.open"
+        | "shell.close"
+        | "shell.visible"
+        | "home.set"
+        | "clock.set"
+        | "share.cancel"
+        | "notice.clear"
+        | "audit.list"
+        | "audit.clear" => Box::pin(call_core_and_apps(core, method, p, way)).await,
+
+        "theme.list"
+        | "theme.set"
+        | "theme.follow"
+        | "appearance.view"
+        | "appearance.configure"
+        | "appearance.apply_package"
+        | "appearance.undo"
+        | "appearance.commit_draft"
+        | "appearance.restore_history"
+        | "appearance.reset_scope"
+        | "appearance.save_preset"
+        | "appearance.apply_preset"
+        | "appearance.delete_preset"
+        | "appearance.reload_ui"
+        | "appearance.reset_slot"
+        | "appearance.upload"
+        | "appearance.diy_link"
+        | "appearance.accept_phone"
+        | "appearance.dismiss_phone"
+        | "mode.developer"
+        | "mode.critical_raw_write"
+        | "mode.maintenance"
+        | "mode.show_hidden_apps"
+        | "modes.view"
+        | "modes.set"
+        | "modes.exit_all"
+        | "launcher.set_icon"
+        | "system.screenshot"
+        | "mode.leave_safe"
+        | "power.end_keep_awake"
+        | "power.keep_awake" => Box::pin(call_appearance_and_modes(core, method, p, way)).await,
+
+        "ota.hold"
+        | "ota.configure"
+        | "ota.clean"
+        | "system.snapshot"
+        | "launcher.reconcile"
+        | "system.extra"
+        | "system.restore_car"
+        | "hotspot.toggle"
+        | "system.hotspot" => Box::pin(call_ota_and_snapshot(core, method, p, way)).await,
+
+        "wifi.status"
+        | "wifi.power"
+        | "wifi.scan"
+        | "wifi.connect"
+        | "wifi.disconnect"
+        | "wifi.forget"
+        | "bluetooth.status"
+        | "bluetooth.power"
+        | "bluetooth.discoverable"
+        | "bluetooth.scan"
+        | "bluetooth.device"
+        | "bluetooth.confirm_passkey"
+        | "bluetooth.switch_stack"
+        | "resources.status"
+        | "audio.control" => Box::pin(call_network_and_bt(core, method, p, way)).await,
+
+        "system.rescue"
+        | "system.ssh_override"
+        | "system.geofence"
+        | "system.car_popup"
+        | "system.restart"
+        | "phone.link"
+        | "phone.dismiss"
+        | "window.open"
+        | "shortcut.open"
+        | "window.close"
+        | "privacy.view"
+        | "privacy.configure"
+        | "privacy.lock"
+        | "statusbar.view"
+        | "statusbar.configure"
+        | "statusbar.action"
+        | "statusbar.restart"
+        | "statusbar.fullscreen" => Box::pin(call_ops_and_shell(core, method, p, way)).await,
+
+        _ => {
+            tracing::debug!(method, at = ?Instant::now(), "unknown system call");
+            Err(format!("没有接口 {method}"))
+        }
+    }
+}
+
+async fn call_core_and_apps(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<Value, String> {
     let in_car = way == Way::Screen;
     let ok = || Ok(json!({}));
     let app = || get::<String>(&p, "app_id");
     let only_in_car = |what: &str| if in_car { Ok(()) } else { Err(format!("{what}只能在车机屏幕上操作")) };
     let saved = |e: std::io::Error| format!("保存失败：{e}");
     match method {
+        "telemetry.view" => Ok(crate::telemetry::view(core)),
+        "telemetry.configure" => {
+            core.settings
+                .change(|s| {
+                    if let Some(v) = p.get("auto_error_report").and_then(Value::as_bool) {
+                        s.telemetry.auto_error_report = v;
+                    }
+                    if let Some(raw) = p.get("endpoint_override") {
+                        s.telemetry.endpoint_override = raw
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|u| !u.is_empty())
+                            .map(str::to_owned);
+                    }
+                })
+                .map_err(|e| format!("保存诊断上报设置失败：{e}"))?;
+            changed(core);
+            Ok(crate::telemetry::view(core))
+        }
+        "telemetry.report" => {
+            let source = p.get("source").and_then(Value::as_str).unwrap_or("manual");
+            let app_id = p.get("app_id").and_then(Value::as_str);
+            let message = p.get("message").and_then(Value::as_str).unwrap_or("车主手动一键上报诊断快照");
+            crate::telemetry::send_report(core, source, app_id, message, true).await
+        }
         "platform.view" => Ok(updates::view(core)),
         "platform.update" => {
             only_in_car("升级")?;
@@ -708,6 +904,66 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             ok()
         }
         "app.logs" => Ok(json!({"lines": core.logs.after(&app()?, p["after"].as_u64().unwrap_or(0))})),
+        "app.logs.clear" => {
+            let id = app()?;
+            core.logs.clear(&id);
+            Ok(json!({"cleared": true}))
+        }
+        "app.restart" => {
+            let id = app()?;
+            let a = core.apps.get(&id).ok_or_else(|| "应用未安装".to_owned())?;
+            let name = a.manifest().name.clone();
+            store::halt_programs(core, &id).await;
+            let _ = core.settings.change(|s| {
+                s.background_off.remove(&id);
+            });
+            start_anew(core, &id).await;
+            core.audit(&id, None, "apps", &format!("重启了“{name}”后台服务"));
+            changed(core);
+            Ok(json!({"message": format!("已重启“{name}”后台服务")}))
+        }
+        "app.data.clear" => {
+            let id = app()?;
+            let a = core.apps.get(&id).ok_or_else(|| "应用未安装".to_owned())?;
+            let name = a.manifest().name.clone();
+            store::halt_programs(core, &id).await;
+            let data_dir = core.cfg.store_root.join("data").join(&id);
+            let freed_bytes = blocking(move || -> u64 {
+                fn dir_bytes(p: &std::path::Path) -> u64 {
+                    let Ok(rd) = std::fs::read_dir(p) else { return 0 };
+                    rd.flatten()
+                        .map(|e| {
+                            let path = e.path();
+                            let Ok(m) = std::fs::symlink_metadata(&path) else { return 0 };
+                            if m.file_type().is_symlink() {
+                                0
+                            } else if m.file_type().is_dir() {
+                                dir_bytes(&path)
+                            } else {
+                                m.len()
+                            }
+                        })
+                        .sum()
+                }
+                let bytes = dir_bytes(&data_dir);
+                if data_dir.exists() {
+                    let _ = std::fs::remove_dir_all(&data_dir);
+                    let _ = std::fs::create_dir_all(&data_dir);
+                }
+                bytes
+            })
+            .await?;
+            let _ = core.settings.change(|s| {
+                s.app_settings.remove(&id);
+            });
+            core.logs.clear(&id);
+            start_anew(core, &id).await;
+            let mb = (freed_bytes as f64) / 1_048_576.0;
+            let msg = format!("已清空“{name}”的应用数据（释放 {mb:.1} MB，安装包与权限已保留）");
+            core.audit(&id, None, "apps", &msg);
+            changed(core);
+            Ok(json!({"freed_bytes": freed_bytes, "message": msg}))
+        }
 
         "prompt.answer" => {
             let id: String = get(&p, "id")?;
@@ -815,7 +1071,17 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             core.audit_log().clear();
             ok()
         }
+        _ => Err(format!("没有接口 {method}")),
+    }
+}
 
+async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<Value, String> {
+    let in_car = way == Way::Screen;
+    let ok = || Ok(json!({}));
+    let app = || get::<String>(&p, "app_id");
+    let only_in_car = |what: &str| if in_car { Ok(()) } else { Err(format!("{what}只能在车机屏幕上操作")) };
+    let saved = |e: std::io::Error| format!("保存失败：{e}");
+    match method {
         "theme.list" => {
             let (theme, follow) = core.settings.read(|s| (s.theme.clone(), s.theme_follows_day_night));
             let car = core.vehicle.snapshot();
@@ -1194,24 +1460,91 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             core.end_keep_awake();
             ok()
         }
-        "power.keep_awake" => power::keep_awake(core, "evuios", &p["minutes"]).await.map_err(|e| e.message),
+        "power.keep_awake" => {
+            if let Some(min_soc) = p.get("min_soc").and_then(Value::as_u64) {
+                let clamped = (min_soc as u8).clamp(15, 50);
+                core.settings.change(|s| s.keep_awake_min_soc = clamped).map_err(|e| format!("保存失败：{e}"))?;
+                changed(core);
+                if p.get("minutes").is_none() && p.get("continuous").is_none() {
+                    return Ok(json!({"min_soc": clamped}));
+                }
+            }
+            let req = if p.get("continuous").and_then(Value::as_bool) == Some(true) {
+                json!("continuous")
+            } else {
+                p["minutes"].clone()
+            };
+            power::keep_awake(core, "evuios", &req).await.map_err(|e| e.message)
+        }
+        _ => Err(format!("没有接口 {method}")),
+    }
+}
+
+async fn call_ota_and_snapshot(core: &Arc<Core>, method: &str, p: Value, _way: Way) -> Result<Value, String> {
+    let ok = || Ok(json!({}));
+    match method {
         "ota.hold" => {
             hold_updates(core, get(&p, "on")?).await?;
             ok()
+        }
+        "ota.configure" => {
+            core.settings
+                .change(|s| {
+                    if let Some(v) = p.get("block_firmware").and_then(Value::as_bool) {
+                        s.ota_guard.block_firmware = v;
+                    }
+                    if let Some(v) = p.get("block_maps_games").and_then(Value::as_bool) {
+                        s.ota_guard.block_maps_games = v;
+                    }
+                    if let Some(v) = p.get("block_cloud_reboot").and_then(Value::as_bool) {
+                        s.ota_guard.block_cloud_reboot = v;
+                    }
+                    if let Some(v) = p.get("auto_clean_on_boot").and_then(Value::as_bool) {
+                        s.ota_guard.auto_clean_on_boot = v;
+                    }
+                })
+                .map_err(|e| format!("保存 OTA 配置失败：{e}"))?;
+            let status = ota::apply_all(core).await?;
+            let summary = if status.block_firmware {
+                format!(
+                    "已更新 OTA 防护：系统固件阻断开启{}{}",
+                    if status.block_cloud_reboot { " · 云端强启拦截开启" } else { "" },
+                    if status.block_maps_games { " · 地图/游戏同步暂停" } else { "" }
+                )
+            } else if status.block_maps_games {
+                "已暂停导航地图与游戏包更新（系统固件保持默认）".into()
+            } else {
+                "已恢复原车默认 OTA 拉取策略".into()
+            };
+            core.audit("evuios", None, "system", &summary);
+            notify_car_popup(core, format!("✓ EvuiOS · {summary}"), "#34d399");
+            Ok(json!({"ota_guard": status, "message": summary}))
+        }
+        "ota.clean" => {
+            let scope = p.get("scope").and_then(Value::as_str).unwrap_or("firmware");
+            let res = ota::clean_now(core, scope).await?;
+            Ok(serde_json::to_value(res).unwrap_or_else(|_| json!({"ok": true})))
         }
         "system.snapshot" => {
             let root = core.cfg.store_root.clone();
             let sys_root = core.cfg.system_root.clone();
             let run_root = core.cfg.run_root.clone();
             let hotspot_installed = core.apps.get("evui.hotspot").is_some();
-            let (s, usb, ota_cache, hotspot_ok, evui_hotspot, restart) = blocking(move || {
+            let ota_cfg = core.settings.read(|s| s.ota_guard.clone());
+            let simulated = core.cfg.dev;
+            let (gw_live, st_live) = ota::read_live_flashing(core).await;
+            let st_live_c = st_live.clone();
+            let (s, usb, ota_cache, ota_guard, hotspot_ok, evui_hotspot, restart, ssh_override) = blocking(move || {
+                let flashing = ota::check_flashing_busy(&sys_root, gw_live, st_live_c.as_deref());
                 (
                     car_system::collect_system_snapshot(&root, &sys_root),
                     dashcam::locate_teslacam_root().is_some(),
-                    car_system::ota_cache_status(&sys_root),
+                    ota::ota_cache_status_with_live(&sys_root, gw_live, st_live_c.as_deref()),
+                    ota::status(&sys_root, &run_root, &ota_cfg, simulated, flashing),
                     car_system::oem_hotspot_supported(&sys_root),
                     car_system::read_evui_hotspot_state(&run_root, hotspot_installed),
                     car_system::car_restart_capabilities(&sys_root),
+                    car_system::ssh_driving_override_status(&sys_root),
                 )
             })
             .await?;
@@ -1291,12 +1624,24 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
                 "system": s,
                 "dashcam_drive": usb,
                 "ota_cache": ota_cache,
+                "ota_guard": ota_guard,
                 "ota_live": ota_live,
                 "evui_hotspot": evui_hotspot,
                 "oem_hotspot_available": hotspot_ok,
                 "extras": extras,
                 "extras_available": extras_available,
                 "restart": restart,
+                "ssh_override": {
+                    "supported": ssh_override.supported || simulated,
+                    "active": if simulated { core.settings.read(|st| st.ssh_driving_override) } else { ssh_override.active },
+                    "persisted": core.settings.read(|st| st.ssh_driving_override),
+                    "reason": ssh_override.reason,
+                },
+                "service_geofence": {
+                    "enabled": core.settings.read(|st| st.service_geofence_bypass),
+                    "flag_active": ota::geofence_flag_active(&core.cfg.run_root),
+                    "native_plugin": core.vehicle.has_native_plugin() || simulated,
+                },
                 "launcher": core.launcher.view(),
                 "modes_summary": core.modes.active_summary(core),
                 "ledger": ledger,
@@ -1400,6 +1745,14 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
                 (false, message) => Err(message),
             }
         }
+        _ => Err(format!("没有接口 {method}")),
+    }
+}
+
+async fn call_network_and_bt(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<Value, String> {
+    let in_car = way == Way::Screen;
+    let only_in_car = |what: &str| if in_car { Ok(()) } else { Err(format!("{what}只能在车机屏幕上操作")) };
+    match method {
         "wifi.status" => {
             let run_root = core.cfg.run_root.clone();
             let sys_root = core.cfg.system_root.clone();
@@ -1666,6 +2019,98 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
             };
             core.audit("evuios", None, "system", &message);
             Ok(json!({"message": message}))
+        }
+        _ => Err(format!("没有接口 {method}")),
+    }
+}
+
+async fn call_ops_and_shell(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<Value, String> {
+    let in_car = way == Way::Screen;
+    let ok = || Ok(json!({}));
+    let only_in_car = |what: &str| if in_car { Ok(()) } else { Err(format!("{what}只能在车机屏幕上操作")) };
+    match method {
+        "system.rescue" => {
+            let action: String = get(&p, "action")?;
+            let kind = match action.as_str() {
+                "clean_cache" => car_system::RescueKind::CleanCache,
+                "restart_updater" => car_system::RescueKind::RestartUpdater,
+                "reload_network" => car_system::RescueKind::ReloadNetwork,
+                _ => return Err("不支持的维护动作".into()),
+            };
+            if matches!(kind, car_system::RescueKind::ReloadNetwork | car_system::RescueKind::RestartUpdater)
+                && core.vehicle.snapshot().connected
+                && !core.vehicle.is_parked()
+            {
+                return Err("请先挂入 P 挡并停稳后再执行此维护操作".into());
+            }
+            let sys = core.cfg.system_root.clone();
+            let run = core.cfg.run_root.clone();
+            let ota_block_active = core.settings.read(|s| s.ota_guard.block_firmware);
+            let simulated = core.cfg.dev;
+            let res = if simulated {
+                let message = match kind {
+                    car_system::RescueKind::CleanCache => "模拟环境：已完成着色器、浏览器缓存与日志清理".into(),
+                    car_system::RescueKind::RestartUpdater => {
+                        if ota_block_active {
+                            return Err("当前已开启 OTA 升级拦截，请先关闭拦截再重启原车更新器".into());
+                        }
+                        "模拟环境：已重启 OTA 软件更新服务".into()
+                    }
+                    car_system::RescueKind::ReloadNetwork => "模拟环境：已发送 ConnMan 网络栈重载指令".into(),
+                };
+                car_system::RescueResult { action, freed_kb: 0, removed_files: 0, message }
+            } else {
+                blocking(move || car_system::execute_rescue(&sys, &run, kind, ota_block_active)).await??
+            };
+            core.audit("evuios", None, "system", &res.message);
+            notify_car_popup(core, format!("✓ EvuiOS · {}", res.message), "#34d399");
+            Ok(serde_json::to_value(res).unwrap_or_else(|_| json!({"ok": true})))
+        }
+        "system.ssh_override" => {
+            let enabled: bool = get(&p, "enabled")?;
+            let sys = core.cfg.system_root.clone();
+            let simulated = core.cfg.dev;
+            let message = if simulated {
+                if enabled {
+                    "模拟环境：已开启原厂 22 端口行车不断连（/var/etc/override-ssh）".into()
+                } else {
+                    "模拟环境：已恢复原厂行车 SSH 策略".into()
+                }
+            } else {
+                blocking(move || car_system::set_ssh_driving_override(&sys, enabled)).await??
+            };
+            core.settings
+                .change(|s| s.ssh_driving_override = enabled)
+                .map_err(|e| format!("保存失败：{e}"))?;
+            core.audit("evuios", None, "system", &message);
+            notify_car_popup(core, format!("✓ EvuiOS · {message}"), "#34d399");
+            changed(core);
+            Ok(json!({"enabled": enabled, "message": message}))
+        }
+        "system.geofence" => {
+            let enabled: bool = get(&p, "enabled")?;
+            core.settings
+                .change(|s| s.service_geofence_bypass = enabled)
+                .map_err(|e| format!("保存失败：{e}"))?;
+            ota::sync_geofence_flag(&core.cfg.run_root, enabled);
+            core.vehicle.set_hook_state(Some(enabled), None);
+            let message = if enabled {
+                if core.vehicle.has_native_plugin() || core.cfg.dev {
+                    "已解除原厂服务模式地理围栏（内存中生效，重启原车或关闭即恢复）"
+                } else {
+                    "已写入地理围栏解除标志，待原车 QtCar 桥接组件加载后自动生效"
+                }
+            } else {
+                "已恢复原厂服务模式地理围栏限制"
+            };
+            core.audit("evuios", None, "system", message);
+            notify_car_popup(core, format!("✓ EvuiOS · {message}"), "#34d399");
+            changed(core);
+            Ok(json!({
+                "enabled": enabled,
+                "native_plugin": core.vehicle.has_native_plugin() || core.cfg.dev,
+                "message": message,
+            }))
         }
         "system.car_popup" => {
             only_in_car("向车机屏幕发送原生弹窗")?;

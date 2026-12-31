@@ -34,6 +34,8 @@ type sshService struct {
 	listeners map[string]net.Listener
 	trouble   string
 	sessions  map[string]*sshClient // 包括握手中的连接，关掉开关时一起结束
+	tempHash  string
+	tempUntil time.Time
 }
 
 type sshClient struct {
@@ -94,6 +96,21 @@ func sshHost(dir string) (ssh.Signer, error) {
 
 func sshCredentials(c config) bool { return c.SSH.Password != "" || len(c.SSH.Keys) > 0 }
 
+func (sh *sshService) hasTempPasswordLocked(now time.Time) bool {
+	if sh.tempHash != "" && now.Before(sh.tempUntil) {
+		return true
+	}
+	if sh.tempHash != "" {
+		sh.tempHash = ""
+		sh.tempUntil = time.Time{}
+	}
+	return false
+}
+
+func (sh *sshService) hasAnyCredentialsLocked(c config, now time.Time) bool {
+	return sshCredentials(c) || sh.hasTempPasswordLocked(now)
+}
+
 func validSSHPort(port int) bool {
 	return port >= 1024 && port <= 65535 && port != 2222 && port != 49600 && port != webPort && port != 49603
 }
@@ -118,8 +135,10 @@ func (sh *sshService) syncConfig() {
 		}
 	}
 	ready := c.SSH.On && sh.host != nil
+	now := time.Now()
+	hasCreds := sh.hasAnyCredentialsLocked(c, now)
 	wanted := map[string]bool{}
-	if ready && c.SSH.Wifi && sshCredentials(c) && validSSHPort(c.SSH.Port) {
+	if ready && c.SSH.Wifi && hasCreds && validSSHPort(c.SSH.Port) {
 		for ip := range sshWifiAddresses() {
 			wanted[net.JoinHostPort(ip.String(), strconv.Itoa(c.SSH.Port))] = true
 		}
@@ -146,7 +165,7 @@ func (sh *sshService) syncConfig() {
 		changed = true
 	}
 	for _, client := range sh.sessions {
-		if !ready || (!client.free && !sshCredentials(c)) ||
+		if !ready || (!client.free && !hasCreds) ||
 			(client.Way == "wifi" && !wanted[client.conn.LocalAddr().String()]) ||
 			(client.Way == "tailscale" && (!c.Tailscale.On || (client.free && !c.SSH.Free))) {
 			client.conn.Close()
@@ -216,7 +235,11 @@ func (sh *sshService) state() map[string]any {
 		}
 	}
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].Since > sessions[j].Since })
-	return map[string]any{"on": c.On, "port": c.Port, "wifi": c.Wifi, "wifi_ips": ips, "free": c.Free, "password": c.Password != "", "keys": keys, "host_print": fp, "trouble": trouble, "sessions": sessions}
+	var tempUntilMs int64
+	if sh.hasTempPasswordLocked(time.Now()) {
+		tempUntilMs = sh.tempUntil.UnixMilli()
+	}
+	return map[string]any{"on": c.On, "port": c.Port, "wifi": c.Wifi, "wifi_ips": ips, "free": c.Free, "password": c.Password != "", "temp_password_until": tempUntilMs, "keys": keys, "host_print": fp, "trouble": trouble, "sessions": sessions}
 }
 
 // 由 tsnet 调用，owner 必须是核验后的账号，不能从请求头取得。
@@ -255,7 +278,7 @@ func (sh *sshService) serve(conn net.Conn, owner string, freePort bool, ln net.L
 	} else {
 		allowed = allowed && c.Tailscale.On
 	}
-	if !allowed || (freePort && !c.SSH.Free) || (!freePort && !sshCredentials(c)) {
+	if !allowed || (freePort && !c.SSH.Free) || (!freePort && !sh.hasAnyCredentialsLocked(c, time.Now())) {
 		sh.mu.Unlock()
 		return
 	}
@@ -340,22 +363,32 @@ func (sh *sshService) serve(conn net.Conn, owner string, freePort bool, ln net.L
 			return denied
 		}
 	} else {
-		// 不允许 gliderssh 在无回调的情况下自动免密。每次认证都看最新的设置。
+		// 不允许 gliderssh 在无回调的情况下自动免密。每次认证都看最新的设置（支持常规密码 + 30 分钟临时救急密码）。
 		server.PublicKeyHandler = func(ctx glider.Context, key glider.PublicKey) error {
 			return checkKey(ctx.User(), key)
 		}
-		if c.SSH.Password != "" {
-			server.PasswordHandler = func(ctx glider.Context, password string) bool {
-				current := sh.store.get().SSH
-				if !current.On || ctx.User() != "root" || current.Password == "" || len(password) > 72 || !sh.passwords.Allow() {
-					return false
-				}
-				if bcrypt.CompareHashAndPassword([]byte(current.Password), []byte(password)) != nil {
-					return false
-				}
+		server.PasswordHandler = func(ctx glider.Context, password string) bool {
+			current := sh.store.get().SSH
+			if !current.On || ctx.User() != "root" || len(password) > 72 || !sh.passwords.Allow() {
+				return false
+			}
+			if current.Password != "" && bcrypt.CompareHashAndPassword([]byte(current.Password), []byte(password)) == nil {
 				latest := sh.store.get().SSH
 				return latest.On && latest.Password == current.Password
 			}
+			sh.mu.Lock()
+			var tempHash string
+			if sh.hasTempPasswordLocked(time.Now()) {
+				tempHash = sh.tempHash
+			}
+			sh.mu.Unlock()
+			if tempHash != "" && bcrypt.CompareHashAndPassword([]byte(tempHash), []byte(password)) == nil {
+				sh.mu.Lock()
+				stillValid := sh.hasTempPasswordLocked(time.Now()) && sh.tempHash == tempHash
+				sh.mu.Unlock()
+				return stillValid && sh.store.get().SSH.On
+			}
+			return false
 		}
 	}
 	server.HandleConn(conn)

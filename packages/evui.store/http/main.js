@@ -173,7 +173,7 @@ function act(o, whole) {
     o.installed && pureSkin && (whole || !o.update) && button(whole ? '启用 / 混搭' : '启用', () => openAppearanceStudio(o), 'evui-btn-primary'),
     o.installed && !pureSkin && !o.in_settings && o.has_ui !== false && (whole || !o.update)
       && (isSelf ? button('当前应用', () => {}, 'evui-btn-quiet', true) : button('打开', start)),
-    whole && o.installed && button('应用设置', () => evuios.apps.settings(o.app_id)),
+    whole && o.installed && button('权限 / 日志 / 运维', () => evuios.apps.settings(o.app_id)),
     whole && o.installed && o.removable && button('卸载', () => evuios.apps.uninstall(o.app_id)),
   ];
 }
@@ -183,6 +183,7 @@ function act(o, whole) {
 const from = (o) => offers.some((x) => x.app_id === o.app_id && x.source !== o.source) && `来自“${sourceOf(o)}”`;
 const cardBadge = (o) => {
   if (o.update) return tag(`${o.installed} → ${o.version}`, 'evui-tag-success');
+  if (o.surface_badge) return tag(o.surface_badge, 'evui-tag-success');
   if (isAppearancePkg(o)) return tag('主题套装');
   return tag(o.official ? '官方' : origin(o));
 };
@@ -266,7 +267,7 @@ function details(o) {
     el('div', {}, button('‹ 返回列表', () => { open = ''; draw(); })),
     el('div', { className: 'evui-row evui-wrap', style: 'gap:22px' }, icon(o, true),
       el('div', { className: 'evui-grow evui-stack', style: 'gap:6px' },
-        el('h2', { className: 'evui-title' }, o.name, ' ', o.high && tag('高权限', 'evui-tag-danger')),
+        el('h2', { className: 'evui-title' }, o.name, ' ', o.high && tag('高权限', 'evui-tag-danger'), ' ', o.surface_badge && tag(o.surface_badge, 'evui-tag-success')),
         tagsOf(o).length > 0 && el('div', { className: 'evui-row evui-wrap', style: 'gap:6px' },
           ...appearanceBadges(o),
           isPureStaticSkin(o) && tag('零脚本 · 免 Root 无损挂载', 'evui-tag-success')),

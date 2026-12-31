@@ -117,6 +117,8 @@ enum Inbound {
         #[serde(default)]
         driver_alert: Option<bool>,
         #[serde(default)]
+        driver_alert_mask: Option<u32>,
+        #[serde(default)]
         cabin: Option<CabinFeed>,
         #[serde(default)]
         extended: BTreeMap<String, serde_json::Value>,
@@ -228,6 +230,8 @@ struct Inner {
     phone_state: String,
     prompt_playing: bool,
     ui_tweaks: BTreeMap<String, bool>,
+    hook_service_geofence: bool,
+    hook_ota_ui_suppress: bool,
 }
 
 pub struct VehicleService {
@@ -274,6 +278,8 @@ impl VehicleService {
                 phone_state: "none".into(),
                 prompt_playing: false,
                 ui_tweaks: BTreeMap::new(),
+                hook_service_geofence: false,
+                hook_ota_ui_suppress: false,
             }),
             state: watch::Sender::new(Snapshot::default()),
             keys: broadcast::Sender::new(32),
@@ -494,6 +500,29 @@ impl VehicleService {
         }
     }
 
+    /// Synchronize reversible ELF GOT/PLT hooks (`service_geofence` bypass and `ota_ui_suppress`)
+    /// with `libEvuiOsHubView.so` in real time, replayed automatically on plugin reconnect.
+    pub fn set_hook_state(&self, service_geofence: Option<bool>, ota_ui_suppress: Option<bool>) {
+        let mut g = self.inner.lock().unwrap();
+        let next_geo = service_geofence.unwrap_or(g.hook_service_geofence);
+        let next_ota = ota_ui_suppress.unwrap_or(g.hook_ota_ui_suppress);
+        if g.hook_service_geofence == next_geo && g.hook_ota_ui_suppress == next_ota {
+            return;
+        }
+        g.hook_service_geofence = next_geo;
+        g.hook_ota_ui_suppress = next_ota;
+        if let Some((_, link)) = &g.native_link {
+            let _ = link.send(format!(
+                "{}\n",
+                json!({
+                    "cmd": "hook_state",
+                    "service_geofence": next_geo,
+                    "ota_ui_suppress": next_ota,
+                })
+            ));
+        }
+    }
+
     /// Listen for the plugin until the process ends.
     pub fn listen(self: &Arc<Self>, path: &Path) -> std::io::Result<()> {
         let _ = std::fs::remove_file(path);
@@ -594,6 +623,16 @@ impl VehicleService {
                         json!({"cmd": "ui_tweak", "view": view, "hidden": *hidden})
                     ));
                 }
+                if g.hook_service_geofence || g.hook_ota_ui_suppress {
+                    let _ = link.send(format!(
+                        "{}\n",
+                        json!({
+                            "cmd": "hook_state",
+                            "service_geofence": g.hook_service_geofence,
+                            "ota_ui_suppress": g.hook_ota_ui_suppress,
+                        })
+                    ));
+                }
             }
             (id, !was_connected)
         };
@@ -682,7 +721,7 @@ impl VehicleService {
                     }
                 });
             }
-            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, gps, ui_popup, driver_alert, cabin, extended } => {
+            Inbound::Telemetry { gear, speed_kph, battery_soc_percent, day_mode, display_on, display_off_seconds, sentry, vin, lat_e6, lon_e6, gps, ui_popup, driver_alert, driver_alert_mask, cabin, extended } => {
                 let now = Instant::now();
                 if stands_in && self.has_native_plugin() {
                     self.state.send_modify(|s| {
@@ -721,6 +760,13 @@ impl VehicleService {
                     let location = gps
                         .map(|g| (g.lat, g.lon))
                         .or_else(|| (lat_e6 != 0 || lon_e6 != 0).then_some((lat_e6 as f64 / 1e6, lon_e6 as f64 / 1e6)));
+                    let resolved_alert_mask = driver_alert_mask
+                        .unwrap_or_else(|| if driver_alert == Some(true) { 1 } else { 0 });
+                    let resolved_alert = driver_alert.or(if driver_alert_mask.is_some() {
+                        Some(resolved_alert_mask != 0)
+                    } else {
+                        None
+                    });
                     *s = Snapshot {
                         connected: true,
                         received: Some(now),
@@ -742,7 +788,8 @@ impl VehicleService {
                         location,
                         gps,
                         ui_popup,
-                        driver_alert,
+                        driver_alert: resolved_alert,
+                        driver_alert_mask: resolved_alert_mask,
                         cabin: cabin.unwrap_or(prev_cabin),
                         extended: next_ext,
                         extended_at: next_at,

@@ -9,6 +9,7 @@ const HELP: &str = "evuios-daemon [选项]
   --run-root <目录>         运行时文件，默认 /run/evuios
   --simulate <地址:端口>    不连真车，改用模拟车辆，并在这个地址提供控制面板
   --role keeper             看护模式：意外退出后自动重新启动，新版本反复出错时退回上一版
+  --self-test               热自升级预检：验证二进制、配置解析与内嵌资源后立即退出
   --version";
 
 fn main() {
@@ -19,6 +20,18 @@ fn main() {
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let store_root = PathBuf::from(value("--store-root").unwrap_or_else(|| "/opt/games/usr/evuios".into()));
     let run_root = PathBuf::from(value("--run-root").unwrap_or_else(|| "/run/evuios".into()));
+    if args.iter().any(|a| a == "--self-test") {
+        match evuios_daemon::updates::self_test(&store_root) {
+            Ok(msg) => {
+                println!("{msg}");
+                return;
+            }
+            Err(e) => {
+                eprintln!("self-test 失败：{e}");
+                std::process::exit(42);
+            }
+        }
+    }
     if value("--role").as_deref() == Some("keeper") {
         let i = args.iter().position(|a| a == "--role").unwrap_or(0);
         let rest = [&args[..i], &args[i + 2..]].concat();

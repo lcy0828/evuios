@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -62,6 +66,68 @@ func (sh *sshService) handle(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			sh.log.add("删除了一把 SSH 公钥")
 		}
+	case "/api/ssh/keys/usb-scan":
+		found := scanUSBSSHKeys(defaultUSBRoots())
+		answer(w, map[string]any{"ok": true, "keys": found})
+		return
+	case "/api/ssh/keys/usb-import":
+		var q struct {
+			Lines []string `json:"lines"`
+			All   bool     `json:"all"`
+		}
+		if !read(&q) {
+			return
+		}
+		lines := q.Lines
+		if q.All {
+			for _, item := range scanUSBSSHKeys(defaultUSBRoots()) {
+				lines = append(lines, item.Line)
+			}
+		}
+		if len(lines) == 0 {
+			refuse(w, 400, say("U 盘中没有找到可导入的 OpenSSH 公钥（*.pub / authorized_keys）"))
+			return
+		}
+		if err = sh.addKeys(r.Context(), strings.Join(lines, "\n"), ""); err != nil {
+			refuse(w, 400, err)
+			return
+		}
+		sh.syncConfig()
+		sh.bell.ring()
+		answer(w, map[string]any{"ok": true, "imported": len(lines)})
+		return
+	case "/api/ssh/temp-password":
+		var q struct {
+			Action string `json:"action"`
+		}
+		if !read(&q) {
+			return
+		}
+		if q.Action == "clear" {
+			sh.mu.Lock()
+			sh.tempHash = ""
+			sh.tempUntil = time.Time{}
+			sh.mu.Unlock()
+			sh.log.add("关闭了临时 SSH 救急密码")
+			sh.syncConfig()
+			sh.bell.ring()
+			answer(w, map[string]any{"ok": true})
+			return
+		}
+		plain, hash, exp, genErr := generateTempSSHPassword()
+		if genErr != nil {
+			refuse(w, 500, say("无法生成临时密码"))
+			return
+		}
+		sh.mu.Lock()
+		sh.tempHash = hash
+		sh.tempUntil = exp
+		sh.mu.Unlock()
+		sh.log.add("生成了 30 分钟临时 SSH 救急密码")
+		sh.syncConfig()
+		sh.bell.ring()
+		answer(w, map[string]any{"ok": true, "password": plain, "expires_at": exp.UnixMilli()})
+		return
 	case "/api/ssh/end":
 		var q struct{ ID string }
 		if !read(&q) {
@@ -261,4 +327,124 @@ func (sh *sshService) addKeys(ctx context.Context, text, user string) error {
 		sh.log.add(fmt.Sprintf("添加了 %d 把 SSH 公钥", count))
 	}
 	return err
+}
+
+const tempPassAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+func generateTempSSHPassword() (string, string, time.Time, error) {
+	var raw [10]byte
+	max := big.NewInt(int64(len(tempPassAlphabet)))
+	for i := range raw {
+		n, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", "", time.Time{}, err
+		}
+		raw[i] = tempPassAlphabet[n.Int64()]
+	}
+	plain := fmt.Sprintf("%s-%s-%s", string(raw[0:4]), string(raw[4:8]), string(raw[8:10]))
+	hash, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	return plain, string(hash), time.Now().Add(30 * time.Minute), nil
+}
+
+type usbSSHKey struct {
+	File  string `json:"file"`
+	Name  string `json:"name"`
+	Kind  string `json:"kind"`
+	Print string `json:"print"`
+	Line  string `json:"line"`
+}
+
+func defaultUSBRoots() []string {
+	roots := []string{"/mnt/usb", "/media"}
+	for _, base := range []string{"/mnt/media", "/media"} {
+		if entries, err := os.ReadDir(base); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					roots = append(roots, filepath.Join(base, e.Name()))
+				}
+			}
+		}
+	}
+	return roots
+}
+
+func scanUSBSSHKeys(roots []string) []usbSSHKey {
+	seenPrint := map[string]bool{}
+	seenDir := map[string]bool{}
+	var out []usbSSHKey
+
+	scanFile := func(path string) {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 65536 {
+			return
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		keys, err := sshKeys(string(data), "")
+		if err != nil {
+			return
+		}
+		for _, k := range keys {
+			if seenPrint[k.Print] {
+				continue
+			}
+			seenPrint[k.Print] = true
+			out = append(out, usbSSHKey{
+				File:  filepath.Base(path),
+				Name:  k.Name,
+				Kind:  k.Kind,
+				Print: k.Print,
+				Line:  strings.TrimSpace(k.Line),
+			})
+			if len(out) >= 32 {
+				return
+			}
+		}
+	}
+
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		if depth > 2 || len(out) >= 32 || seenDir[dir] {
+			return
+		}
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() {
+			return
+		}
+		seenDir[dir] = true
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if len(out) >= 32 {
+				return
+			}
+			name := e.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			full := filepath.Join(dir, name)
+			if e.IsDir() {
+				if depth < 2 {
+					walk(full, depth+1)
+				}
+				continue
+			}
+			lower := strings.ToLower(name)
+			if strings.HasSuffix(lower, ".pub") || lower == "authorized_keys" || lower == "authorized_keys.txt" {
+				scanFile(full)
+			}
+		}
+	}
+
+	for _, r := range roots {
+		walk(r, 0)
+	}
+	return out
 }

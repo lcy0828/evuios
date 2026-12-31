@@ -379,6 +379,39 @@ pub struct AppearancePreset {
     pub snapshot: AppearanceRollback,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OtaGuardConfig {
+    /// Block system firmware OTA pulls (sv down + UID iptables + va.tesla.cn hosts + UI suppress).
+    pub block_firmware: bool,
+    /// Independently block navigation map & game package updates (`gadget-updater`, default false).
+    pub block_maps_games: bool,
+    /// Intercept cloud Odin `PROC_ICE_X_REBOOT.py` forced reboot task while OTA block is active.
+    pub block_cloud_reboot: bool,
+    /// Auto-clean partial firmware downloads on boot/wake while parked and not flashing.
+    pub auto_clean_on_boot: bool,
+}
+
+impl Default for OtaGuardConfig {
+    fn default() -> Self {
+        Self {
+            block_firmware: false,
+            block_maps_games: false,
+            block_cloud_reboot: true,
+            auto_clean_on_boot: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelemetryConfig {
+    /// Opt-in automatic redacted error reporting to our official diagnostic endpoint (default false).
+    pub auto_error_report: bool,
+    /// Optional custom diagnostic endpoint override; empty uses official source origin.
+    pub endpoint_override: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -428,6 +461,16 @@ pub struct Settings {
     pub launcher_icons: BTreeMap<String, bool>,
     /// Whether hidden bundled apps (e.g. `evui.automation`, `evui.trips`) are shown again.
     pub show_hidden_apps: bool,
+    /// Zero-rootfs 4-layer OTA upgrade guard settings.
+    pub ota_guard: OtaGuardConfig,
+    /// Keep OEM port-22 SSH alive while shifting to D/R via `/var/etc/override-ssh`.
+    pub ssh_driving_override: bool,
+    /// Opt-in redacted error reporting preferences.
+    pub telemetry: TelemetryConfig,
+    /// Custom low-battery stop threshold (%) for continuous Keep Awake (default 20%).
+    pub keep_awake_min_soc: u8,
+    /// Whether China-region native Service Mode geofence bypass hook is enabled.
+    pub service_geofence_bypass: bool,
 }
 
 impl Default for Settings {
@@ -460,6 +503,11 @@ impl Default for Settings {
             car_modes: BTreeMap::new(),
             launcher_icons: BTreeMap::new(),
             show_hidden_apps: false,
+            ota_guard: OtaGuardConfig::default(),
+            ssh_driving_override: false,
+            telemetry: TelemetryConfig::default(),
+            keep_awake_min_soc: 20,
+            service_geofence_bypass: false,
         }
     }
 }

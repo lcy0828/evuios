@@ -91,6 +91,10 @@ impl Logs {
         self.said.lock().unwrap().remove(app_id);
     }
 
+    pub fn clear(&self, app_id: &str) {
+        self.lines.lock().unwrap().remove(app_id);
+    }
+
     pub fn forget_app(&self, app_id: &str) {
         self.say_again(app_id);
         self.lines.lock().unwrap().remove(app_id);
