@@ -93,6 +93,8 @@ const CABIN_SLOW_SIGNALS: &[&str] = &[
     "HVAC_insideTempValid",
     "DAS_autopilotState",
     "VAPI_autopilotState",
+    "GUI_autopilotState",
+    "VAPI_fsdActive",
     "GUI_cruiseSetSpeed",
     "VAPI_cruiseSetSpeed",
     "GUI_speedLimit",
@@ -583,8 +585,13 @@ impl Car {
         });
         let right_hand_drive = bool_of("VAPI_rightHandDrive")
             || self.name("right_hand_drive").and_then(said).and_then(yes) == Some(true);
-        let autopilot_active = said("DAS_autopilotState").is_some_and(is_autopilot_engaged)
-            || said("VAPI_autopilotState").is_some_and(is_autopilot_engaged);
+        let autopilot_mode = classify_autopilot_mode(
+            said("DAS_autopilotState"),
+            said("VAPI_autopilotState"),
+            said("GUI_autopilotState"),
+            bool_of("VAPI_fsdActive"),
+        );
+        let autopilot_active = autopilot_mode != "off";
 
         let cruise_set_kph = resolve_display_or_mph_kph(
             f32_of("GUI_cruiseSetSpeed"),
@@ -654,6 +661,7 @@ impl Car {
             right_hand_drive,
             speed_unit_mph,
             autopilot_active,
+            autopilot_mode: autopilot_mode.to_owned(),
             cruise_set_kph,
             speed_limit_kph,
             rated_range_km,
@@ -863,13 +871,48 @@ fn blind_spot_on_the_left(positions: &str) -> bool {
     numbers.peek().is_some() && numbers.all(|n| n == "0" || n == "1")
 }
 
-fn is_autopilot_engaged(raw: &str) -> bool {
+fn classify_autopilot_single(raw: &str) -> &'static str {
     let t = raw.trim();
     if let Ok(code) = t.parse::<i32>() {
-        return matches!(code, 2..=6);
+        return match code {
+            5 | 6 => "fsd",
+            3 | 4 => "autosteer",
+            2 => "tacc",
+            _ => "off",
+        };
     }
     let lower = t.to_ascii_lowercase();
-    lower.contains("active") || lower.contains("autosteer") || lower.contains("tacc") || lower.contains("engaged")
+    if lower.contains("fsd") || lower.contains("navigate") || lower.contains("noa") || lower.contains("city") {
+        "fsd"
+    } else if lower.contains("steer") || lower.contains("active") || lower.contains("engaged") {
+        "autosteer"
+    } else if lower.contains("tacc") || lower.contains("cruise") {
+        "tacc"
+    } else {
+        "off"
+    }
+}
+
+fn classify_autopilot_mode(
+    das: Option<&str>,
+    vapi: Option<&str>,
+    gui: Option<&str>,
+    fsd_flag: bool,
+) -> &'static str {
+    let rank = |m: &str| match m {
+        "fsd" => 3,
+        "autosteer" => 2,
+        "tacc" => 1,
+        _ => 0,
+    };
+    let mut best = if fsd_flag { "fsd" } else { "off" };
+    for cand in [das, vapi, gui].into_iter().flatten() {
+        let mode = classify_autopilot_single(cand);
+        if rank(mode) > rank(best) {
+            best = mode;
+        }
+    }
+    best
 }
 
 fn resolve_display_or_mph_kph(gui: Option<f32>, vapi_mph: Option<f32>, speed_unit_mph: bool, min_val: f32, max_kph: f32) -> Option<u16> {

@@ -623,14 +623,50 @@ pub fn snapshot(core: &Core) -> Value {
         });
     }
 
+    let connect_running = core.native.is_running("evui.connect");
+    let connect_proj = if connect_running {
+        read_connect_projection_state(&core.cfg.run_root)
+    } else {
+        ConnectProjectionState::default()
+    };
+
+    all_items.push(json!({
+        "id": "system.driving_hud",
+        "title": "全屏投屏行驶胶囊（车速 / AP·FSD / 电量）",
+        "hidden": cfg.hidden_items.contains("system.driving_hud"),
+    }));
+    if connect_proj.full_width
+        && !cfg.hidden_items.contains("system.driving_hud")
+        && let Some((hud_label, hud_detail, hud_tone)) = format_fullscreen_driving_hud(&car, gear)
+    {
+        let w = core.statusbar.stabilize_width(
+            "system.driving_hud",
+            estimate_item_width_px(&hud_label, false, false, false).saturating_add(16),
+            now,
+        );
+        bar_items.push(BarItemView {
+            id: "system.driving_hud".into(),
+            kind: "driving".into(),
+            icon: "driving".into(),
+            label: hud_label,
+            detail: Some(hud_detail),
+            tone: hud_tone.into(),
+            dot: false,
+            tabular: true,
+            min_width_px: w,
+            badge: None,
+            app_id: Some("evui.connect".into()),
+        });
+    }
+
     all_items.push(json!({
         "id": "system.carplay_nav",
         "title": "CarPlay 实时导航胶囊",
         "hidden": cfg.hidden_items.contains("system.carplay_nav"),
     }));
-    if core.native.is_running("evui.connect")
+    if connect_running
         && !cfg.hidden_items.contains("system.carplay_nav")
-        && let Some((nav_label, nav_detail)) = read_carplay_nav_capsule(&core.cfg.run_root)
+        && let Some((nav_label, nav_detail)) = connect_proj.nav
     {
         let w = core.statusbar.stabilize_width("system.carplay_nav", estimate_item_width_px(&nav_label, true, true, false), now);
         bar_items.push(BarItemView {
@@ -1149,14 +1185,138 @@ fn carplay_maneuver_prefix(code: u64) -> &'static str {
     }
 }
 
-/// Read active CarPlay Turn-by-Turn guidance from `evui.connect`'s runtime `status.json`
-/// (`$EVUIOS_RUNTIME_DIR/status.json` = `<run_root>/native/evui.connect/run/status.json`)
-/// so the Tesla top status bar can show a compact glanceable navigation pill even when projection is minimized.
-fn read_carplay_nav_capsule(run_root: &std::path::Path) -> Option<(String, String)> {
-    let raw = std::fs::read_to_string(run_root.join("native/evui.connect/run/status.json"))
+#[derive(Default)]
+struct ConnectProjectionState {
+    full_width: bool,
+    nav: Option<(String, String)>,
+}
+
+/// Read active `evui.connect` fullscreen layout & CarPlay Turn-by-Turn guidance from runtime `status.json`.
+fn read_connect_projection_state(run_root: &std::path::Path) -> ConnectProjectionState {
+    let Ok(raw) = std::fs::read_to_string(run_root.join("native/evui.connect/run/status.json"))
         .or_else(|_| std::fs::read_to_string(run_root.join("native/evui.connect/status.json")))
-        .ok()?;
-    let v: Value = serde_json::from_str(&raw).ok()?;
+    else {
+        return ConnectProjectionState::default();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return ConnectProjectionState::default();
+    };
+    if v["state"].as_str() != Some("projecting") {
+        return ConnectProjectionState::default();
+    }
+    let full_width = v["active_layout"].as_str() == Some("full_width");
+    let nav = parse_carplay_nav_capsule(&v);
+    ConnectProjectionState { full_width, nav }
+}
+
+fn format_fullscreen_driving_hud(
+    car: &evuios_vehicle::Snapshot,
+    gear: Option<evuios_vehicle::Gear>,
+) -> Option<(String, String, &'static str)> {
+    let gear_ch = match gear {
+        Some(evuios_vehicle::Gear::Park) => "P",
+        Some(evuios_vehicle::Gear::Reverse) => "R",
+        Some(evuios_vehicle::Gear::Neutral) => "N",
+        Some(evuios_vehicle::Gear::Drive) => "D",
+        None => "-",
+    };
+    let c = &car.cabin;
+    let mph = c.speed_unit_mph;
+    let speed_val = car.speed_kph.map(|kph| {
+        if mph {
+            (f32::from(kph) / 1.609_344).round() as u16
+        } else {
+            kph
+        }
+    });
+    let speed_str = match speed_val {
+        Some(v) => format!("{v} {}", if mph { "mph" } else { "km/h" }),
+        None if gear == Some(evuios_vehicle::Gear::Park) => format!("0 {}", if mph { "mph" } else { "km/h" }),
+        None => "--".to_owned(),
+    };
+
+    let ap_mode = if !c.autopilot_mode.is_empty() && c.autopilot_mode != "off" {
+        c.autopilot_mode.as_str()
+    } else if c.autopilot_active {
+        "autosteer"
+    } else {
+        car.extended
+            .get("autopilot_state")
+            .and_then(Value::as_str)
+            .unwrap_or("off")
+    };
+    let (cruise_kph, limit_kph, left_turn, right_turn) =
+        (c.cruise_set_kph, c.speed_limit_kph, c.left_turn_signal, c.right_turn_signal);
+    let to_unit = |kph: u16| -> u16 {
+        if mph {
+            (f32::from(kph) / 1.609_344).round() as u16
+        } else {
+            kph
+        }
+    };
+
+    let mut parts = vec![gear_ch.to_owned(), speed_str];
+    let assist_part = match ap_mode {
+        "fsd" => Some(match cruise_kph {
+            Some(c) => format!("FSD {}", to_unit(c)),
+            None => "FSD".to_owned(),
+        }),
+        "autosteer" => Some(match cruise_kph {
+            Some(c) => format!("AP {}", to_unit(c)),
+            None => "AP".to_owned(),
+        }),
+        "tacc" => Some(match cruise_kph {
+            Some(c) => format!("ACC {}", to_unit(c)),
+            None => "ACC".to_owned(),
+        }),
+        _ => None,
+    };
+    if let Some(a) = &assist_part {
+        parts.push(a.clone());
+    }
+    let overspeed = match (speed_val, limit_kph.map(to_unit)) {
+        (Some(s), Some(lim)) => {
+            parts.push(format!("限{lim}"));
+            s > lim.saturating_add(3)
+        }
+        (None, Some(lim)) => {
+            parts.push(format!("限{lim}"));
+            false
+        }
+        _ => false,
+    };
+    if let Some(soc) = car.soc_percent {
+        parts.push(format!("{soc}%"));
+    }
+
+    let mut label = String::new();
+    if left_turn {
+        label.push_str("◀ ");
+    }
+    label.push_str(&parts.join(" · "));
+    if right_turn {
+        label.push_str(" ▶");
+    }
+    label.push_str(" · 设置");
+
+    let tone = if overspeed || car.soc_percent.is_some_and(|s| s < 15) {
+        "warning"
+    } else if ap_mode == "fsd" {
+        "fsd"
+    } else if matches!(ap_mode, "autosteer" | "tacc") {
+        "ap"
+    } else {
+        "neutral"
+    };
+    let detail = "纯净全屏行驶胶囊（点击直接打开投屏快捷设置）".to_owned();
+    Some((label, detail, tone))
+}
+
+fn read_carplay_nav_capsule(run_root: &std::path::Path) -> Option<(String, String)> {
+    read_connect_projection_state(run_root).nav
+}
+
+fn parse_carplay_nav_capsule(v: &Value) -> Option<(String, String)> {
     if v["state"].as_str() != Some("projecting") {
         return None;
     }
@@ -1430,6 +1590,22 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
                 "message": if next { "已进入纯净原厂模式（悬浮组件与换肤已临时挂起，个人配置完整保留）" } else { "已恢复自定义悬浮组件与原车换肤" },
                 "on": next,
             }))
+        }
+        "toggle_connect_quick_settings" => {
+            if let Some(data_dir) = core.apps.data_dir("evui.connect") {
+                tokio::task::spawn_blocking(move || {
+                    let files_dir = data_dir.join("files");
+                    std::fs::create_dir_all(&files_dir).map_err(|e| e.to_string())?;
+                    let tmp = files_dir.join("request.json.tmp");
+                    let dst = files_dir.join("request.json");
+                    std::fs::write(&tmp, br#"{"do":"toggle_quick_settings"}"#).map_err(|e| e.to_string())?;
+                    std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|_| "内部错误".to_owned())??;
+                return Ok(json!({"message": "已切换投屏快捷设置"}));
+            }
+            Err("未安装 EVUI 投屏".into())
         }
         "panel_open" => {
             let open = arg == Some("true");
@@ -1745,7 +1921,8 @@ async fn serve_renderer(core: Arc<Core>, stream: UnixStream) {
                 let want_tick = core.settings.read(|s| {
                     s.statusbar.enabled
                         && (s.statusbar.show_hud_sys
-                            || (!s.statusbar.hidden_items.contains("system.carplay_nav")
+                            || ((!s.statusbar.hidden_items.contains("system.carplay_nav")
+                                || !s.statusbar.hidden_items.contains("system.driving_hud"))
                                 && core.native.is_running("evui.connect")
                                 && crate::native::runtime_dir(&core, "evui.connect").join("status.json").is_file()))
                 });
@@ -1800,6 +1977,30 @@ mod tests {
         let (label, detail) = read_carplay_nav_capsule(&tmp).expect("active CarPlay guidance pill");
         assert_eq!(label, "右转 200 米 世纪大道");
         assert!(detail.contains("高德地图") && detail.contains("陆家嘴"));
+
+        // Verify fullscreen driving HUD capsule differentiates FSD vs AP and includes speed/SOC.
+        std::fs::write(
+            dir.join("status.json"),
+            r#"{"state":"projecting","active_layout":"full_width"}"#,
+        )
+        .unwrap();
+        let proj = read_connect_projection_state(&tmp);
+        assert!(proj.full_width);
+        let mut car = evuios_vehicle::Snapshot::default();
+        car.speed_kph = Some(82);
+        car.soc_percent = Some(68);
+        car.cabin = evuios_vehicle::CabinFeed {
+            autopilot_active: true,
+            autopilot_mode: "fsd".into(),
+            cruise_set_kph: Some(90),
+            speed_limit_kph: Some(90),
+            left_turn_signal: true,
+            ..Default::default()
+        };
+        let (hud_lbl, _, hud_tone) =
+            format_fullscreen_driving_hud(&car, Some(evuios_vehicle::Gear::Drive)).unwrap();
+        assert_eq!(hud_tone, "fsd");
+        assert!(hud_lbl.contains("◀ D · 82 km/h · FSD 90 · 限90 · 68% · 设置"), "got: {hud_lbl}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

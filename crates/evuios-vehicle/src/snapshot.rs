@@ -70,6 +70,9 @@ pub struct CabinFeed {
     pub speed_unit_mph: bool,
     #[serde(default)]
     pub autopilot_active: bool,
+    /// `"off"` | `"tacc"` | `"autosteer"` | `"fsd"`
+    #[serde(default)]
+    pub autopilot_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cruise_set_kph: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

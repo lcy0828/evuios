@@ -1449,16 +1449,42 @@ fn render_bar(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<(i16, i16
         hits.push((x as i16, (x + w) as i16, item.id.clone()));
         if item.kind == "privacy" {
             c.fill_round_rect(x as f32, 7.0, w as f32, 30.0, 15.0, Rgba(185, 28, 28, 235));
+        } else if item.kind == "driving" {
+            let bg = if snap.light { Rgba(255, 255, 255, 238) } else { Rgba(16, 20, 29, 232) };
+            let bd = match item.tone.as_str() {
+                "fsd" => Rgba(6, 182, 212, 230),
+                "ap" => Rgba(59, 130, 246, 225),
+                "warning" => Rgba(245, 158, 11, 235),
+                _ if snap.light => Rgba(15, 23, 42, 42),
+                _ => Rgba(255, 255, 255, 48),
+            };
+            c.fill_round_rect(x as f32, 5.0, w as f32, 34.0, 17.0, bg);
+            c.stroke_round_rect([x as f32, 5.0, w as f32, 34.0], 17.0, 1.5, bd);
         }
         let item_fg = if item.kind == "privacy" {
             Rgba(255, 255, 255, 255)
+        } else if item.kind == "driving" {
+            if item.tone == "warning" {
+                tone_color("warning", snap.light)
+            } else {
+                fg
+            }
         } else if item.tone == "warning" || item.tone == "danger" {
             tone_color(&item.tone, snap.light)
         } else {
             fg
         };
         let mut cx = x + 10;
-        if item.dot {
+        if item.kind == "driving" {
+            let dot_col = match item.tone.as_str() {
+                "fsd" => Rgba(6, 182, 212, 255),
+                "ap" => Rgba(59, 130, 246, 255),
+                "warning" => Rgba(245, 158, 11, 255),
+                _ => Rgba(34, 197, 94, 220),
+            };
+            c.fill_circle(cx as f32, cy, 4.0, dot_col);
+            cx += 11;
+        } else if item.dot {
             c.fill_circle(cx as f32, cy, 3.6, if item.kind == "privacy" { Rgba(255, 220, 120, 255) } else { tone_color(&item.tone, snap.light) });
             cx += 10;
         }
@@ -1926,7 +1952,16 @@ pub fn run(args: &[String]) -> i32 {
                         if let Some((at, _)) = press.take()
                             && at.elapsed() < LONG_PRESS
                         {
-                            let _clicked_id = bar_hits.iter().find(|(x0, x1, _)| x >= *x0 && x <= *x1).map(|(_, _, id)| id.as_str());
+                            let clicked_id = bar_hits.iter().find(|(x0, x1, _)| x >= *x0 && x <= *x1).map(|(_, _, id)| id.as_str());
+                            if clicked_id == Some("system.driving_hud") {
+                                if panel_open {
+                                    panel_open = false;
+                                    let _ = x11.unmap(panel_win);
+                                    send_action(&mut daemon_wr, "panel_open", Some("false"));
+                                }
+                                send_action(&mut daemon_wr, "toggle_connect_quick_settings", None);
+                                continue;
+                            }
                             panel_open = !panel_open;
                             send_action(&mut daemon_wr, "panel_open", Some(if panel_open { "true" } else { "false" }));
                             if panel_open {
