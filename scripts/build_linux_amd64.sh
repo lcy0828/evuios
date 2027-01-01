@@ -23,7 +23,7 @@ mkdir -p "$DIST_DIR/bin" "$DIST_DIR/scripts" "$DIST_DIR/local-repos" "$DIST_DIR/
 echo "[1/5] Running EvuiOS workspace unit & security tests..."
 (cd "$ROOT_DIR/sdk/web" && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run --silent build)
 # EVUIOS_SKIP_TESTS=1 is for repeated local builds; release.sh never sets it.
-[ "${EVUIOS_SKIP_TESTS:-0}" = 1 ] || (cd "$ROOT_DIR" && env -u EVUIOS_OFFICIAL_SOURCE cargo test --quiet --workspace)
+[ "${EVUIOS_SKIP_TESTS:-0}" = 1 ] || (cd "$ROOT_DIR" && env -u EVUIOS_OFFICIAL_SOURCE cargo test ${EVUIOS_CARGO_TEST_FLAGS:---release} --quiet --workspace)
 
 echo "[2/5] Cross-compiling the static Linux x86_64 program..."
 RUST_LLD="$(find "${RUSTUP_HOME:-$HOME/.rustup}" -name "rust-lld" 2>/dev/null | head -n 1 || true)"

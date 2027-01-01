@@ -246,6 +246,9 @@ pub struct AppearanceConfig {
     pub ui_font_family: String,
     /// Cockpit UI layout style: `"cockpit"` (澎湃双栏座舱, default), `"zen"` (澎湃极简沉浸), or `"rail"` (澎湃左侧常驻栏).
     pub ui_layout: String,
+    /// Right-column 3D cockpit desktop preset: `"live"` (方案 B 动态活卡片，默认), `"wraps"` (方案 A 一键换痛车), or `"dock"` (方案 C 纯粹大图标 + Dock).
+    #[serde(default = "default_desktop_style")]
+    pub desktop_style: String,
     /// Home app grid density (`4`, `5`, or `6` columns).
     pub grid_columns: u8,
     /// Ordered dashboard status cards shown on EvuiOS Home (`hotspot`, `car`, `tires`, `sentry`, `lv_system`, `climate`).
@@ -290,6 +293,7 @@ impl Default for AppearanceConfig {
             ui_font_scale: 100,
             ui_font_family: "system".into(),
             ui_layout: "cockpit".into(),
+            desktop_style: default_desktop_style(),
             grid_columns: 5,
             dashboard_cards: vec!["hotspot".into(), "car".into(), "tires".into(), "sentry".into()],
             screensaver: ScreensaverConfig::default(),
@@ -309,6 +313,10 @@ impl Default for AppearanceConfig {
             apviz_repos: crate::apviz_models::default_repo_list(),
         }
     }
+}
+
+fn default_desktop_style() -> String {
+    "live".into()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -479,6 +487,14 @@ pub struct Settings {
     pub ota_guard: OtaGuardConfig,
     /// Keep OEM port-22 SSH alive while shifting to D/R via `/var/etc/override-ssh`.
     pub ssh_driving_override: bool,
+    /// Salted hash of the 4–6 digit True Stealth Mode unlock PIN (never exposed in UI overviews).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stealth_pin_salt_hex: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stealth_pin_hash_hex: String,
+    /// Digit length of the configured Stealth Mode PIN (`4..=6`, or `0` if unset).
+    #[serde(default)]
+    pub stealth_pin_len: u8,
     /// Opt-in redacted error reporting preferences.
     pub telemetry: TelemetryConfig,
     /// Custom low-battery stop threshold (%) for continuous Keep Awake (default 20%).
@@ -519,6 +535,9 @@ impl Default for Settings {
             show_hidden_apps: false,
             ota_guard: OtaGuardConfig::default(),
             ssh_driving_override: false,
+            stealth_pin_salt_hex: String::new(),
+            stealth_pin_hash_hex: String::new(),
+            stealth_pin_len: 0,
             telemetry: TelemetryConfig::default(),
             keep_awake_min_soc: 20,
             service_geofence_bypass: false,

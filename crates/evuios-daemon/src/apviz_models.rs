@@ -1104,6 +1104,11 @@ pub async fn sync_repos(core: &Arc<Core>) -> Result<Value, String> {
 }
 
 /// Build the full JSON status & catalog payload for `apviz.view`.
+/// Fast O(1) in-memory snapshot of the currently mounted 3D model swap for Home overview.
+pub fn active_summary(core: &Core) -> Option<ActiveApvizSwap> {
+    core.apviz.inner.lock().unwrap().active.clone()
+}
+
 pub fn view(core: &Core) -> Value {
     let probe_info = probe(core);
     let configured = configured_repos(core);

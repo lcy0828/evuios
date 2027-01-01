@@ -61,7 +61,19 @@ else
     rm -f "$RUN_ROOT/apps/EvuiOSHub"/libEvuiOsHubView.so* "$RUN_ROOT/apps/EvuiOSHub/app.conf" "$RUN_ROOT/apps/EvuiOSHub/icon.png"
 fi
 
-if [ -d "$STORE_ROOT/apps/evuios.hub" ]; then
+if [ -f "$STORE_ROOT/stealth.flag" ]; then
+    # True Zero-Trace Stealth Mode: keep Tesla's app drawer 100% stock even across MCU reboots.
+    for WA_ROOT in ${EVUIOS_ICON_ROOTS:-/run/appstore/merged-webapps /usr/tesla/UI/assets/web-apps}; do
+        if [ -d "$WA_ROOT" ] && [ -w "$WA_ROOT" ]; then
+            rm -rf "$WA_ROOT/evuios.hub"
+            for DIR in "$WA_ROOT"/*/; do
+                if [ -f "${DIR}evuios" ]; then
+                    rm -rf "$DIR"
+                fi
+            done
+        fi
+    done
+elif [ -d "$STORE_ROOT/apps/evuios.hub" ]; then
     for WA_ROOT in ${EVUIOS_ICON_ROOTS:-/run/appstore/merged-webapps /usr/tesla/UI/assets/web-apps}; do
         if [ -d "$WA_ROOT" ] && [ -w "$WA_ROOT" ]; then
             mkdir -p "$WA_ROOT/evuios.hub/http"

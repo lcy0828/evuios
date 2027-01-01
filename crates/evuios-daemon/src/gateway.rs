@@ -491,6 +491,34 @@ async fn system_origin(s: &mut TcpStream, req: &Request, core: &Arc<Core>, way: 
         }
         return not_found(s).await;
     }
+    if req.is_get() && path == "/system/sentry-thumb" {
+        let Some(rel) = req.param("path") else {
+            return not_found(s).await;
+        };
+        if !rel.ends_with("/thumb.png") {
+            return not_found(s).await;
+        }
+        let read_thumb = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+            let file = crate::dashcam::clip_at(&rel).ok()?;
+            let meta = std::fs::metadata(&file).ok()?;
+            if !meta.is_file() || meta.len() == 0 || meta.len() > 2 * 1024 * 1024 {
+                return None;
+            }
+            let bytes = std::fs::read(&file).ok()?;
+            bytes.starts_with(b"\x89PNG\r\n\x1a\n").then_some(bytes)
+        });
+        if let Ok(Some(bytes)) = read_thumb.await {
+            return http::send(
+                s,
+                "200 OK",
+                "image/png",
+                "Cache-Control: private, max-age=60\r\nX-Content-Type-Options: nosniff\r\n",
+                &bytes,
+            )
+            .await;
+        }
+        return not_found(s).await;
+    }
     if req.is_get() && path == "/appearance/usb-preview" {
         let Some(rel) = req.param("rel") else {
             return not_found(s).await;

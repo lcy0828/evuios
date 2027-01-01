@@ -187,7 +187,7 @@ pub fn admit(way: Way, headers: &Headers, from_anywhere: bool) -> Result<(), &'s
 // ---------------------------------------------------------------- the passcode
 
 /// Slow on purpose: whoever gets hold of the file cannot try many.
-fn hash(salt: &[u8], passcode: &str) -> String {
+pub fn hash_pin(salt: &[u8], passcode: &str) -> String {
     let mut state = Sha256::new().chain_update(b"evuios-privacy-vault-v1:").chain_update(salt).chain_update(b":").chain_update(passcode.as_bytes()).finalize();
     for round in 1..ROUNDS {
         state = Sha256::new().chain_update(state).chain_update(round.to_le_bytes()).chain_update(salt).finalize();
@@ -195,10 +195,25 @@ fn hash(salt: &[u8], passcode: &str) -> String {
     hex::encode(state)
 }
 
+pub fn verify_salted_pin(salt_hex: &str, hash_hex: &str, passcode: &str) -> bool {
+    if salt_hex.is_empty() || hash_hex.is_empty() {
+        return false;
+    }
+    let Ok(salt) = hex::decode(salt_hex) else { return false };
+    let given = hash_pin(&salt, passcode);
+    given.len() == hash_hex.len() && given.bytes().zip(hash_hex.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
+}
+
+pub fn verify_privacy_passcode(cfg: &PrivacyLockConfig, passcode: &str) -> bool {
+    cfg.has_passcode() && verify_salted_pin(&cfg.passcode_salt_hex, &cfg.passcode_hash_hex, passcode)
+}
+
+fn hash(salt: &[u8], passcode: &str) -> String {
+    hash_pin(salt, passcode)
+}
+
 fn is_right(cfg: &PrivacyLockConfig, passcode: &str) -> bool {
-    let Ok(salt) = hex::decode(&cfg.passcode_salt_hex) else { return false };
-    let given = hash(&salt, passcode);
-    cfg.has_passcode() && given.len() == cfg.passcode_hash_hex.len() && given.bytes().zip(cfg.passcode_hash_hex.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
+    verify_privacy_passcode(cfg, passcode)
 }
 
 fn cookie(headers: &Headers) -> Option<&str> {

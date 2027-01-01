@@ -42,6 +42,58 @@
     border-color: color-mix(in srgb, var(--evui-warning) 55%, var(--evui-border)) !important;
     color: var(--evui-warning) !important;
   }
+  .stealth-card {
+    display: grid; gap: 14px; padding: 18px 20px; border-radius: var(--evui-radius-card);
+    background: var(--evui-card); border: 1px solid var(--evui-border);
+  }
+  .stealth-card.active {
+    border-color: color-mix(in srgb, var(--evui-warning) 55%, var(--evui-border));
+    background: color-mix(in srgb, var(--evui-warning) 6%, var(--evui-card));
+  }
+  .stealth-pills { display: flex; flex-wrap: wrap; gap: 7px; }
+  .stealth-pill {
+    padding: 4px 10px; border-radius: 999px; font-size: 12.5px;
+    background: var(--evui-card-active); color: var(--evui-muted);
+  }
+  .stealth-guide {
+    display: grid; grid-template-columns: minmax(260px, 1.15fr) minmax(220px, 1fr); gap: 16px; align-items: center;
+    padding: 14px 16px; border-radius: 16px;
+    background: color-mix(in srgb, var(--evui-card-active) 55%, transparent);
+    border: 1px solid var(--evui-border);
+  }
+  @media (max-width: 820px) { .stealth-guide { grid-template-columns: 1fr; } }
+  .stealth-screen {
+    position: relative; aspect-ratio: 16 / 9.2; border-radius: 12px; overflow: hidden;
+    background: #101520; border: 1.5px solid rgba(148, 163, 184, .28); color: #e2e8f0;
+    display: flex; flex-direction: column; font-size: 11px; user-select: none;
+  }
+  .stealth-sc-top {
+    height: 18%; padding: 0 10px; display: flex; align-items: center; justify-content: space-between;
+    background: #0b0f18; color: rgba(226, 232, 240, .55); font-size: 10.5px;
+  }
+  .stealth-sc-modal {
+    flex: 1; margin: 4px 7px 6px; border-radius: 8px; overflow: hidden;
+    background: #1b212d; border: 1px solid rgba(255, 255, 255, .1); display: flex; flex-direction: column;
+  }
+  .stealth-sc-hdr {
+    position: relative; height: 34px; padding: 0 10px;
+    background: #202736; border-bottom: 1px solid rgba(255, 255, 255, .08);
+    display: flex; align-items: center; justify-content: space-between; font-size: 10.5px; color: rgba(226, 232, 240, .6);
+  }
+  .stealth-knock-btn {
+    position: absolute; left: 28%; right: 30%; top: 3px; bottom: 3px;
+    border-radius: 7px; border: 1.5px dashed #60a5fa; background: rgba(59, 130, 246, .24);
+    color: #dbeafe; font-size: 11px; font-weight: 600; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: background .12s ease, transform .08s ease;
+  }
+  .stealth-knock-btn:hover { background: rgba(59, 130, 246, .36); }
+  .stealth-knock-btn:active { transform: scale(.96); }
+  .stealth-knock-btn.ok { border-color: #34d399; background: rgba(16, 185, 129, .28); color: #a7f3d0; }
+  .stealth-sc-body { flex: 1; display: grid; grid-template-columns: 62px 1fr; gap: 6px; padding: 6px 8px; opacity: .68; font-size: 10px; }
+  .stealth-sc-side { border-right: 1px solid rgba(255, 255, 255, .08); display: grid; gap: 3px; align-content: start; }
+  .stealth-sc-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; align-content: start; }
+  .stealth-sc-cell { padding: 5px 3px; border-radius: 5px; background: rgba(255, 255, 255, .06); text-align: center; }
 
   /* 主滚动区 */
   .ts-body { overflow: auto; padding: 20px 24px 36px; }
@@ -470,7 +522,8 @@ const CAR_PAINTS = [
 
 const FINISH_LABELS = { metallic: '金属珠光', gloss: '亮面纯色', matte: '哑光质感' };
 const WHEEL_OPTS = [['uberturbine', '枪灰运动'], ['arachnid', '熏黑暗夜'], ['aero', '钛灰双色'], ['sport', '亮银拉丝']];
-const LAYOUT_LABELS = { cockpit: '卡片座舱', zen: '极简桌面', rail: '侧栏快切' };
+const LAYOUT_LABELS = { cockpit: '3D 座舱', zen: '极简桌面', rail: '侧栏快切' };
+const DESKTOP_STYLE_LABELS = { live: '动态活卡片（方案 B）', wraps: '一键换痛车（方案 A）', dock: '纯粹大图标+Dock（方案 C）' };
 const FONT_SCALE_LABELS = { 92: '紧凑', 100: '标准', 112: '偏大', 125: '超大' };
 const FONT_FAMILY_LABELS = { system: '原厂锐利', rounded: '圆润现代', serif: '雅致衬线', mono: '科技等宽', custom: '自定义字体' };
 const SLOT_LABELS = { wallpaper: '桌面壁纸', car_wrap: '车身涂装车衣', car_plate: '车牌贴图', lock_chime: '锁车音效', font: '原车全局字体' };
@@ -535,15 +588,37 @@ let wrapFilterCat = 'all';
 let wrapEditZone = 'left';
 let wrapSyncDoors = true;
 let wrapUvModel = 'modely_2025';
-let bakedFromUrl = '';
-let wrapLayout = {
-  mode: 'full_itasha',
-  feather: 0.20,
-  hood:  { enabled: true,  ox: 0, oy: 0, scale: 1.0, rot: 0, mirror: false },
-  left:  { enabled: true,  ox: 0, oy: 0, scale: 1.0, rot: 0, mirror: false },
-  right: { enabled: true,  ox: 0, oy: 0, scale: 1.0, rot: 0, mirror: false },
-  trunk: { enabled: false, ox: 0, oy: 0, scale: 1.0, rot: 0, mirror: false },
-};
+let bakedFromUrl = (() => { try { return localStorage.getItem('evui.bakedFromUrl') || ''; } catch { return ''; } })();
+function loadSavedWrapLayout() {
+  const fallback = {
+    mode: 'full_itasha',
+    feather: 0.20,
+    hood:  { enabled: true,  ox: 0, oy: 0, scale: 1.0, rot: 0, mirror: false },
+    left:  { enabled: true,  ox: 0, oy: 0, scale: 1.0, rot: 0, mirror: false },
+    right: { enabled: true,  ox: 0, oy: 0, scale: 1.0, rot: 0, mirror: false },
+    trunk: { enabled: false, ox: 0, oy: 0, scale: 1.0, rot: 0, mirror: false },
+  };
+  try {
+    const raw = localStorage.getItem('evui.wrapLayout');
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.hood && parsed.left && parsed.right && parsed.trunk) {
+      return { ...fallback, ...parsed };
+    }
+  } catch {}
+  return fallback;
+}
+function persistWrapLayout() {
+  try { localStorage.setItem('evui.wrapLayout', JSON.stringify(wrapLayout)); } catch {}
+}
+function setBakedFromUrl(url) {
+  bakedFromUrl = url || '';
+  try {
+    if (bakedFromUrl) localStorage.setItem('evui.bakedFromUrl', bakedFromUrl);
+    else localStorage.removeItem('evui.bakedFromUrl');
+  } catch {}
+}
+let wrapLayout = loadSavedWrapLayout();
 
 const WRAP_LAYOUT_PRESETS = {
   doors_only: {
@@ -633,6 +708,7 @@ function applyWrapPreset(modeKey, silent = false) {
     activeViewPreset = 'side';
     carStage?.setViewPreset('side');
   }
+  persistWrapLayout();
   carStage?.update({ wrapLayout });
   if (!silent) renderCar3dPanelOnly();
 }
@@ -787,7 +863,7 @@ async function bakeAndSyncOfficialUv(previewOnly = false) {
   let v = {};
   try { v = await resp.json(); } catch {}
   if (!resp.ok || !v.ok) throw new Error(v.error?.message || `保存失败（HTTP ${resp.status}）`);
-  bakedFromUrl = st.wrapUrl;
+  setBakedFromUrl(st.wrapUrl);
   assetRev = Date.now();
   const modelLabel = TESLA_OFFICIAL_UV_MAPS[wrapUvModel]?.label || wrapUvModel;
   toast(`已按「${modelLabel}」官方 UV 烘焙完成（${Math.round(blob.size / 1024)} KB），${aw?.usb_ready ? '已写入 U 盘 /Wraps/EvuiOS_Custom.png' : '插上 U 盘后自动同步到 /Wraps/'}`);
@@ -1339,8 +1415,11 @@ function renderThemesPage() {
         onclick: () => { if (uiFam !== v) configureInstant({ ui_font_family: v }, `界面字体已切换为${famLabelOf(v)}`); },
       }, lbl)))),
     rowItem('座舱桌面布局', `当前：${LAYOUT_LABELS[cfg.ui_layout || 'cockpit']}`,
-      seg([['cockpit', '卡片座舱'], ['zen', '极简桌面'], ['rail', '侧栏快切']], cfg.ui_layout || 'cockpit',
+      seg([['cockpit', '3D 座舱'], ['zen', '极简桌面'], ['rail', '侧栏快切']], cfg.ui_layout || 'cockpit',
         (v) => configureInstant({ ui_layout: v }, `布局已切换为${LAYOUT_LABELS[v]}`), '座舱布局')),
+    (cfg.ui_layout || 'cockpit') === 'cockpit' && rowItem('3D 座舱桌面风格', `当前：${DESKTOP_STYLE_LABELS[cfg.desktop_style || 'live']} · 桌面顶栏也可一键随时切换`,
+      seg([['live', '活卡片 (B·默认)'], ['wraps', '换痛车 (A)'], ['dock', '大图标+Dock (C)']], cfg.desktop_style || 'live',
+        (v) => configureInstant({ desktop_style: v }, `桌面风格已切换为${DESKTOP_STYLE_LABELS[v]}`), '3D 座舱桌面风格')),
     rowItem('每行图标列数与圆角', '调节首页图标密度与卡片圆角弧度',
       h('div', { class: 'evui-row evui-wrap', style: 'gap:10px' },
         seg([['4', '4 列'], ['5', '5 列'], ['6', '6 列']], String(cfg.grid_columns || 5),
@@ -1793,7 +1872,7 @@ function buildCar3dPanelNodes() {
     seg(WHEEL_OPTS, st.wheel, (v) => applyCarPaint({ wheel: v, sync_oem: false }), '展台 3D 轮毂涂装'));
 
   const selectWrap = (src) => {
-    if (src !== 'custom') bakedFromUrl = '';
+    if (src !== 'custom') setBakedFromUrl('');
     cfg.car_wrap_source = src || null;
     if (src) {
       const cat = src === 'custom' ? 'anime' : wrapCategoryOf(src);
@@ -1857,6 +1936,7 @@ function buildCar3dPanelNodes() {
       const peer = wrapEditZone === 'left' ? 'right' : 'left';
       Object.assign(wrapLayout[peer], { ...patch });
     }
+    persistWrapLayout();
     carStage?.update({ wrapLayout });
     if (rerenderPanel) renderCar3dPanelOnly();
   };
@@ -1914,6 +1994,7 @@ function buildCar3dPanelNodes() {
               oninput: (e) => {
                 ftVal.textContent = `${e.target.value}%`;
                 wrapLayout.feather = Number(e.target.value) / 100;
+                persistWrapLayout();
                 carStage?.update({ wrapLayout });
               },
             }))),
@@ -2179,17 +2260,220 @@ function renderEnhancePage() {
         seg([['confirm_immediate', '确认后立即重载'], ['defer_until_sleep', '锁车休眠静默生效']], cfg.reload_policy || 'confirm_immediate',
           (v) => configureInstant({ reload_policy: v }), '字体重载策略'))));
 
-  // 分域还原与历史版本
+  // 真·无痕隐身模式 + 分域还原与历史版本
   const history = aw.history || [];
   const stealth = !!aw.stealth_clean_mode;
+  const stInfo = aw.stealth || {};
+  let practiceTaps = 0, practiceTimer = null;
+
+  async function openSetStealthPinDialog() {
+    const p1 = h('input', { type: 'password', inputmode: 'numeric', maxlength: '6', class: 'evui-input', placeholder: '输入 4–6 位纯数字密码' });
+    const p2 = h('input', { type: 'password', inputmode: 'numeric', maxlength: '6', class: 'evui-input', placeholder: '再次输入确认密码' });
+    const d = dialog({
+      title: stInfo.has_own_pin ? '修改无痕隐身解锁密码' : '设置无痕隐身解锁密码',
+      body: [
+        h('p', { class: 'evui-small evui-muted' }, '进入无痕隐身模式后，需在原车「控制 / 设置」顶栏空白区连点 5 下并输入此密码唤醒 EvuiOS。'),
+        p1, p2,
+      ],
+      choices: [{ value: 'ok', label: '保存密码', style: 'primary' }, { value: 'cancel', label: '取消' }],
+    });
+    setTimeout(() => p1.focus(), 60);
+    if (await d.answer !== 'ok') return false;
+    const v1 = p1.value.trim(), v2 = p2.value.trim();
+    if (!/^\d{4,6}$/.test(v1)) { toast('请输入 4 至 6 位纯数字密码', 'warning'); return false; }
+    if (v1 !== v2) { toast('两次输入的密码不一致', 'warning'); return false; }
+    await Sys.call('stealth.set_pin', { pin: v1 });
+    toast(`已保存 ${v1.length} 位无痕隐身解锁密码`);
+    await load();
+    return true;
+  }
+
+  function buildRecoveryTipBox() {
+    return h('div', { style: 'display:grid;gap:9px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb, var(--evui-primary) 9%, var(--evui-card));border:1px solid color-mix(in srgb, var(--evui-primary) 34%, var(--evui-border))' },
+      h('strong', { style: 'font-size:14px;color:var(--evui-primary)' }, '⚠️ 开启前请务必记住恢复方法'),
+      h('div', { class: 'stealth-sc-hdr', style: 'border-radius:9px;border:1px solid rgba(255,255,255,.12)' },
+        h('span', {}, '🔍 在设置中搜索'),
+        h('span', { style: 'padding:3px 10px;border-radius:6px;border:1.5px dashed #60a5fa;background:rgba(59,130,246,.24);color:#dbeafe;font-weight:600;font-size:11px' }, '此处空白顶栏 · 连点 5 下'),
+        h('span', {}, '👤 便利进出')),
+      h('div', { class: 'evui-small', style: 'line-height:1.6' },
+        h('strong', {}, '① 挂入 P 挡'), '，点左下角 🚗 打开特斯拉原车', h('strong', {}, '「控制 / 设置」'), h('br'),
+        h('strong', {}, '② 2.5 秒内快速连点 5 下'), '「在设置中搜索」与「便利进出」之间的空白顶栏', h('br'),
+        h('strong', {}, '③ 输入你的 4–6 位解锁密码'), '（弹出纯黑白「安全验证」键盘），1 秒恢复全部图标与外观'),
+      h('div', { class: 'evui-small evui-muted' }, '保底方式：手机连上 Tailscale 访问车机网页，输入同一密码也可远程解除隐身，不会锁死。'));
+  }
+
+  async function openEnterStealthFlow() {
+    const ackCb = h('input', { type: 'checkbox', checked: false });
+    const ackRow = h('label', { class: 'evui-row evui-small', style: 'gap:8px;cursor:pointer;font-weight:600' },
+      ackCb, '我已记住「原车设置空白顶栏连点 5 下 + 输入密码」的恢复方法');
+
+    let inlinePin = '';
+    let wantReload = false;
+    if (!stInfo.has_pin) {
+      const p1 = h('input', { type: 'password', inputmode: 'numeric', maxlength: '6', class: 'evui-input', placeholder: '请先设置 4–6 位纯数字解锁密码' });
+      const p2 = h('input', { type: 'password', inputmode: 'numeric', maxlength: '6', class: 'evui-input', placeholder: '再次输入确认密码' });
+      const reloadCb = h('input', { type: 'checkbox', checked: !!(stInfo.reload_supported && stInfo.parked) });
+      const d = dialog({
+        title: '设置密码并开启无痕隐身模式',
+        body: [
+          h('p', { class: 'evui-small evui-muted' }, '开启后原车抽屉里所有 EvuiOS 图标、悬浮顶栏、字体、车衣与 3D 换模都会撤除，重启车机也不会露馅。'),
+          buildRecoveryTipBox(),
+          p1, p2,
+          stInfo.reload_supported && h('label', { class: 'evui-row evui-small', style: 'gap:8px;cursor:pointer' },
+            reloadCb, '立即软刷新原车界面（约 4 秒黑屏，抽屉图标当场彻底消失）'),
+          ackRow,
+        ],
+        choices: [{ value: 'ok', label: '确认开启无痕隐身', style: 'primary' }, { value: 'cancel', label: '取消' }],
+      });
+      setTimeout(() => p1.focus(), 60);
+      if (await d.answer !== 'ok') return;
+      if (!ackCb.checked) { toast('请先勾选确认你已记住恢复暗门位置与密码', 'warning'); return; }
+      const v1 = p1.value.trim(), v2 = p2.value.trim();
+      if (!/^\d{4,6}$/.test(v1)) { toast('请输入 4 至 6 位纯数字密码', 'warning'); return; }
+      if (v1 !== v2) { toast('两次输入的密码不一致', 'warning'); return; }
+      inlinePin = v1;
+      wantReload = !!(stInfo.reload_supported && reloadCb.checked);
+    } else {
+      const reloadCb = h('input', { type: 'checkbox', checked: !!(stInfo.reload_supported && stInfo.parked) });
+      const d = dialog({
+        title: '开启真·无痕隐身模式？',
+        body: [
+          h('p', { class: 'evui-small evui-muted' }, '将摘除原车抽屉内全部 EvuiOS 图标、隐藏悬浮顶栏与车标急救入口、卸除原车换肤并持久化到重启后，所有个人配置完整保留。'),
+          buildRecoveryTipBox(),
+          stInfo.reload_supported && h('label', { class: 'evui-row evui-small', style: 'gap:8px;cursor:pointer' },
+            reloadCb, '立即软刷新原车界面（约 4 秒黑屏，抽屉图标当场彻底消失）'),
+          ackRow,
+        ],
+        choices: [{ value: 'ok', label: '立即进入无痕隐身', style: 'primary' }, { value: 'cancel', label: '取消' }],
+      });
+      if (await d.answer !== 'ok') return;
+      if (!ackCb.checked) { toast('请先勾选确认你已记住恢复暗门位置与密码', 'warning'); return; }
+      wantReload = !!(stInfo.reload_supported && reloadCb.checked);
+    }
+    const payload = inlinePin ? { pin: inlinePin, reload_ui: wantReload } : { reload_ui: wantReload };
+    const r = await Sys.call('stealth.enter', payload);
+    await load();
+    if (!wantReload) {
+      await dialog({
+        title: '已开启无痕隐身模式',
+        body: [
+          h('p', { class: 'evui-small' }, r?.message || '已撤除悬浮顶栏、抽屉图标与全部原车换肤。'),
+          buildRecoveryTipBox(),
+        ],
+        choices: [{ value: 'ok', label: '我知道了', style: 'primary' }],
+      }).answer;
+    } else {
+      toast(r?.message || '已开启无痕隐身模式并正在刷新原车界面');
+    }
+  }
+
+  async function openUnlockStealthDialog() {
+    if (!stInfo.has_pin) {
+      const r = await Sys.call('stealth.unlock', { pin: '' });
+      toast(r?.message || '已退出无痕隐身模式');
+      await load();
+      return;
+    }
+    const inp = h('input', { type: 'password', inputmode: 'numeric', maxlength: '6', class: 'evui-input', placeholder: '输入 4–6 位数字解锁密码' });
+    const reloadCb = h('input', { type: 'checkbox', checked: false });
+    const d = dialog({
+      title: '安全验证 · 解除无痕隐身',
+      body: [
+        h('p', { class: 'evui-small evui-muted' }, '验证通过后将自动恢复原车抽屉图标、悬浮顶栏、主题壁纸与车衣。'),
+        inp,
+        stInfo.reload_supported && h('label', { class: 'evui-row evui-small', style: 'gap:8px;cursor:pointer' },
+          reloadCb, '同步软刷新原车界面以立即显示抽屉图标'),
+      ],
+      choices: [{ value: 'ok', label: '验证解锁', style: 'primary' }, { value: 'cancel', label: '取消' }],
+    });
+    setTimeout(() => inp.focus(), 60);
+    if (await d.answer !== 'ok') return;
+    const r = await Sys.call('stealth.unlock', { pin: inp.value.trim(), reload_ui: !!(stInfo.reload_supported && reloadCb.checked) });
+    toast(r?.message || '已退出无痕隐身模式');
+    await load();
+  }
+
+  const practiceLabel = h('span', {}, '空白顶栏 · 点此试敲 5 下');
+  const practiceBtn = h('button', {
+    type: 'button', class: 'stealth-knock-btn',
+    onclick: () => {
+      practiceTaps += 1;
+      clearTimeout(practiceTimer);
+      if (practiceTaps >= 5) {
+        practiceTaps = 0;
+        practiceBtn.classList.add('ok');
+        practiceLabel.textContent = '✓ 命中暗门！弹出安全验证键盘';
+        toast('试敲成功！实车在原车设置空白顶栏快点 5 下即可呼出纯黑白密码键盘');
+        practiceTimer = setTimeout(() => {
+          practiceBtn.classList.remove('ok');
+          practiceLabel.textContent = '空白顶栏 · 点此试敲 5 下';
+        }, 2200);
+      } else {
+        practiceLabel.textContent = `继续快点（${practiceTaps}/5）`;
+        practiceTimer = setTimeout(() => {
+          practiceTaps = 0;
+          practiceLabel.textContent = '空白顶栏 · 点此试敲 5 下';
+        }, 2500);
+      }
+    },
+  }, practiceLabel);
+
+  const pinBadge = stInfo.has_own_pin
+    ? `已设 ${stInfo.pin_len || 4} 位独立密码`
+    : stInfo.uses_privacy_pin
+      ? '暂用 EvuiOS 隐私密码'
+      : '未设置解锁密码';
+
+  const stealthCard = h('div', { class: `stealth-card${stealth ? ' active' : ''}` },
+    h('div', { class: 'evui-row evui-wrap', style: 'justify-content:space-between;gap:10px' },
+      h('div', {},
+        h('div', { class: 'evui-row', style: 'gap:8px' },
+          h('strong', { style: 'font-size:16px' }, '真·无痕隐身模式（进店维保 / 借车专用）'),
+          h('span', { class: `evui-tag ${stealth ? 'evui-tag-warning' : 'evui-tag-success'}` }, stealth ? '隐身生效中 · 0 痕迹' : pinBadge)),
+        h('div', { class: 'evui-small evui-muted', style: 'margin-top:3px' },
+          '开启后从外表与抽屉 100% 看不出装过 EvuiOS 或任何第三方应用，重启不露馅；类原厂服务模式暗门输密码秒恢复')),
+      h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
+        h('button', { type: 'button', class: 'evui-btn', style: 'min-height:38px;padding:0 14px;font-size:13.5px', onclick: (e) => Sys.run(e.currentTarget, openSetStealthPinDialog) },
+          stInfo.has_own_pin ? '修改解锁密码' : '设置解锁密码'),
+        stealth
+          ? h('button', { type: 'button', class: 'evui-btn evui-btn-primary', style: 'min-height:38px;padding:0 15px;font-size:13.5px', onclick: (e) => Sys.run(e.currentTarget, openUnlockStealthDialog) }, '输入密码解除隐身')
+          : h('button', { type: 'button', class: 'evui-btn evui-btn-primary', style: 'min-height:38px;padding:0 15px;font-size:13.5px', onclick: (e) => Sys.run(e.currentTarget, openEnterStealthFlow) }, '开启无痕隐身'))),
+    h('div', { class: 'stealth-pills' },
+      h('span', { class: 'stealth-pill' }, '✓ 摘除原车抽屉全部 EvuiOS 图标'),
+      h('span', { class: 'stealth-pill' }, '✓ 隐藏顶栏 / HUD / 车标急救弹窗'),
+      h('span', { class: 'stealth-pill' }, '✓ 撤回原车字体 / 车衣 / 锁车音 / 3D 换模'),
+      h('span', { class: 'stealth-pill' }, '✓ 双滚轮重启持久保持无痕')),
+    h('div', { class: 'stealth-guide' },
+      h('div', { class: 'stealth-screen' },
+        h('div', { class: 'stealth-sc-top' }, h('span', {}, '原车「控制 / 设置」界面'), h('span', {}, 'P 挡 · 0 痕迹')),
+        h('div', { class: 'stealth-sc-modal' },
+          h('div', { class: 'stealth-sc-hdr' },
+            h('span', {}, '🔍 在设置中搜索'),
+            practiceBtn,
+            h('span', {}, '👤 便利进出')),
+          h('div', { class: 'stealth-sc-body' },
+            h('div', { class: 'stealth-sc-side' }, h('span', {}, '● 控制'), h('span', {}, '充电'), h('span', {}, '安全'), h('span', {}, '软件')),
+            h('div', { class: 'stealth-sc-grid' },
+              h('div', { class: 'stealth-sc-cell' }, '后视镜'),
+              h('div', { class: 'stealth-sc-cell' }, '哨兵'),
+              h('div', { class: 'stealth-sc-cell' }, '手套箱'),
+              h('div', { class: 'stealth-sc-cell' }, '车锁'),
+              h('div', { class: 'stealth-sc-cell' }, '洗车'),
+              h('div', { class: 'stealth-sc-cell' }, '服务'))))),
+      h('div', { style: 'display:grid;gap:6px' },
+        h('strong', { style: 'font-size:14px' }, '如何唤醒退出隐身？'),
+        h('div', { class: 'evui-small evui-muted', style: 'line-height:1.55' },
+          '1. 挂入 P 挡，点左下角 🚗 打开原车「控制 / 设置」弹窗。', h('br'),
+          '2. 在「在设置中搜索」右侧的空白顶栏，2.5 秒内快速连点 5 下（可在左侧示意图先试敲）。', h('br'),
+          '3. 屏幕正中弹出纯黑白「安全验证」密码键盘，输对密码 1 秒恢复全部图标与外观。', h('br'),
+          '保底通道：手机通过 Tailscale 远程连入车机输密码同样可以解除隐身，绝不锁死。'))));
+
   const restoreSection = h('section', { class: 'ts-sec' },
     h('div', { class: 'ts-sec-head' },
-      h('h2', {}, '纯净模式与历史还原'),
+      h('h2', {}, '无痕隐身与历史还原'),
       h('small', {}, '每次修改前都会自动留存快照，放心尝试')),
+    stealthCard,
     h('div', { class: 'scope-grid' },
-      h('div', { class: 'scope-card' },
-        h('div', {}, h('strong', {}, '进店纯净原厂模式'), h('div', { class: 'evui-small evui-muted', style: 'margin-top:3px' }, '保养或借车时临时隐藏顶栏、字体与左屏 3D 换模，不删配置')),
-        toggle(stealth, (on) => configureInstant({ stealth_clean_mode: on }, on ? '已开启纯净原厂模式' : '已退出纯净模式'), '纯净原厂模式')),
       h('div', { class: 'scope-card' },
         h('div', {}, h('strong', {}, '仅还原桌面主题与壁纸'), h('div', { class: 'evui-small evui-muted', style: 'margin-top:3px' }, '恢复晨雾银与默认布局，保留顶栏与车衣')),
         h('button', { type: 'button', class: 'evui-btn', style: 'min-height:36px;padding:0 13px', onclick: () => runScopeReset('desktop', '仅还原桌面主题与壁纸？', '配色、布局、壁纸与屏保将恢复出厂默认。') }, '还原')),
@@ -2252,8 +2536,8 @@ function render() {
     }, '撤销'),
     h('button', {
       type: 'button', class: `evui-btn${stealth ? ' ts-stealth-on' : ''}`,
-      onclick: (e) => Sys.run(e.currentTarget, () => configureInstant({ stealth_clean_mode: !stealth }, !stealth ? '已开启纯净原厂模式' : '已退出纯净模式')),
-    }, stealth ? '纯净：开' : '纯净模式'),
+      onclick: () => navigate('enhance'),
+    }, stealth ? '无痕隐身：开' : '无痕隐身'),
     h('button', {
       type: 'button', class: 'evui-btn',
       onclick: () => runScopeReset('factory_all', '恢复全部出厂默认？', '配色、壁纸、顶栏、车衣、锁车音效与字体将恢复为出厂初始状态。'),

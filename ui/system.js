@@ -72,9 +72,17 @@ const Sys = {
 
   connect() {
     if (DESK) {
-      // 换页后旧的那份自然失效。
+      // 三个系统页同源保活，必须同时接收 theme.changed / state.changed 事件。
       const desk = DESK.Desk.sys;
-      desk.others = [this];
+      this._win = window;
+      desk.others = desk.others.filter((s) => {
+        if (s === this) return false;
+        try { return !!(s._win && !s._win.closed && s._win.frameElement?.isConnected); } catch { return false; }
+      });
+      desk.others.push(this);
+      window.addEventListener('pagehide', () => {
+        desk.others = desk.others.filter((s) => s !== this);
+      });
       if (desk.car) this.setCar(desk.car);
       window.addEventListener('hashchange', () => DESK.Desk.moved(location.hash));
       let lastAct = 0;

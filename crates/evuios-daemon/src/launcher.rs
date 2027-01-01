@@ -400,6 +400,9 @@ pub fn put_app(m: &Manifest, app_dir: &Path, port: u16) {
 
 /// Write an app's Tesla drawer icon honoring any owner-configured custom title & custom drawer PNG.
 pub fn put_app_for_core(core: &Core, m: &Manifest, app_dir: &Path) {
+    if core.settings.read(|s| s.statusbar.stealth_clean_mode) {
+        return;
+    }
     let custom_title = core
         .settings
         .read(|s| s.appearance.launcher_titles.get(&m.app_id).cloned())
@@ -535,6 +538,33 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Flag file persisted under `store_root` so boot scripts (`run_evuios_on_car.sh`) never
+/// re-stage `evuios.hub` into Tesla's app drawer across double-scroll-wheel MCU reboots while
+/// True Zero-Trace Stealth Mode is active.
+pub fn stealth_flag_path(core: &Core) -> std::path::PathBuf {
+    core.cfg.store_root.join("stealth.flag")
+}
+
+pub fn sync_stealth_flag(core: &Core, stealth: bool) {
+    let p = stealth_flag_path(core);
+    if stealth {
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&p, b"1\n");
+    } else {
+        let _ = fs::remove_file(&p);
+    }
+}
+
+/// Strip `evuios.hub` and every EvuiOS-managed (`OURS`-marked) icon directory from `roots`.
+pub fn strip_all_in(roots: &[&Path]) {
+    for root in roots {
+        let _ = fs::remove_dir_all(root.join("evuios.hub"));
+    }
+    remove_in(roots, |_| true);
+}
+
 /// Verify and repair all expected EvuiOS icons across `roots`. Zero writes when everything is intact.
 pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
     let writable: Vec<&Path> = roots.iter().copied().filter(|r| is_writable_dir(r)).collect();
@@ -543,6 +573,16 @@ pub fn reconcile_in(core: &Core, roots: &[&Path]) -> ReconcileReport {
         writable_roots: writable.len(),
         ..Default::default()
     };
+
+    let stealth = core.settings.read(|s| s.statusbar.stealth_clean_mode);
+    sync_stealth_flag(core, stealth);
+    if stealth {
+        if !writable.is_empty() {
+            strip_all_in(&writable);
+        }
+        core.launcher.record(&report);
+        return report;
+    }
 
     // 1. Main EvuiOS launcher entry (`evuios.hub`), when bundled under `store_root/apps/evuios.hub`.
     let port = core.port();

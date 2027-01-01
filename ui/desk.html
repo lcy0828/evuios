@@ -169,6 +169,7 @@ const openAppOf = (u) => (typeof u === 'string' ? (u.match(/^\/open\/([a-z0-9.-]
 class SystemPane {
   key = SYSTEM;
   url = '/';
+  isShown = true;
   el = h('section', { class: 'pane system' });
   frames = new Map(); // '/ui/home' | '/ui/settings' | '/ui/theme' -> { host, frame }
   constructor() { desk.append(this.el); }
@@ -663,6 +664,15 @@ const playing = () => {
 function drawPlayer() {
   const p = playing();
   drawPlayer.last = p;
+  const info = p ? {
+    app_id: p.key,
+    app_name: p.app.name,
+    playing: !!p.media.playing,
+    title: p.media.title || '',
+    artist: p.media.artist || '',
+    can: p.media.can || [],
+  } : null;
+  Sys.others.forEach((s) => s.emit('media.changed', info));
   $('#player').hidden = !p || !!full;
   if (!p) return;
   const { title, artist, can } = p.media;
@@ -866,6 +876,24 @@ window.Desk = {
   retry: () => { trouble = null; go('/', SYSTEM); },
   openScreensaver: (styleOverride) => openScreensaver(styleOverride),
   noteActivity: () => { lastUserActiveAt = Date.now(); },
+  media: () => {
+    const p = playing();
+    if (!p) return null;
+    return {
+      app_id: p.key,
+      app_name: p.app.name,
+      playing: !!p.media.playing,
+      title: p.media.title || '',
+      artist: p.media.artist || '',
+      can: p.media.can || [],
+    };
+  },
+  mediaControl: (action) => {
+    const p = playing();
+    if (!p) return;
+    if (action === 'toggle') p.tell('control', { action: p.media.playing ? 'pause' : 'play' });
+    else p.tell('control', { action });
+  },
 };
 
 // ------------------------------------------------ 左侧常驻毛玻璃栏（布局 C：rail）

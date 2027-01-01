@@ -184,9 +184,31 @@ fn app_card(core: &Core, a: &evuios_apps::InstalledApp) -> Value {
     })
 }
 
+fn resolve_theme_name(core: &Core, theme_id: &str) -> String {
+    if theme_id.is_empty() || theme_id == "auto" {
+        return if core.is_light() { "晨雾银".into() } else { "星夜炭".into() };
+    }
+    if let Some(b) = themes::builtin_style_specs().into_iter().find(|s| s.id == theme_id) {
+        return b.name.into();
+    }
+    core.apps.manifest(theme_id).map(|m| m.name).unwrap_or_else(|| theme_id.to_owned())
+}
+
+fn resolve_asset_source_name(core: &Core, source: Option<&str>, default_label: &str, custom_label: &str) -> String {
+    match source {
+        None | Some("") => default_label.into(),
+        Some("custom") => custom_label.into(),
+        Some(raw) => {
+            let pkg_id = raw.strip_prefix("package:").unwrap_or(raw);
+            core.apps.manifest(pkg_id).map(|m| m.name).unwrap_or_else(|| pkg_id.to_owned())
+        }
+    }
+}
+
 fn appearance_overview(core: &Core) -> Value {
-    let (cfg, stealth, prev_label) = core.settings.read(|s| {
+    let (theme_id, cfg, stealth, prev_label) = core.settings.read(|s| {
         (
+            s.theme.clone(),
             s.appearance.clone(),
             s.statusbar.stealth_clean_mode,
             s.appearance_history
@@ -195,9 +217,61 @@ fn appearance_overview(core: &Core) -> Value {
                 .or_else(|| s.previous_appearance.as_ref().map(|p| p.label.clone())),
         )
     });
+    let active_theme_name = resolve_theme_name(core, &theme_id);
+    let active_wrap_name = resolve_asset_source_name(core, cfg.car_wrap_source.as_deref(), "原厂素漆", "自定义痛车");
+    let active_chime_name = resolve_asset_source_name(core, cfg.lock_chime_source.as_deref(), "原厂锁车音", "自定义音效");
+    let apviz_active = if stealth { None } else { apviz_models::active_summary(core) };
+    let active_wrap_id = cfg.car_wrap_source.as_deref().unwrap_or("");
+    const FEATURED_WRAP_ORDER: &[&str] = &[
+        "evui.wrap-anime-cyber",
+        "evui.wrap-cute-puppy",
+        "evui.wrap-cute-capybara",
+        "evui.wrap-anime-sakura",
+        "evui.wrap-cute-kuromi",
+        "evui.wrap-cute-pochacco",
+        "evui.wrap-martini",
+        "evui.wrap-carbon",
+    ];
+    let mut wrap_entries: Vec<(usize, Value)> = core
+        .apps
+        .snapshot()
+        .apps
+        .values()
+        .filter_map(|a| {
+            let m = a.manifest();
+            let wrap_png = m.appearance.as_ref()?.car_wrap.as_ref()?.wrap_png.as_deref()?;
+            let rank = if m.app_id == active_wrap_id {
+                0
+            } else if let Some(idx) = FEATURED_WRAP_ORDER.iter().position(|id| *id == m.app_id) {
+                idx + 1
+            } else {
+                100
+            };
+            let short_name = m.name.split('·').next().unwrap_or(&m.name).trim();
+            Some((
+                rank,
+                json!({
+                    "app_id": m.app_id,
+                    "name": short_name,
+                    "full_name": m.name,
+                    "thumb": format!("/appearance/pkg/{}/{wrap_png}", m.app_id),
+                }),
+            ))
+        })
+        .collect();
+    wrap_entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1["app_id"].as_str().cmp(&b.1["app_id"].as_str())));
+    let quick_wraps: Vec<Value> = wrap_entries.into_iter().take(5).map(|(_, v)| v).collect();
+
     json!({
+        "is_light": core.is_light(),
+        "active_theme_name": active_theme_name,
+        "active_wrap_name": active_wrap_name,
+        "active_chime_name": active_chime_name,
+        "apviz_active": apviz_active,
+        "quick_wraps": quick_wraps,
         "config": cfg,
         "stealth_clean_mode": stealth,
+        "stealth": crate::statusbar::stealth_status_view(core),
         "can_undo": prev_label.is_some(),
         "undo_label": prev_label,
         "has_wallpaper": !stealth && car_skin::read_active_asset(core, "wallpaper").is_some(),
@@ -375,6 +449,7 @@ fn appearance_workshop_view(core: &Core) -> Value {
         "day_active": follow && day,
         "config": cfg,
         "stealth_clean_mode": stealth,
+        "stealth": crate::statusbar::stealth_status_view(core),
         "can_undo": prev_label.is_some(),
         "undo_label": prev_label,
         "history": history,
@@ -399,6 +474,7 @@ fn appearance_workshop_view(core: &Core) -> Value {
         "modules": modules,
         "drawer_apps": drawer_apps,
         "apviz": apviz_models::view(core),
+        "stealth": crate::statusbar::stealth_status_view(core),
     })
 }
 
@@ -436,6 +512,7 @@ fn overview(core: &Core, in_car: bool) -> Value {
         .apps
         .values()
         .any(|a| !core.is_app_hidden(&a.manifest().app_id) && a.manifest().declares(Cap::Places));
+    let (sb_enabled, sb_hidden) = core.settings.read(|s| (s.statusbar.enabled, s.statusbar.hidden));
     json!({
         "version": env!("CARGO_PKG_VERSION"), "in_car": in_car, "developer_mode": developer, "maintenance": maintenance,
         "allow_critical_raw_write": allow_critical_raw_write, "show_hidden_apps": show_hidden_apps,
@@ -444,6 +521,7 @@ fn overview(core: &Core, in_car: bool) -> Value {
         "features": core.features(), "car": car_view(core),
         "modes_summary": core.modes.active_summary(core),
         "hotspot": hotspot,
+        "statusbar": {"enabled": sb_enabled, "hidden": sb_hidden},
         "privacy": privacy_summary,
         "apps": core.apps.snapshot().apps.values().map(|a| app_card(core, a)).collect::<Vec<_>>(),
         "keep_awake": keep.map(|k| json!({
@@ -635,7 +713,12 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         | "system.screenshot"
         | "mode.leave_safe"
         | "power.end_keep_awake"
-        | "power.keep_awake" => Box::pin(call_appearance_and_modes(core, method, p, way)).await,
+        | "power.keep_awake"
+        | "stealth.status"
+        | "stealth.set_pin"
+        | "stealth.enter"
+        | "stealth.unlock"
+        | "sentry.latest" => Box::pin(call_appearance_and_modes(core, method, p, way)).await,
 
         "ota.hold"
         | "ota.configure"
@@ -1158,6 +1241,7 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
                 "ui_font_scale",
                 "ui_font_family",
                 "ui_layout",
+                "desktop_style",
                 "grid_columns",
                 "screensaver",
             ];
@@ -1237,6 +1321,12 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
                         && matches!(ul, "cockpit" | "zen" | "rail")
                     {
                         s.appearance.ui_layout = ul.to_owned();
+                        theme_dirty = true;
+                    }
+                    if let Some(ds) = p["desktop_style"].as_str()
+                        && matches!(ds, "live" | "wraps" | "dock")
+                    {
+                        s.appearance.desktop_style = ds.to_owned();
                         theme_dirty = true;
                     }
                     if let Some(cols) = p["grid_columns"].as_u64() {
@@ -1693,6 +1783,57 @@ async fn call_appearance_and_modes(core: &Arc<Core>, method: &str, p: Value, way
                 p["minutes"].clone()
             };
             power::keep_awake(core, "evuios", &req).await.map_err(|e| e.message)
+        }
+        "stealth.status" => Ok(crate::statusbar::stealth_status_view(core)),
+        "stealth.set_pin" => {
+            let pin: String = get(&p, "pin")?;
+            crate::statusbar::set_stealth_pin(core, &pin)
+        }
+        "stealth.enter" => {
+            let pin = p.get("pin").and_then(Value::as_str);
+            let reload_ui = p.get("reload_ui").and_then(Value::as_bool).unwrap_or(false);
+            if reload_ui && crate::sys_resources::is_real_car_env(&core.cfg.system_root) {
+                only_in_car("立即刷新原车界面")?;
+            }
+            crate::statusbar::enter_stealth(core, pin, reload_ui).await
+        }
+        "stealth.unlock" => {
+            let pin = p.get("pin").and_then(Value::as_str).unwrap_or("");
+            let reload_ui = p.get("reload_ui").and_then(Value::as_bool).unwrap_or(false);
+            let open_home = p.get("open_home").and_then(Value::as_bool).unwrap_or(false);
+            crate::statusbar::verify_and_unlock_stealth(core, pin, reload_ui, open_home).await
+        }
+        "sentry.latest" => {
+            let disk = dashcam::disk(core).await;
+            let events = blocking(|| dashcam::events(8, None, false).unwrap_or_default()).await?;
+            let sentry_count = disk
+                .as_ref()
+                .and_then(|d| d["sentry"].as_u64())
+                .unwrap_or_else(|| events.iter().filter(|e| e.kind == "sentry").count() as u64);
+            let picked = events
+                .iter()
+                .find(|e| e.kind == "sentry")
+                .or_else(|| events.iter().find(|e| e.kind == "saved"))
+                .or_else(|| events.first());
+            let latest = picked.map(|e| {
+                json!({
+                    "id": e.id,
+                    "kind": e.kind,
+                    "time": e.time,
+                    "reason": e.reason,
+                    "trigger_camera": e.trigger_camera,
+                    "encrypted": e.encrypted,
+                    "segments_count": e.segments.len(),
+                    "thumb_url": e.thumbnail.as_deref().map(|t| format!("/system/sentry-thumb?path={t}")),
+                })
+            });
+            Ok(json!({
+                "usb_present": disk.is_some() || !events.is_empty(),
+                "free_bytes": disk.as_ref().and_then(|d| d["free_bytes"].as_u64()),
+                "total_bytes": disk.as_ref().and_then(|d| d["total_bytes"].as_u64()),
+                "sentry_count": sentry_count,
+                "latest": latest,
+            }))
         }
         _ => Err(format!("没有接口 {method}")),
     }

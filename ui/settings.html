@@ -1323,12 +1323,8 @@ const views = {
             h("button", { class: "evui-btn", onclick: () => Sys.go("/theme#catalog/hud") }, "挑选单品 ›")),
           item("我的方案、8 步历史快照与出厂默认", `已收藏 ${(aw.presets || []).length} 套自建方案 · 已留存 ${(aw.history || []).length} 步历史记录`,
             h("button", { class: "evui-btn", onclick: () => Sys.go("/theme#mine") }, "管理与还原 ›")),
-          item("进店纯净原厂模式", "临时隐藏全部悬浮顶栏与原车换肤，保留配置随时恢复",
-            toggle(stealth, async (on) => {
-              await Sys.call("appearance.configure", { stealth_clean_mode: on });
-              toast(on ? "已开启纯净原厂模式" : "已恢复自定义外观");
-              await draw();
-            }, "进店纯净原厂模式")))),
+          item("真·无痕隐身模式（进店维保 / 借车）", stealth ? "隐身生效中：抽屉图标、顶栏与换肤已撤除，输密码可解除" : "摘除全部 EvuiOS 抽屉图标与顶栏，原车设置顶栏连点 5 下输密码唤醒",
+            h("button", { class: `evui-btn${stealth ? " evui-btn-primary" : ""}`, onclick: () => Sys.go("/theme#enhance") }, stealth ? "去输入密码解除 ›" : "前往配置与开启 ›")))),
 
       homes.length > 0 && section("默认打开的首页",
         list(

@@ -1788,6 +1788,9 @@ pub fn sync_all(core: &Core) -> Result<SkinStatus, String> {
         crate::apviz_models::take_off(core);
         restore_usb_chime(&core.cfg.system_root);
         remove_usb_wrap(&core.cfg.system_root);
+        if stealth {
+            let _ = crate::launcher::reconcile(core);
+        }
         let mut g = core.car_skin.inner.lock().unwrap();
         g.current_font_sig = None;
         g.status.mounted = false;
@@ -1796,6 +1799,10 @@ pub fn sync_all(core: &Core) -> Result<SkinStatus, String> {
         g.status.hot_chime_staged = false;
         g.status.reload_needed = g.current_font_sig != g.last_reloaded_font_sig;
         return Ok(g.status.clone());
+    }
+
+    if !stealth && !safe_active && crate::launcher::stealth_flag_path(core).exists() {
+        let _ = crate::launcher::reconcile(core);
     }
 
     // 3. Hot-stage Car Wrap & Plate PNGs (0-second black-screen-free Colorizer delivery).

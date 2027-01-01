@@ -42,6 +42,14 @@ struct Snapshot {
     #[serde(default)]
     anchor: String,
     #[serde(default)]
+    stealth_clean_mode: bool,
+    #[serde(default)]
+    stealth_controls_armed: bool,
+    #[serde(default)]
+    stealth_has_pin: bool,
+    #[serde(default)]
+    stealth_pin_len: u8,
+    #[serde(default)]
     offset_x: i16,
     #[serde(default)]
     auto_avoid: bool,
@@ -854,6 +862,10 @@ impl Canvas {
                 self.stroke_ring(cx, cy + 3.0, 4.0, 1.6, fg);
                 self.fill_circle(cx, cy + 4.0, 1.8, fg);
             }
+            "sentry" => {
+                self.stroke_ring(cx, cy, 7.6, 1.9, fg);
+                self.fill_circle(cx, cy, 3.3, Rgba(239, 68, 68, 255));
+            }
             "wrench" => {
                 self.stroke_ring(cx - 3.5, cy - 2.5, 4.0, 1.8, fg);
                 self.fill_round_rect(cx - 1.0, cy - 1.0, 8.5, 2.4, 1.2, fg);
@@ -1658,11 +1670,186 @@ fn render_panel(snap: &Snapshot, fonts: &mut FontEngine) -> (Canvas, Vec<PanelHi
 }
 
 const CAR_ICON_LONG_PRESS: Duration = Duration::from_millis(1600);
+const STEALTH_KNOCK_TAPS: usize = 5;
+const STEALTH_KNOCK_WINDOW: Duration = Duration::from_millis(2500);
+const STEALTH_KNOCK_MAX_HOLD: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelMode {
     Quick,
     Rescue,
+    StealthPin,
+}
+
+/// Blank header bar inside Tesla's native Controls/Settings popup (between `🔍 在设置中搜索` on
+/// the left and `👤 便利进出` on the right). Only armed while parked in P gear with Tesla's native
+/// Settings panel open, passively reading `/dev/input/touch` without intercepting any OEM touch.
+pub fn is_settings_header_knock_zone(x: i16, y: i16, screen_w: u16, screen_h: u16) -> bool {
+    let sw = i32::from(screen_w.max(800));
+    let sh = i32::from(screen_h.max(600));
+    let xi = i32::from(x);
+    let yi = i32::from(y);
+    let x0 = sw * 26 / 100;
+    let x1 = sw * 64 / 100;
+    let y0 = (sh * 5 / 100).max(48);
+    let y1 = (sh * 17 / 100).max(168);
+    xi >= x0 && xi <= x1 && yi >= y0 && yi <= y1
+}
+
+/// Rolling 5-tap secret knock detector within a 2.5-second window.
+#[derive(Default)]
+struct SecretKnockTracker {
+    taps: Vec<Instant>,
+}
+
+impl SecretKnockTracker {
+    fn reset(&mut self) {
+        self.taps.clear();
+    }
+
+    fn register_tap(&mut self, at: Instant) -> bool {
+        self.taps.retain(|t| at.saturating_duration_since(*t) <= STEALTH_KNOCK_WINDOW);
+        self.taps.push(at);
+        if self.taps.len() >= STEALTH_KNOCK_TAPS {
+            self.taps.clear();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Disguised monochrome Tesla-native PIN keypad (`安全验证`, zero mention of EvuiOS anywhere).
+fn render_stealth_pin_panel(
+    light: bool,
+    has_pin: bool,
+    pin_len: u8,
+    entered_len: usize,
+    err_msg: Option<&str>,
+    busy: bool,
+    fonts: &mut FontEngine,
+) -> (Canvas, Vec<PanelHit>) {
+    let w = PANEL_W;
+    let fixed_len = matches!(pin_len, 4..=6);
+    let dot_slots = if fixed_len { usize::from(pin_len) } else { 6usize };
+    let h: u16 = 416;
+    let mut c = Canvas::new(w, h);
+    let mut hits = Vec::new();
+
+    let bg = if light { Rgba(248, 250, 253, 250) } else { Rgba(20, 24, 33, 250) };
+    let key_bg = if light { Rgba(234, 239, 246, 255) } else { Rgba(36, 42, 54, 255) };
+    let key_sub_bg = if light { Rgba(225, 231, 240, 255) } else { Rgba(28, 33, 44, 255) };
+    let bd = if light { Rgba(0, 0, 0, 32) } else { Rgba(255, 255, 255, 40) };
+    let fg = if light { Rgba(20, 24, 32, 255) } else { Rgba(244, 247, 252, 255) };
+    let muted = if light { Rgba(96, 108, 124, 255) } else { Rgba(156, 168, 186, 255) };
+    let accent = Rgba(59, 130, 246, 255);
+    let err_fg = Rgba(239, 68, 68, 255);
+    let dot_empty = if light { Rgba(180, 190, 206, 255) } else { Rgba(72, 82, 100, 255) };
+
+    c.fill_round_rect(1.0, 1.0, f32::from(w - 2), f32::from(h - 2), 20.0, bg);
+    c.stroke_round_rect([1.0, 1.0, f32::from(w - 2), f32::from(h - 2)], 20.0, 1.5, bd);
+
+    fonts.draw_text(&mut c, "安全验证", (132, 34), 18, false, fg);
+    let sub = if busy {
+        "正在验证…"
+    } else if let Some(msg) = err_msg {
+        msg
+    } else if !has_pin {
+        "未设置密码，点确认直接解除"
+    } else if fixed_len {
+        "请输入解锁密码"
+    } else {
+        "输入 4–6 位密码后点确认"
+    };
+    let sub_color = if err_msg.is_some() { err_fg } else { muted };
+    fonts.draw_text(&mut c, sub, (24, 58), 12, false, sub_color);
+
+    // PIN dots row
+    let dot_gap = 24i32;
+    let total_w = (dot_slots as i32 - 1) * dot_gap;
+    let start_x = i32::from(w) / 2 - total_w / 2;
+    for i in 0..dot_slots {
+        let cx = (start_x + i as i32 * dot_gap) as f32;
+        let col = if i < entered_len { accent } else { dot_empty };
+        c.fill_circle(cx, 84.0, 6.0, col);
+    }
+
+    // 3x4 tactile keypad
+    let pad_x = 18i32;
+    let pad_y = 108i32;
+    let gap = 10i32;
+    let key_w = (i32::from(w) - pad_x * 2 - gap * 2) / 3;
+    let key_h = 54i32;
+    let keys: [(&str, &str, bool); 12] = [
+        ("1", "1", false), ("2", "2", false), ("3", "3", false),
+        ("4", "4", false), ("5", "5", false), ("6", "6", false),
+        ("7", "7", false), ("8", "8", false), ("9", "9", false),
+        ("清空", "clear", true), ("0", "0", false), ("删除", "back", true),
+    ];
+    for (idx, (label, arg, subtle)) in keys.iter().enumerate() {
+        let col = (idx % 3) as i32;
+        let row = (idx / 3) as i32;
+        let x0 = pad_x + col * (key_w + gap);
+        let y0 = pad_y + row * (key_h + gap);
+        c.fill_round_rect(x0 as f32, y0 as f32, key_w as f32, key_h as f32, 13.0, if *subtle { key_sub_bg } else { key_bg });
+        let txt_x = if label.len() == 1 { x0 + key_w / 2 - 5 } else { x0 + key_w / 2 - 14 };
+        let txt_y = y0 + key_h / 2 + 6;
+        fonts.draw_text(&mut c, label, (txt_x, txt_y), if *subtle { 13 } else { 18 }, !subtle, if *subtle { muted } else { fg });
+        hits.push(PanelHit {
+            x0: x0 as i16,
+            y0: y0 as i16,
+            x1: (x0 + key_w) as i16,
+            y1: (y0 + key_h) as i16,
+            action: "pin_key".into(),
+            arg: Some((*arg).to_owned()),
+            disabled: busy,
+        });
+    }
+
+    // Bottom action row: Cancel (+ Confirm when variable length or no PIN)
+    let bot_y = pad_y + 4 * (key_h + gap) + 4;
+    let bot_h = 44i32;
+    if fixed_len && has_pin {
+        let bw = i32::from(w) - pad_x * 2;
+        c.fill_round_rect(pad_x as f32, bot_y as f32, bw as f32, bot_h as f32, 12.0, key_sub_bg);
+        fonts.draw_text(&mut c, "取消", (pad_x + bw / 2 - 14, bot_y + 28), 14, false, muted);
+        hits.push(PanelHit {
+            x0: pad_x as i16,
+            y0: bot_y as i16,
+            x1: (pad_x + bw) as i16,
+            y1: (bot_y + bot_h) as i16,
+            action: "pin_cancel".into(),
+            arg: None,
+            disabled: false,
+        });
+    } else {
+        let half_w = (i32::from(w) - pad_x * 2 - gap) / 2;
+        c.fill_round_rect(pad_x as f32, bot_y as f32, half_w as f32, bot_h as f32, 12.0, key_sub_bg);
+        fonts.draw_text(&mut c, "取消", (pad_x + half_w / 2 - 14, bot_y + 28), 14, false, muted);
+        hits.push(PanelHit {
+            x0: pad_x as i16,
+            y0: bot_y as i16,
+            x1: (pad_x + half_w) as i16,
+            y1: (bot_y + bot_h) as i16,
+            action: "pin_cancel".into(),
+            arg: None,
+            disabled: false,
+        });
+        let cx0 = pad_x + half_w + gap;
+        c.fill_round_rect(cx0 as f32, bot_y as f32, half_w as f32, bot_h as f32, 12.0, accent);
+        fonts.draw_text(&mut c, "确认", (cx0 + half_w / 2 - 14, bot_y + 28), 14, false, Rgba(255, 255, 255, 255));
+        hits.push(PanelHit {
+            x0: cx0 as i16,
+            y0: bot_y as i16,
+            x1: (cx0 + half_w) as i16,
+            y1: (bot_y + bot_h) as i16,
+            action: "pin_submit".into(),
+            arg: None,
+            disabled: busy,
+        });
+    }
+
+    (c, hits)
 }
 
 /// Bottom-left Tesla car icon (`🚗`) hotzone on the native dock. Reading raw `/dev/input/touch`
@@ -2100,6 +2287,11 @@ pub fn run(args: &[String]) -> i32 {
     let mut evdev_bar_slot: Option<usize> = None;
     let mut evdev_panel_slot: Option<(usize, i16, i16)> = None;
     let mut evdev_car_slot: Option<(usize, Instant, i16, i16)> = None;
+    let mut evdev_knock_slot: Option<(usize, Instant, i16, i16)> = None;
+    let mut knock_tracker = SecretKnockTracker::default();
+    let mut pin_buf = String::new();
+    let mut pin_err: Option<String> = None;
+    let mut pin_busy = false;
     let mut line_buf = String::new();
 
     let send_action = |wr: &mut UnixStream, action: &str, arg: Option<&str>| {
@@ -2163,23 +2355,26 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
 
-        // Check bottom-left Tesla car-icon long-press -> summon native X11 Rescue Panel above all windows.
+        // Check bottom-left Tesla car-icon long-press -> summon native X11 Rescue Panel above all windows
+        // (completely suppressed in True Stealth Mode so technicians never see EvuiOS).
         if let Some((_, at, _, _)) = evdev_car_slot
             && at.elapsed() >= CAR_ICON_LONG_PRESS
         {
             evdev_car_slot = None;
-            panel_mode = PanelMode::Rescue;
-            panel_open = true;
-            panel_touched = Instant::now();
-            let (pc, ph) = render_rescue_panel(snap.light, &mut fonts);
-            panel_canvas = pc;
-            panel_hits = ph;
-            panel_x = 20;
-            panel_y = (i32::from(x11.screen_h) - i32::from(panel_canvas.h) - 108).max(i32::from(PANEL_Y)) as i16;
-            let _ = x11.configure(panel_win, panel_x, panel_y, panel_canvas.w, panel_canvas.h);
-            let _ = x11.map(panel_win);
-            let _ = x11.raise(panel_win);
-            let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+            if !snap.stealth_clean_mode {
+                panel_mode = PanelMode::Rescue;
+                panel_open = true;
+                panel_touched = Instant::now();
+                let (pc, ph) = render_rescue_panel(snap.light, &mut fonts);
+                panel_canvas = pc;
+                panel_hits = ph;
+                panel_x = 20;
+                panel_y = (i32::from(x11.screen_h) - i32::from(panel_canvas.h) - 108).max(i32::from(PANEL_Y)) as i16;
+                let _ = x11.configure(panel_win, panel_x, panel_y, panel_canvas.w, panel_canvas.h);
+                let _ = x11.map(panel_win);
+                let _ = x11.raise(panel_win);
+                let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+            }
         }
 
         // Auto-close quick panel after inactivity while driving.
@@ -2198,10 +2393,45 @@ pub fn run(args: &[String]) -> i32 {
                     Ok(0) => return 0,
                     Ok(_) => {
                         if let Ok(raw) = serde_json::from_str::<serde_json::Value>(&line_buf) {
-                            // Skip command `ack` replies from `serve_renderer`; only process actual snapshots.
-                            if raw.get("type").and_then(|t| t.as_str()) == Some("ack")
-                                || raw.get("visible").is_none()
-                            {
+                            // Handle stealth PIN unlock ack directly so the disguised keypad updates immediately.
+                            if raw.get("type").and_then(|t| t.as_str()) == Some("ack") {
+                                if raw.get("action").and_then(|a| a.as_str()) == Some("stealth_unlock") {
+                                    pin_busy = false;
+                                    if raw.get("ok").and_then(|o| o.as_bool()) == Some(true) {
+                                        pin_buf.clear();
+                                        pin_err = None;
+                                        knock_tracker.reset();
+                                        if panel_open && panel_mode == PanelMode::StealthPin {
+                                            panel_open = false;
+                                            let _ = x11.unmap(panel_win);
+                                        }
+                                    } else {
+                                        pin_buf.clear();
+                                        pin_err = Some(
+                                            raw.get("error")
+                                                .and_then(|e| e.as_str())
+                                                .unwrap_or("密码错误，请重试")
+                                                .to_owned(),
+                                        );
+                                        if panel_open && panel_mode == PanelMode::StealthPin {
+                                            let (pc, ph) = render_stealth_pin_panel(
+                                                snap.light,
+                                                snap.stealth_has_pin,
+                                                snap.stealth_pin_len,
+                                                pin_buf.len(),
+                                                pin_err.as_deref(),
+                                                pin_busy,
+                                                &mut fonts,
+                                            );
+                                            panel_canvas = pc;
+                                            panel_hits = ph;
+                                            let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            if raw.get("visible").is_none() {
                                 continue;
                             }
                             if let Ok(next) = serde_json::from_value::<Snapshot>(raw)
@@ -2219,6 +2449,26 @@ pub fn run(args: &[String]) -> i32 {
         }
 
         if redraw {
+            if snap.stealth_clean_mode {
+                evdev_car_slot = None;
+                if panel_open && panel_mode == PanelMode::Rescue {
+                    evdev_panel_slot = None;
+                    panel_open = false;
+                    let _ = x11.unmap(panel_win);
+                }
+            }
+            if !snap.stealth_controls_armed {
+                evdev_knock_slot = None;
+                knock_tracker.reset();
+                if panel_open && panel_mode == PanelMode::StealthPin && (!snap.stealth_clean_mode || snap.panel.driving) {
+                    evdev_panel_slot = None;
+                    panel_open = false;
+                    pin_buf.clear();
+                    pin_err = None;
+                    pin_busy = false;
+                    let _ = x11.unmap(panel_win);
+                }
+            }
             if !snap.visible {
                 press = None;
                 evdev_bar_slot = None;
@@ -2375,6 +2625,22 @@ pub fn run(args: &[String]) -> i32 {
                     send_action(daemon_wr, "toggle_connect_quick_settings", None);
                     return;
                 }
+                if matches!(clicked_id, Some("system.hotspot") | Some("system.sentry")) {
+                    if let Some(app_id) = snap
+                        .bar_items
+                        .iter()
+                        .find(|b| Some(b.id.as_str()) == clicked_id)
+                        .and_then(|b| b.app_id.as_deref())
+                    {
+                        if *panel_open {
+                            *panel_open = false;
+                            let _ = x11.unmap(panel_win);
+                            send_action(daemon_wr, "panel_open", Some("false"));
+                        }
+                        send_action(daemon_wr, "open_app", Some(app_id));
+                        return;
+                    }
+                }
                 let was_quick = *panel_open && *panel_mode == PanelMode::Quick;
                 *panel_mode = PanelMode::Quick;
                 *panel_open = !was_quick;
@@ -2399,22 +2665,96 @@ pub fn run(args: &[String]) -> i32 {
         };
 
         let on_panel_release = |x11: &mut X11Conn,
+                                fonts: &mut FontEngine,
                                 local_x: i16,
                                 local_y: i16,
                                 panel_open: &mut bool,
                                 panel_mode: PanelMode,
                                 panel_touched: &mut Instant,
-                                panel_hits: &[PanelHit],
+                                panel_canvas: &mut Canvas,
+                                panel_hits: &mut Vec<PanelHit>,
+                                pin_buf: &mut String,
+                                pin_err: &mut Option<String>,
+                                pin_busy: &mut bool,
                                 daemon_wr: &mut UnixStream| {
             if !*panel_open {
                 return;
             }
             *panel_touched = Instant::now();
-            if let Some(hit) = panel_hits
+            let hit = panel_hits
                 .iter()
                 .find(|h| local_x >= h.x0 && local_x <= h.x1 && local_y >= h.y0 && local_y <= h.y1)
+                .cloned();
+            if let Some(hit) = hit
                 && !hit.disabled
             {
+                if panel_mode == PanelMode::StealthPin {
+                    match hit.action.as_str() {
+                        "pin_cancel" => {
+                            pin_buf.clear();
+                            *pin_err = None;
+                            *pin_busy = false;
+                            *panel_open = false;
+                            let _ = x11.unmap(panel_win);
+                        }
+                        "pin_submit" => {
+                            *pin_err = None;
+                            *pin_busy = true;
+                            send_action(daemon_wr, "stealth_unlock", Some(pin_buf.as_str()));
+                            let (pc, ph) = render_stealth_pin_panel(
+                                snap.light,
+                                snap.stealth_has_pin,
+                                snap.stealth_pin_len,
+                                pin_buf.len(),
+                                pin_err.as_deref(),
+                                *pin_busy,
+                                fonts,
+                            );
+                            *panel_canvas = pc;
+                            *panel_hits = ph;
+                            let _ = x11.put_image(panel_win, panel_gc, panel_canvas);
+                        }
+                        "pin_key" => {
+                            *pin_err = None;
+                            let max_len = if matches!(snap.stealth_pin_len, 4..=6) {
+                                usize::from(snap.stealth_pin_len)
+                            } else {
+                                6
+                            };
+                            match hit.arg.as_deref() {
+                                Some("clear") => pin_buf.clear(),
+                                Some("back") => { pin_buf.pop(); }
+                                Some(d) if d.len() == 1 && d.bytes().all(|b| b.is_ascii_digit()) => {
+                                    if pin_buf.len() < max_len {
+                                        pin_buf.push_str(d);
+                                    }
+                                }
+                                _ => {}
+                            }
+                            if snap.stealth_has_pin
+                                && matches!(snap.stealth_pin_len, 4..=6)
+                                && pin_buf.len() >= usize::from(snap.stealth_pin_len)
+                            {
+                                *pin_busy = true;
+                                send_action(daemon_wr, "stealth_unlock", Some(pin_buf.as_str()));
+                            }
+                            let (pc, ph) = render_stealth_pin_panel(
+                                snap.light,
+                                snap.stealth_has_pin,
+                                snap.stealth_pin_len,
+                                pin_buf.len(),
+                                pin_err.as_deref(),
+                                *pin_busy,
+                                fonts,
+                            );
+                            *panel_canvas = pc;
+                            *panel_hits = ph;
+                            let _ = x11.put_image(panel_win, panel_gc, panel_canvas);
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 if hit.action != "rescue_close" {
                     send_action(daemon_wr, &hit.action, hit.arg.as_deref());
                 }
@@ -2479,12 +2819,17 @@ pub fn run(args: &[String]) -> i32 {
                     XEvent::ButtonRelease { win, x, y } if win == panel_win && panel_open => {
                         on_panel_release(
                             &mut x11,
+                            &mut fonts,
                             x,
                             y,
                             &mut panel_open,
                             panel_mode,
                             &mut panel_touched,
-                            &panel_hits,
+                            &mut panel_canvas,
+                            &mut panel_hits,
+                            &mut pin_buf,
+                            &mut pin_err,
+                            &mut pin_busy,
                             &mut daemon_wr,
                         );
                     }
@@ -2510,7 +2855,11 @@ pub fn run(args: &[String]) -> i32 {
                             && i32::from(x) < i32::from(panel_x) + i32::from(panel_canvas.w)
                             && y >= panel_y
                             && i32::from(y) < i32::from(panel_y) + i32::from(panel_canvas.h);
-                        let in_car_icon = is_car_icon_zone(x, y, x11.screen_w, x11.screen_h);
+                        let in_car_icon = !snap.stealth_clean_mode && is_car_icon_zone(x, y, x11.screen_w, x11.screen_h);
+                        let in_stealth_knock = snap.stealth_clean_mode
+                            && snap.stealth_controls_armed
+                            && !panel_open
+                            && is_settings_header_knock_zone(x, y, x11.screen_w, x11.screen_h);
                         if in_bar && evdev_bar_slot.is_none() {
                             let lx = (x - bar_x).clamp(0, bar_canvas.w as i16);
                             press = Some((Instant::now(), lx));
@@ -2519,11 +2868,16 @@ pub fn run(args: &[String]) -> i32 {
                             let lx = (x - panel_x).clamp(0, panel_canvas.w as i16);
                             let ly = (y - panel_y).clamp(0, panel_canvas.h as i16);
                             evdev_panel_slot = Some((slot, lx, ly));
+                        } else if in_stealth_knock && evdev_knock_slot.is_none() {
+                            evdev_knock_slot = Some((slot, Instant::now(), x, y));
                         } else if in_car_icon && evdev_car_slot.is_none() {
                             evdev_car_slot = Some((slot, Instant::now(), x, y));
                         } else if panel_open && evdev_bar_slot.is_none() && evdev_panel_slot.is_none() {
-                            // Tapping outside the open quick/rescue panel dismisses it cleanly.
+                            // Tapping outside the open quick/rescue/PIN panel dismisses it cleanly.
                             panel_open = false;
+                            pin_buf.clear();
+                            pin_err = None;
+                            pin_busy = false;
                             let _ = x11.unmap(panel_win);
                             send_action(&mut daemon_wr, "panel_open", Some("false"));
                         }
@@ -2536,6 +2890,12 @@ pub fn run(args: &[String]) -> i32 {
                             if (lx - start_lx).abs() > 48 || i32::from(y) > i32::from(BAR_Y) + i32::from(BAR_H) + 48 {
                                 press = None;
                                 evdev_bar_slot = None;
+                            }
+                        } else if let Some((kslot, _, sx, sy)) = evdev_knock_slot
+                            && kslot == slot
+                        {
+                            if (x - sx).abs() > 40 || (y - sy).abs() > 40 {
+                                evdev_knock_slot = None;
                             }
                         } else if let Some((cslot, _, sx, sy)) = evdev_car_slot
                             && cslot == slot
@@ -2553,6 +2913,42 @@ pub fn run(args: &[String]) -> i32 {
                     EvdevTouchEvent::Up { slot, x, y } => {
                         if evdev_car_slot.is_some_and(|(cslot, _, _, _)| cslot == slot) {
                             evdev_car_slot = None;
+                        }
+                        if let Some((kslot, at, _, _)) = evdev_knock_slot
+                            && kslot == slot
+                        {
+                            evdev_knock_slot = None;
+                            if at.elapsed() <= STEALTH_KNOCK_MAX_HOLD
+                                && snap.stealth_clean_mode
+                                && snap.stealth_controls_armed
+                                && !panel_open
+                                && is_settings_header_knock_zone(x, y, x11.screen_w, x11.screen_h)
+                                && knock_tracker.register_tap(Instant::now())
+                            {
+                                pin_buf.clear();
+                                pin_err = None;
+                                pin_busy = false;
+                                panel_mode = PanelMode::StealthPin;
+                                panel_open = true;
+                                panel_touched = Instant::now();
+                                let (pc, ph) = render_stealth_pin_panel(
+                                    snap.light,
+                                    snap.stealth_has_pin,
+                                    snap.stealth_pin_len,
+                                    0,
+                                    None,
+                                    false,
+                                    &mut fonts,
+                                );
+                                panel_canvas = pc;
+                                panel_hits = ph;
+                                panel_x = ((i32::from(x11.screen_w) - i32::from(panel_canvas.w)) / 2).max(16) as i16;
+                                panel_y = ((i32::from(x11.screen_h) - i32::from(panel_canvas.h)) / 2).max(24) as i16;
+                                let _ = x11.configure(panel_win, panel_x, panel_y, panel_canvas.w, panel_canvas.h);
+                                let _ = x11.map(panel_win);
+                                let _ = x11.raise(panel_win);
+                                let _ = x11.put_image(panel_win, panel_gc, &panel_canvas);
+                            }
                         }
                         if evdev_bar_slot == Some(slot) {
                             evdev_bar_slot = None;
@@ -2584,12 +2980,17 @@ pub fn run(args: &[String]) -> i32 {
                             {
                                 on_panel_release(
                                     &mut x11,
+                                    &mut fonts,
                                     lx,
                                     ly,
                                     &mut panel_open,
                                     panel_mode,
                                     &mut panel_touched,
-                                    &panel_hits,
+                                    &mut panel_canvas,
+                                    &mut panel_hits,
+                                    &mut pin_buf,
+                                    &mut pin_err,
+                                    &mut pin_busy,
                                     &mut daemon_wr,
                                 );
                             }
@@ -2844,5 +3245,35 @@ mod tests {
         let mut face = TtfFace::parse(data).expect("valid top-level tables");
         assert!(face.rasterize('A', 18).is_none(), "non-monotonic contour endpoints must return None safely");
         assert!(face.glyph_id('C').is_none(), "u32::MAX + (cp - start) overflow must return None safely");
+    }
+
+    #[test]
+    fn stealth_settings_knock_zone_and_five_tap_tracker() {
+        // 1920x1200 Tesla Model 3/Y V12 Controls modal blank header between Search and Driver Profile
+        assert!(is_settings_header_knock_zone(860, 115, 1920, 1200));
+        assert!(!is_settings_header_knock_zone(180, 115, 1920, 1200), "search box on left must not match");
+        assert!(!is_settings_header_knock_zone(1500, 115, 1920, 1200), "driver profile on right must not match");
+        assert!(!is_settings_header_knock_zone(860, 600, 1920, 1200), "main content body must not match");
+        assert!(is_settings_header_knock_zone(560, 96, 1280, 800));
+
+        let mut tracker = SecretKnockTracker::default();
+        let t0 = Instant::now();
+        for i in 0..4 {
+            assert!(!tracker.register_tap(t0 + Duration::from_millis(i * 300)));
+        }
+        assert!(tracker.register_tap(t0 + Duration::from_millis(1200)), "5th tap inside 2.5s must fire");
+        assert!(!tracker.register_tap(t0 + Duration::from_millis(1400)), "tracker must reset after firing");
+
+        // Slow taps outside the 2.5s rolling window must not accumulate into a trigger.
+        let mut slow = SecretKnockTracker::default();
+        for i in 0..6 {
+            assert!(!slow.register_tap(t0 + Duration::from_secs(i * 2)));
+        }
+
+        let mut fonts = FontEngine::new();
+        let (canvas, hits) = render_stealth_pin_panel(false, true, 4, 2, None, false, &mut fonts);
+        assert_eq!(canvas.w, PANEL_W);
+        assert!(canvas.h >= 380);
+        assert_eq!(hits.len(), 13, "12 keypad buttons + 1 cancel button for fixed-length PIN");
     }
 }

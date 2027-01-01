@@ -151,7 +151,12 @@ struct Inner {
     crash_times: VecDeque<Instant>,
     child_pid: Option<u32>,
     restart_req: bool,
+    stealth_wrong_tries: u32,
+    stealth_lockout_until: Option<Instant>,
 }
+
+const STEALTH_MAX_TRIES: u32 = 5;
+const STEALTH_LOCKOUT: Duration = Duration::from_secs(30);
 
 const SYS_CACHE_TTL: Duration = Duration::from_secs(8);
 
@@ -686,35 +691,62 @@ pub fn snapshot(core: &Core) -> Value {
 
     all_items.push(json!({
         "id": "system.hotspot",
-        "title": "车机热点状态",
+        "title": "车机热点开启图标",
         "hidden": cfg.hidden_items.contains("system.hotspot"),
     }));
-    if evui_hotspot.available
-        && evui_hotspot.state == "ready"
-        && !cfg.hidden_items.contains("system.hotspot")
-    {
-        let label = if evui_hotspot.client_count > 0 {
-            format!("热点 {}", evui_hotspot.client_count)
+    let hotspot_active = (evui_hotspot.available && evui_hotspot.state == "ready") || oem_hotspot_on;
+    if hotspot_active && !cfg.hidden_items.contains("system.hotspot") {
+        let badge = (evui_hotspot.available && evui_hotspot.client_count > 0)
+            .then(|| evui_hotspot.client_count.to_string());
+        let share_cell = evui_hotspot.available && evui_hotspot.share_cellular_active;
+        let detail = if evui_hotspot.available {
+            format!(
+                "车机热点 {}{}",
+                evui_hotspot.ssid,
+                if share_cell { " · 共享车机流量" } else { " · 局域网直连" }
+            )
         } else {
-            "热点".into()
+            "原车 Wi-Fi 热点已开启".into()
         };
-        let w = core.statusbar.stabilize_width("system.hotspot", estimate_item_width_px(&label, true, true, false), now);
+        let w = core.statusbar.stabilize_width(
+            "system.hotspot",
+            estimate_item_width_px("", true, share_cell, badge.is_some()),
+            now,
+        );
         bar_items.push(BarItemView {
             id: "system.hotspot".into(),
             kind: "system".into(),
             icon: "wifi".into(),
-            label,
-            detail: Some(format!(
-                "车机热点 {}{}",
-                evui_hotspot.ssid,
-                if evui_hotspot.share_cellular_active { " · 共享车机流量" } else { " · 仅局域网" }
-            )),
-            tone: if evui_hotspot.share_cellular_active { "ok" } else { "neutral" }.into(),
-            dot: evui_hotspot.share_cellular_active,
+            label: String::new(),
+            detail: Some(detail),
+            tone: if share_cell { "ok" } else { "neutral" }.into(),
+            dot: share_cell,
+            tabular: false,
+            min_width_px: w,
+            badge,
+            app_id: evui_hotspot.available.then(|| "evui.hotspot".into()),
+        });
+    }
+
+    all_items.push(json!({
+        "id": "system.sentry",
+        "title": "哨兵守卫开启图标",
+        "hidden": cfg.hidden_items.contains("system.sentry"),
+    }));
+    if car.sentry == Some(true) && !cfg.hidden_items.contains("system.sentry") {
+        let w = core.statusbar.stabilize_width("system.sentry", estimate_item_width_px("", true, false, false), now);
+        bar_items.push(BarItemView {
+            id: "system.sentry".into(),
+            kind: "system".into(),
+            icon: "sentry".into(),
+            label: String::new(),
+            detail: Some("哨兵模式已开启 · 点击打开 6 路哨兵记录仪".into()),
+            tone: "neutral".into(),
+            dot: false,
             tabular: false,
             min_width_px: w,
             badge: None,
-            app_id: Some("evui.hotspot".into()),
+            app_id: core.apps.get("evui.sentry-viewer").map(|_| "evui.sentry-viewer".into()),
         });
     }
 
@@ -976,20 +1008,6 @@ pub fn snapshot(core: &Core) -> Value {
         danger: false,
     });
     controls.push(PanelControl {
-        id: "toggle_stealth_clean".into(),
-        title: "进店纯净原厂模式".into(),
-        subtitle: if cfg.stealth_clean_mode {
-            "已开启：悬浮组件与换肤已临时挂起".into()
-        } else {
-            "保养/借车一键隐藏自定义并挂起换肤".into()
-        },
-        on: cfg.stealth_clean_mode,
-        requires_park: false,
-        disabled: false,
-        disabled_reason: None,
-        danger: false,
-    });
-    controls.push(PanelControl {
         id: "toggle_hidden".into(),
         title: "隐私隐身顶栏".into(),
         subtitle: "隐藏全部状态条，后台服务不受影响".into(),
@@ -1045,6 +1063,19 @@ pub fn snapshot(core: &Core) -> Value {
     }
     apps.push(PanelApp { app_id: "evuios.settings".into(), title: "设置".into(), target: "/settings".into() });
 
+    let (stealth_has_own_pin, stealth_pin_len) = core.settings.read(|s| {
+        let has = !s.stealth_pin_salt_hex.is_empty() && !s.stealth_pin_hash_hex.is_empty();
+        let len = if has { s.stealth_pin_len.clamp(4, 6) } else { 0 };
+        (has, len)
+    });
+    let stealth_has_pin = stealth_has_own_pin || core.privacy_cfg.get().has_passcode();
+    let stealth_controls_armed = cfg.stealth_clean_mode
+        && display_on
+        && !driving
+        && gear != Some(evuios_vehicle::Gear::Reverse)
+        && parked
+        && (car_popup || !car.connected || car.ui_popup.is_none());
+
     json!({
         "visible": hidden_reason.is_none(),
         "hidden_reason": hidden_reason,
@@ -1053,6 +1084,9 @@ pub fn snapshot(core: &Core) -> Value {
         "style": cfg.style,
         "compact": cfg.compact,
         "stealth_clean_mode": cfg.stealth_clean_mode,
+        "stealth_controls_armed": stealth_controls_armed,
+        "stealth_has_pin": stealth_has_pin,
+        "stealth_pin_len": stealth_pin_len,
         "anchor": effective_anchor(cfg.position, rhd),
         "offset_x": cfg.offset_x,
         "auto_avoid": cfg.auto_avoid,
@@ -1487,6 +1521,212 @@ pub fn configure(core: &Arc<Core>, patch: &Value) -> Result<StatusBarConfig, Str
     Ok(updated)
 }
 
+/// Inspect True Zero-Trace Stealth Mode status (never exposes PIN hash or salt).
+pub fn stealth_status_view(core: &Core) -> Value {
+    let (active, has_own_pin, pin_len) = core.settings.read(|s| {
+        let has = !s.stealth_pin_salt_hex.is_empty() && !s.stealth_pin_hash_hex.is_empty();
+        (s.statusbar.stealth_clean_mode, has, if has { s.stealth_pin_len.clamp(4, 6) } else { 0 })
+    });
+    let has_privacy_pin = core.privacy_cfg.get().has_passcode();
+    let car = core.vehicle.snapshot();
+    let parked = !car.connected || car.is_stationary_safe(Instant::now());
+    let lockout_s = core
+        .statusbar
+        .inner
+        .lock()
+        .unwrap()
+        .stealth_lockout_until
+        .and_then(|u| u.checked_duration_since(Instant::now()))
+        .map_or(0, |d| d.as_secs().max(1));
+    json!({
+        "active": active,
+        "has_pin": has_own_pin || has_privacy_pin,
+        "has_own_pin": has_own_pin,
+        "uses_privacy_pin": !has_own_pin && has_privacy_pin,
+        "pin_len": pin_len,
+        "flag_present": crate::launcher::stealth_flag_path(core).is_file(),
+        "reload_supported": car_system::car_restart_capabilities(&core.cfg.system_root).ui_reload,
+        "parked": parked,
+        "controls_open": car.ui_popup == Some(true),
+        "lockout_s": lockout_s,
+    })
+}
+
+fn validate_stealth_pin_format(pin: &str) -> Result<String, String> {
+    let trimmed = pin.trim();
+    if !(4..=6).contains(&trimmed.len()) || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("无痕隐身密码需为 4 至 6 位纯数字".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Set or update the salted 4–6 digit PIN used to exit True Zero-Trace Stealth Mode.
+pub fn set_stealth_pin(core: &Core, pin: &str) -> Result<Value, String> {
+    let clean = validate_stealth_pin_format(pin)?;
+    let salt_hex = crate::session::random_hex::<16>();
+    let salt = hex::decode(&salt_hex).map_err(|_| "生成随机盐失败".to_owned())?;
+    let hash_hex = crate::privacy::hash_pin(&salt, &clean);
+    let len = clean.len() as u8;
+    core.settings
+        .change(|s| {
+            s.stealth_pin_salt_hex = salt_hex;
+            s.stealth_pin_hash_hex = hash_hex;
+            s.stealth_pin_len = len;
+        })
+        .map_err(|e| format!("保存隐身密码失败：{e}"))?;
+    {
+        let mut g = core.statusbar.inner.lock().unwrap();
+        g.stealth_wrong_tries = 0;
+        g.stealth_lockout_until = None;
+    }
+    core.audit("evuios", None, "system", "已设置无痕隐身解锁密码");
+    core.statusbar.notify();
+    core.bus.send(To::System, "state.changed", json!({}));
+    Ok(stealth_status_view(core))
+}
+
+/// Enter True Zero-Trace Stealth Mode: strips all EvuiOS drawer icons (`evuios.hub` + apps),
+/// writes persistent `stealth.flag` across MCU reboots, suspends all overlays & skins, and
+/// optionally performs a parked QtCar soft-reload so the drawer vanishes immediately.
+pub async fn enter_stealth(core: &Arc<Core>, inline_pin: Option<&str>, reload_ui: bool) -> Result<Value, String> {
+    if let Some(pin) = inline_pin.map(str::trim).filter(|s| !s.is_empty()) {
+        set_stealth_pin(core, pin)?;
+    }
+    let has_pin = core.settings.read(|s| !s.stealth_pin_salt_hex.is_empty() && !s.stealth_pin_hash_hex.is_empty())
+        || core.privacy_cfg.get().has_passcode();
+    if !has_pin {
+        return Err("请先设置 4–6 位数字解锁密码，再开启无痕隐身模式".into());
+    }
+    configure(core, &json!({"stealth_clean_mode": true}))?;
+    let c_skin = core.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::car_skin::sync_all(&c_skin)).await;
+    core.theme_changed();
+    core.statusbar.notify();
+    core.bus.send(To::System, "state.changed", json!({}));
+    core.audit("evuios", None, "system", "已开启真·无痕隐身模式（已清空抽屉图标、悬浮层与换肤）");
+
+    let mut reloaded = false;
+    let mut reload_note: Option<String> = None;
+    if reload_ui {
+        let c_rel = core.clone();
+        match tokio::task::spawn_blocking(move || crate::car_skin::apply_reload_choice(&c_rel, "immediate")).await {
+            Ok(Ok(_)) => reloaded = true,
+            Ok(Err(e)) => reload_note = Some(e),
+            Err(_) => reload_note = Some("界面刷新任务中断".into()),
+        }
+    }
+    Ok(json!({
+        "stealth": stealth_status_view(core),
+        "reloaded": reloaded,
+        "reload_note": reload_note,
+        "message": if reloaded {
+            "已开启无痕隐身模式并正在刷新原车界面（约 4 秒后完全归零）"
+        } else {
+            "已开启无痕隐身模式：悬浮层、换肤与抽屉图标已撤除（打开原车设置，连点顶部空白栏 5 下可输密码唤醒）"
+        },
+    }))
+}
+
+/// Verify the stealth unlock PIN (with 5-try / 30s rate limiting) and restore EvuiOS completely.
+pub async fn verify_and_unlock_stealth(
+    core: &Arc<Core>,
+    pin: &str,
+    reload_ui: bool,
+    open_home: bool,
+) -> Result<Value, String> {
+    {
+        let mut g = core.statusbar.inner.lock().unwrap();
+        if let Some(until) = g.stealth_lockout_until {
+            if let Some(rem) = until.checked_duration_since(Instant::now()) {
+                return Err(format!("密码错误过多，请 {} 秒后再试", rem.as_secs().max(1)));
+            }
+            g.stealth_lockout_until = None;
+            g.stealth_wrong_tries = 0;
+        }
+    }
+
+    let (salt_hex, hash_hex) = core.settings.read(|s| (s.stealth_pin_salt_hex.clone(), s.stealth_pin_hash_hex.clone()));
+    let has_own = !salt_hex.is_empty() && !hash_hex.is_empty();
+    let priv_cfg = core.privacy_cfg.get();
+    let trimmed = pin.trim();
+    let ok = if has_own {
+        let s = salt_hex;
+        let h = hash_hex;
+        let p = trimmed.to_owned();
+        tokio::task::spawn_blocking(move || crate::privacy::verify_salted_pin(&s, &h, &p))
+            .await
+            .unwrap_or(false)
+    } else if priv_cfg.has_passcode() {
+        let p = trimmed.to_owned();
+        tokio::task::spawn_blocking(move || crate::privacy::verify_privacy_passcode(&priv_cfg, &p))
+            .await
+            .unwrap_or(false)
+    } else {
+        true
+    };
+
+    if !ok {
+        let (left, locked) = {
+            let mut g = core.statusbar.inner.lock().unwrap();
+            g.stealth_wrong_tries = g.stealth_wrong_tries.saturating_add(1);
+            if g.stealth_wrong_tries >= STEALTH_MAX_TRIES {
+                g.stealth_wrong_tries = 0;
+                g.stealth_lockout_until = Some(Instant::now() + STEALTH_LOCKOUT);
+                (0, true)
+            } else {
+                (STEALTH_MAX_TRIES - g.stealth_wrong_tries, false)
+            }
+        };
+        return Err(if locked {
+            format!("密码错误过多，请 {} 秒后再试", STEALTH_LOCKOUT.as_secs())
+        } else {
+            format!("密码错误，还可再试 {left} 次")
+        });
+    }
+
+    {
+        let mut g = core.statusbar.inner.lock().unwrap();
+        g.stealth_wrong_tries = 0;
+        g.stealth_lockout_until = None;
+    }
+
+    configure(core, &json!({"stealth_clean_mode": false}))?;
+    let c_skin = core.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::car_skin::sync_all(&c_skin)).await;
+    let c_launch = core.clone();
+    let _ = tokio::task::spawn_blocking(move || crate::launcher::reconcile(&c_launch)).await;
+    core.theme_changed();
+    core.statusbar.notify();
+    core.bus.send(To::System, "state.changed", json!({}));
+    core.audit("evuios", None, "system", "密码验证通过，已退出无痕隐身模式并恢复桌面与抽屉图标");
+
+    if open_home {
+        core.bus.send(To::System, "statusbar.open", json!({"url": "/"}));
+        let _ = crate::api::open_window(
+            core,
+            "evuios",
+            &format!("http://127.0.0.1:{}/", core.port()),
+            evpkg_spec::DrivingRule::Allowed,
+        )
+        .await;
+    }
+
+    let mut reloaded = false;
+    if reload_ui {
+        let c_rel = core.clone();
+        if let Ok(Ok(_)) = tokio::task::spawn_blocking(move || crate::car_skin::apply_reload_choice(&c_rel, "immediate")).await {
+            reloaded = true;
+        }
+    }
+
+    Ok(json!({
+        "unlocked": true,
+        "reloaded": reloaded,
+        "stealth": stealth_status_view(core),
+        "message": "验证通过，已退出无痕隐身并恢复 EvuiOS 悬浮顶栏、抽屉图标与个人外观",
+    }))
+}
+
 /// Execute an action triggered from the Tesla top bar quick-control panel (or simulator preview).
 pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -> Result<Value, String> {
     match action {
@@ -1580,16 +1820,21 @@ pub async fn execute_action(core: &Arc<Core>, action: &str, arg: Option<&str>) -
             configure(core, &json!({"stealth_clean_mode": next}))?;
             let c_skin = core.clone();
             let _ = tokio::task::spawn_blocking(move || crate::car_skin::sync_all(&c_skin)).await;
+            core.theme_changed();
             core.audit(
                 "evuios",
                 None,
                 "system",
-                if next { "开启了进店纯净原厂模式" } else { "退出了进店纯净原厂模式" },
+                if next { "开启了无痕隐身模式" } else { "退出了无痕隐身模式" },
             );
             Ok(json!({
-                "message": if next { "已进入纯净原厂模式（悬浮组件与换肤已临时挂起，个人配置完整保留）" } else { "已恢复自定义悬浮组件与原车换肤" },
+                "message": if next { "已进入无痕隐身模式（悬浮层、抽屉图标与换肤已撤除，个人配置完整保留）" } else { "已恢复自定义悬浮组件、抽屉图标与原车换肤" },
                 "on": next,
             }))
+        }
+        "stealth_unlock" => {
+            let pin = arg.unwrap_or("");
+            verify_and_unlock_stealth(core, pin, false, true).await
         }
         "toggle_connect_quick_settings" => {
             if let Some(data_dir) = core.apps.data_dir("evui.connect") {
@@ -1763,7 +2008,9 @@ pub async fn run(core: Arc<Core>) {
 
     let mut backoff_s = 1u64;
     loop {
-        let enabled = core.settings.read(|s| s.statusbar.enabled);
+        // Keep the lightweight X11 touch-listener child alive in Stealth Mode even if the visible top bar was turned off,
+        // so the owner's secret settings-header 5-tap knock always works.
+        let enabled = core.settings.read(|s| s.statusbar.enabled || s.statusbar.stealth_clean_mode);
         let display_sock = x11_socket_path();
         {
             let mut g = core.statusbar.inner.lock().unwrap();

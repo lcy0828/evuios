@@ -915,7 +915,7 @@ class Car3DStage {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-    const effDist = this.dist * Math.max(1.0, 1.38 / Math.max(0.70, aspect));
+    const effDist = this.dist * Math.max(0.94, 1.40 / Math.max(0.72, aspect));
     const target = [0, 0.62, 0];
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     const cam = [
