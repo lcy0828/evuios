@@ -1,8 +1,7 @@
 /* EvuiOS 自己的页面 */
 .bar {
   position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; min-height: 58px; padding: 8px 24px;
-  background: color-mix(in srgb, var(--evui-surface) 88%, transparent);
-  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  background: var(--evui-surface);
   border-bottom: 1px solid var(--evui-border);
 }
 .bar .evui-title { font-size: 1.2rem; font-weight: 700; letter-spacing: -.015em; }
@@ -57,6 +56,7 @@ body.has-wp .rail-strip {
   min-height: 480px;
   border-radius: 28px;
   overflow: hidden;
+  contain: layout style paint;
   background: #0b0e15;
   border: 1px solid color-mix(in srgb, var(--evui-text) 9%, transparent);
   box-shadow: 0 24px 60px rgba(2, 6, 23, .28);
@@ -72,6 +72,7 @@ body.has-wp .rail-strip {
   position: absolute;
   inset: 0;
   z-index: 0;
+  contain: strict;
 }
 .hero-car-canvas {
   width: 100%;
@@ -138,9 +139,8 @@ body.has-wp .rail-strip {
 .hero-status-chip {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 3px 10px; border-radius: 999px;
-  background: rgba(15, 23, 42, .52);
+  background: rgba(15, 23, 42, .74);
   border: 1px solid rgba(255, 255, 255, .16);
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   font-size: 12px; font-weight: 500; color: #f8fafc;
 }
 .hero-mini-controls {
@@ -150,9 +150,8 @@ body.has-wp .rail-strip {
 .hero-pill-btn {
   min-height: 32px; padding: 0 11px; border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, .18);
-  background: rgba(15, 23, 42, .52);
+  background: rgba(15, 23, 42, .74);
   color: #f1f5f9;
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   font-size: 12.5px; font-weight: 500; cursor: pointer;
   display: inline-flex; align-items: center; gap: 5px;
   transition: background .14s ease, border-color .14s ease, transform .1s ease;
@@ -205,8 +204,7 @@ body.has-wp .rail-strip {
 .hero-act-btn {
   min-height: 36px; padding: 0 14px; border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, .18);
-  background: rgba(15, 23, 42, .48);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  background: rgba(15, 23, 42, .72);
   color: #fff; font-size: 13px; font-weight: 500; cursor: pointer;
   display: inline-flex; align-items: center; gap: 5px;
   transition: background .14s ease, border-color .14s ease, transform .1s ease;
@@ -436,8 +434,7 @@ body.has-wp .rail-strip {
   padding: 0 12px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--evui-border) 75%, transparent);
-  background: color-mix(in srgb, var(--evui-card) 74%, transparent);
-  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  background: var(--evui-card);
   color: var(--evui-muted);
   font-size: 12.8px;
   font-weight: 500;

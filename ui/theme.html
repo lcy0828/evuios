@@ -2558,9 +2558,12 @@ function render() {
     } else {
       content.replaceChildren(...renderCar3dPage());
     }
+    carStage?.resume?.();
   } else if (page === 'enhance') {
+    carStage?.pause?.();
     content.replaceChildren(...renderEnhancePage());
   } else {
+    carStage?.pause?.();
     content.replaceChildren(...renderThemesPage());
   }
 }
@@ -2604,7 +2607,13 @@ Sys.on('appearance.diy_applied', async (ev) => {
 });
 Sys.on('theme.changed', () => { assetRev = Date.now(); load(); });
 Sys.on('state.changed', () => load());
-Sys.on('shown', () => { if (parsePage() === 'car3d') ensureCarStageMounted(); });
+Sys.on('shown', () => {
+  if (parsePage() === 'car3d') {
+    ensureCarStageMounted();
+    carStage?.resume?.();
+  }
+});
+Sys.on('hidden', () => { carStage?.pause?.(); });
 Sys.on('hello', () => load());
 Sys.connect();
 load();

@@ -89,7 +89,7 @@ fn may_restart(core: &Core) -> Result<(), String> {
         return Err("这份 EvuiOS 不是用安装脚本装的，不能自己升级".into());
     }
     // A car we cannot hear must still be able to get the version that understands it.
-    if core.vehicle.snapshot().connected && !core.vehicle.is_parked() {
+    if core.vehicle.snapshot().connected && !core.vehicle.is_stationary_safe() {
         return Err("请先挂入 P 挡并停稳".into());
     }
     Ok(())
@@ -118,20 +118,39 @@ async fn prepare(core: &Arc<Core>, source: &str, p: &PlatformRelease) -> Result<
     let root = core.cfg.store_root.clone();
     crate::usage::room_for(core, p.size_bytes.saturating_mul(4))?;
     let url = fetch::file_of(source, &p.download_url)?;
-    crate::system::notify_car_popup(core, format!("EvuiOS 正在下载官方更新包 (v{})...", p.version), "#60a5fa");
+    let size_mb = p.size_bytes as f64 / 1_048_576.0;
+    crate::system::notify_car_popup_sync(
+        core,
+        format!("在线升级 EvuiOS (v{})", p.version),
+        "#60a5fa",
+    )
+    .await;
+    crate::system::notify_car_popup_sync(
+        core,
+        format!("[1/4] 正在拉取官方签名整机包 (v{}, {:.1} MB)...", p.version, size_mb),
+        "#e2e8f0",
+    )
+    .await;
     let other = || "下载的文件和软件源里的校验值不一致，没有安装".to_owned();
     let mut look = |have: u64, _: Option<u64>| if have > p.size_bytes { Err(ApiError::invalid(other())) } else { Ok(()) };
     let packed = receive::download(&url, &root, &core.apps.receiving(), &mut look).await.map_err(|e| e.message)?;
     if packed.size != p.size_bytes || !hex::encode(packed.sha256).eq_ignore_ascii_case(&p.sha256_hex) {
+        crate::system::notify_car_popup_sync(core, "[错误] 整机包 SHA-256 校验不一致，已中止升级", "#ef4444").await;
         return Err(other());
     }
+    crate::system::notify_car_popup_sync(core, "[2/4] ✓ 整机包下载与 Ed25519 / SHA-256 校验通过", "#34d399").await;
     say(core, Some("正在检查"));
     check(core).await?;
     let size = packed.size.to_string();
     packed.move_to(&root.join(".incoming/package")).map_err(|e| format!("写入失败：{e}"))?;
     // Downloading may have taken a while.
     may_restart(core)?;
-    crate::system::notify_car_popup(core, format!("✓ 官方更新包 (v{}) 校验通过，正在切换版本...", p.version), "#34d399");
+    crate::system::notify_car_popup_sync(
+        core,
+        format!("• 已交由本地安装程序预检并热切换至 v{}（零根分区修改）...", p.version),
+        "#e2e8f0",
+    )
+    .await;
     say(core, Some("正在安装，EvuiOS 会重新启动"));
     core.audit("evuios", None, "system", &format!("开始升级到 {}", p.version));
     core.audit_log().flush();

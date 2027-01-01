@@ -2639,23 +2639,112 @@ pub async fn kill_all_apps(core: &Arc<Core>, keep_remote: bool) -> Result<Value,
     Ok(json!({"stopped": stopped, "count": stopped.len(), "keep_remote": keep_remote, "message": msg}))
 }
 
-pub fn notify_car_popup(core: &Arc<Core>, message: impl Into<String>, color: &'static str) {
-    let msg = message.into();
-    if msg.trim().is_empty() {
-        return;
-    }
+fn can_show_car_popup(core: &Core) -> bool {
     if !crate::sys_resources::is_real_car_env(&core.cfg.system_root) {
-        tracing::debug!(message = %msg, color, "skipping native Tesla popup outside real car");
-        return;
+        return false;
     }
     let snap = core.vehicle.snapshot();
-    if snap.is_driving() || (snap.connected && !snap.is_stationary_safe(Instant::now())) {
-        tracing::debug!(message = %msg, "suppressing native Tesla popup while driving or not stationary");
+    if snap.is_driving() {
+        return false;
+    }
+    let now = Instant::now();
+    !snap.connected || snap.is_parked(now) || snap.is_stationary_safe(now)
+}
+
+async fn dbus_send_popup_fallback(root: &std::path::Path, msg: &str, color: &str) -> bool {
+    let bin = root.join("usr/bin/dbus-send");
+    let program = if bin.is_file() {
+        bin
+    } else if root == std::path::Path::new("/") {
+        std::path::PathBuf::from("dbus-send")
+    } else {
+        return false;
+    };
+    let clean: String = msg
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .map(|c| match c {
+            '<' => '‹',
+            '>' => '›',
+            other => other,
+        })
+        .take(600)
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let arg_msg = format!("string:{trimmed}");
+    let arg_col = format!("string:{color}");
+    for extra in [Some("string:popup"), None] {
+        let mut cmd = tokio::process::Command::new(&program);
+        cmd.args([
+            "--system",
+            "--dest=com.tesla.CenterDisplayDbus",
+            "--type=method_call",
+            "--print-reply",
+            "--reply-timeout=1200",
+            "/CenterDisplayDbus",
+            "com.tesla.CenterDisplayDbus.displayMessage",
+            &arg_msg,
+            &arg_col,
+        ]);
+        if let Some(mode) = extra {
+            cmd.arg(mode);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_millis(1500), cmd.output()).await
+            && out.status.success()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+async fn send_car_popup_inner(root: &std::path::Path, msg: &str, color: &str) -> bool {
+    let direct = tokio::time::timeout(
+        std::time::Duration::from_millis(1600),
+        evuios_vehicle::bus::display_message(root, msg, color, true),
+    )
+    .await
+    .unwrap_or(false);
+    if direct {
+        return true;
+    }
+    let fallback = dbus_send_popup_fallback(root, msg, color).await;
+    if !fallback {
+        tracing::warn!(message = %msg, "CenterDisplayDbus.displayMessage failed (direct + dbus-send fallback)");
+    }
+    fallback
+}
+
+/// Awaited native Tesla `QtCar` modal popup notification via `com.tesla.CenterDisplayDbus.displayMessage`.
+/// Use this before process transitions (e.g. OTA `activate` / `roll_back`) so the modal line is guaranteed
+/// to land on `QtCar` before the daemon stops.
+pub async fn notify_car_popup_sync(core: &Arc<Core>, message: impl Into<String>, color: &'static str) -> bool {
+    let msg = message.into();
+    if msg.trim().is_empty() {
+        return false;
+    }
+    if !can_show_car_popup(core) {
+        tracing::debug!(message = %msg, color, "suppressing native Tesla popup outside parked real car");
+        return false;
+    }
+    let root = core.cfg.system_root.clone();
+    send_car_popup_inner(&root, &msg, color).await
+}
+
+pub fn notify_car_popup(core: &Arc<Core>, message: impl Into<String>, color: &'static str) {
+    let msg = message.into();
+    if msg.trim().is_empty() || !can_show_car_popup(core) {
         return;
     }
     let root = core.cfg.system_root.clone();
     tokio::spawn(async move {
-        let _ = evuios_vehicle::bus::display_message(&root, &msg, color, true).await;
+        let _ = send_car_popup_inner(&root, &msg, color).await;
     });
 }
 

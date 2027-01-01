@@ -748,16 +748,86 @@ class Car3DStage {
     this.lastY = 0;
     this.lastTs = 0;
     this.destroyed = false;
+    this.paused = false;
+    this.inView = true;
+    this.needsRender = true;
+    this.raf = 0;
+    this.cssWidth = 0;
+    this.cssHeight = 0;
     this.loadSeq = 0;
 
     this.floorMesh = buildFloorMesh(gl);
     this.carOpaque = [];
     this.carGlass = [];
 
+    this.bindObservers();
     this.loadBodyModel(this.state.body);
     if (this.state.wrapUrl) this.setWrapUrl(this.state.wrapUrl);
     this.bindInput();
-    this.raf = requestAnimationFrame((ts) => this.tick(ts));
+    this.requestFrame();
+  }
+
+  bindObservers() {
+    this.cssWidth = this.canvas.clientWidth || 0;
+    this.cssHeight = this.canvas.clientHeight || 0;
+    if (typeof ResizeObserver !== 'undefined') {
+      this._ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const cr = entry.contentRect;
+          this.cssWidth = cr.width;
+          this.cssHeight = cr.height;
+        }
+        this.requestFrame();
+      });
+      this._ro.observe(this.canvas);
+    }
+    if (typeof IntersectionObserver !== 'undefined') {
+      this._io = new IntersectionObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        const next = !!entry && entry.isIntersecting && entry.intersectionRatio > 0;
+        if (next !== this.inView) {
+          this.inView = next;
+          if (next) this.requestFrame();
+          else this.stopLoop();
+        }
+      }, { threshold: 0.01 });
+      this._io.observe(this.canvas);
+    }
+    this._onVis = () => {
+      if (document.hidden) this.stopLoop();
+      else this.requestFrame();
+    };
+    document.addEventListener('visibilitychange', this._onVis);
+  }
+
+  stopLoop() {
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+    this.lastTs = 0;
+  }
+
+  requestFrame() {
+    if (this.destroyed) return;
+    this.needsRender = true;
+    if (this.paused || !this.inView || document.hidden) return;
+    if (!this.raf) {
+      this.lastTs = 0;
+      this.raf = requestAnimationFrame((ts) => this.tick(ts));
+    }
+  }
+
+  pause() {
+    this.paused = true;
+    this.stopLoop();
+  }
+
+  resume() {
+    this.paused = false;
+    this.cssWidth = this.canvas.clientWidth || this.cssWidth;
+    this.cssHeight = this.canvas.clientHeight || this.cssHeight;
+    this.requestFrame();
   }
 
   async loadBodyModel(bodyKey) {
@@ -771,6 +841,7 @@ class Car3DStage {
       disposeDrawList(gl, this.carGlass);
       this.carOpaque = parsed.opaque.map((p) => uploadPrimitiveToGl(gl, p));
       this.carGlass = parsed.transparent.map((p) => uploadPrimitiveToGl(gl, p));
+      this.requestFrame();
     } catch (e) {
       console.error('EvuiCar3D failed loading model:', spec.url, e);
     }
@@ -791,6 +862,7 @@ class Car3DStage {
     if ('wrapUrl' in patch && patch.wrapUrl !== this.state.wrapUrl) {
       this.setWrapUrl(patch.wrapUrl || '');
     }
+    this.requestFrame();
   }
 
   setViewPreset(name) {
@@ -804,12 +876,14 @@ class Car3DStage {
     this.targetYaw = this.yaw + delta;
     this.targetPitch = desiredPitch;
     this.targetDist = desiredDist;
+    this.requestFrame();
   }
 
   setWrapUrl(url) {
     this.state.wrapUrl = url;
     if (!url) {
       this.state.hasWrap = false;
+      this.requestFrame();
       return;
     }
     const img = new Image();
@@ -823,9 +897,13 @@ class Car3DStage {
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       this.state.hasWrap = true;
+      this.requestFrame();
     };
     img.onerror = () => {
-      if (this.state.wrapUrl === url) this.state.hasWrap = false;
+      if (this.state.wrapUrl === url) {
+        this.state.hasWrap = false;
+        this.requestFrame();
+      }
     };
     img.src = url;
   }
@@ -838,6 +916,7 @@ class Car3DStage {
       this.lastX = e.clientX;
       this.lastY = e.clientY;
       try { c.setPointerCapture(e.pointerId); } catch {}
+      this.requestFrame();
     };
     const onMove = (e) => {
       if (!this.dragging) return;
@@ -847,11 +926,13 @@ class Car3DStage {
       this.lastY = e.clientY;
       this.targetYaw -= dx * 0.0095;
       this.targetPitch = clamp(this.targetPitch + dy * 0.0065, 0.08, 1.24);
+      this.requestFrame();
     };
-    const onUp = () => { this.dragging = false; };
+    const onUp = () => { this.dragging = false; this.requestFrame(); };
     const onWheel = (e) => {
       e.preventDefault();
       this.targetDist = clamp(this.targetDist + Math.sign(e.deltaY) * 0.35, 4.2, 8.8);
+      this.requestFrame();
     };
     c.addEventListener('pointerdown', onDown);
     c.addEventListener('pointermove', onMove);
@@ -868,13 +949,19 @@ class Car3DStage {
   }
 
   resizeIfNeeded() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
+    // Cap DPR at 1.5x (cuts Retina fragment load by 44% while staying 1:1 on Tesla 1920x1200)
+    // and rely on ResizeObserver instead of per-frame clientWidth/clientHeight layout reflow.
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const cw = this.cssWidth || this.canvas.clientWidth;
+    const ch = this.cssHeight || this.canvas.clientHeight;
+    if (cw <= 0 || ch <= 0) return false;
+    const w = Math.max(1, Math.round(cw * dpr));
+    const h = Math.max(1, Math.round(ch * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
     }
+    return true;
   }
 
   drawPrim(item) {
@@ -886,10 +973,9 @@ class Car3DStage {
   }
 
   tick(ts) {
-    if (this.destroyed) return;
-    this.raf = requestAnimationFrame((t) => this.tick(t));
-    if (document.hidden || this.canvas.clientWidth === 0) {
-      this.lastTs = ts;
+    this.raf = 0;
+    if (this.destroyed || this.paused || !this.inView || document.hidden) {
+      this.lastTs = 0;
       return;
     }
     const dt = Math.min(0.05, this.lastTs ? (ts - this.lastTs) / 1000 : 0.016);
@@ -903,7 +989,18 @@ class Car3DStage {
     this.pitch = lerp(this.pitch, this.targetPitch, k);
     this.dist = lerp(this.dist, this.targetDist, k);
 
-    this.resizeIfNeeded();
+    const settling =
+      Math.abs(this.targetYaw - this.yaw) > 5e-4 ||
+      Math.abs(this.targetPitch - this.pitch) > 5e-4 ||
+      Math.abs(this.targetDist - this.dist) > 5e-4;
+    if (!settling && !this.state.autoSpin && !this.dragging) {
+      this.yaw = this.targetYaw;
+      this.pitch = this.targetPitch;
+      this.dist = this.targetDist;
+    }
+
+    if (!this.resizeIfNeeded()) return;
+    this.needsRender = false;
     const gl = this.gl;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.enable(gl.DEPTH_TEST);
@@ -960,12 +1057,18 @@ class Car3DStage {
     gl.bindTexture(gl.TEXTURE_2D, this.wrapTex);
     gl.uniform1i(this.u.wrapTex, 0);
 
-    // Pass 1: Infinite Studio Floor + All Opaque Car Geometry
+    // Pass 1a: Infinite Studio Floor (single plane, culling off)
+    gl.disable(gl.CULL_FACE);
     this.drawPrim(this.floorMesh);
+
+    // Pass 1b: Opaque Car Geometry with backface culling (halves GPU shading work across ~100k tris)
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
     for (const item of this.carOpaque) this.drawPrim(item);
 
     // Pass 2: Fresnel Alpha-Blended Tinted Panoramic Glass & Optical Headlight Lenses
     if (this.carGlass.length) {
+      gl.disable(gl.CULL_FACE);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
@@ -974,11 +1077,20 @@ class Car3DStage {
       gl.disable(gl.BLEND);
     }
     gl.bindVertexArray(null);
+
+    if (this.state.autoSpin || this.dragging || settling || this.needsRender) {
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+    } else {
+      this.lastTs = 0;
+    }
   }
 
   destroy() {
     this.destroyed = true;
-    cancelAnimationFrame(this.raf);
+    this.stopLoop();
+    this._ro?.disconnect();
+    this._io?.disconnect();
+    if (this._onVis) document.removeEventListener('visibilitychange', this._onVis);
     this._cleanup?.();
     if (this.gl) {
       disposeDrawList(this.gl, [this.floorMesh]);

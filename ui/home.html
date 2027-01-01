@@ -9,8 +9,7 @@
 <link rel="stylesheet" href="/system.css">
 <style>
   body.has-wp .bar {
-    background: color-mix(in srgb, var(--evui-surface) 76%, transparent);
-    backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+    background: color-mix(in srgb, var(--evui-surface) 92%, transparent);
   }
   #wp-layer { position: fixed; inset: 0; z-index: -2; background: center / cover no-repeat; pointer-events: none; transition: opacity .25s ease; }
   #wp-dim { position: fixed; inset: 0; z-index: -1; background: var(--evui-bg); opacity: 0; pointer-events: none; transition: opacity .2s ease; }
@@ -1312,11 +1311,19 @@ const later = () => { clearTimeout(due); due = setTimeout(() => refresh().catch(
 Sys.on('media.changed', () => {
   if (state && uiLayout() === 'cockpit' && desktopStyle() === 'live' && tab() === 'apps') draw();
 });
-Sys.on('shown', () => { if (desktopStyle() === 'live') loadLatestSentry(true); });
+Sys.on('shown', () => {
+  if (tab() === 'apps' && uiLayout() === 'cockpit') homeCarStage?.resume?.();
+  if (desktopStyle() === 'live') loadLatestSentry(true);
+});
+Sys.on('hidden', () => { homeCarStage?.pause?.(); });
 for (const e of ['shown', 'state.changed', 'notice', 'notice.cleared']) Sys.on(e, later);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') later(); });
 window.addEventListener('resize', () => { if (state) draw(); });
-window.addEventListener('hashchange', draw);
+window.addEventListener('hashchange', () => {
+  draw();
+  if (tab() === 'apps' && uiLayout() === 'cockpit') homeCarStage?.resume?.();
+  else homeCarStage?.pause?.();
+});
 window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 Sys.connect();
 refresh().catch((e) => toast(e.message, 'warning'));

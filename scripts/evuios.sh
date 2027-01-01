@@ -32,9 +32,11 @@ POPUP="${EVUIOS_POPUP:-1}"
 POPUP_ON_ERR=0
 car_is_moving() {
     if [ -x /usr/local/bin/get-local-dv ] && command -v timeout >/dev/null 2>&1; then
-        local gear speed
-        gear="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_shiftState 2>/dev/null | cut -d"'" -f2 || true)"
-        speed="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_vehicleSpeed 2>/dev/null | cut -d"'" -f2 || true)"
+        local raw_g raw_s gear speed
+        raw_g="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_shiftState 2>/dev/null || true)"
+        raw_s="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_vehicleSpeed 2>/dev/null || true)"
+        gear="$(printf '%s\n' "$raw_g" | sed -n "s/.*'\([^']*\)'.*/\1/p" | head -n 1)"
+        speed="$(printf '%s\n' "$raw_s" | sed -n "s/.*'\([^']*\)'.*/\1/p" | head -n 1)"
         case "$gear" in
             D|R|N|Drive|Reverse|Neutral|*_[DRN]|*DRIVE|*REVERSE|*NEUTRAL) return 0 ;;
         esac
@@ -47,38 +49,41 @@ car_is_moving() {
 car_popup() { # <message> [color]
     [ "${POPUP:-1}" = 1 ] || return 0
     [ "${STORE:-/opt/games/usr/evuios}" = "/opt/games/usr/evuios" ] || [ "${EVUIOS_POPUP_FORCE:-0}" = 1 ] || return 0
-    command -v dbus-send >/dev/null 2>&1 || return 0
+    local dbus_bin
+    dbus_bin="$(command -v dbus-send 2>/dev/null || echo /usr/bin/dbus-send)"
+    [ -x "$dbus_bin" ] || return 0
     ! car_is_moving || return 0
-    local msg="$1" color="${2:-#e2e8f0}" cache="${EVUIOS_RUN_ROOT:-/run/evuios}/dbus_popup_arity" arity=""
+    local msg="$1" color="${2:-#e2e8f0}" cache="${EVUIOS_RUN_ROOT:-/run/evuios}/dbus_popup_arity" arity="" err=""
     [ -r "$cache" ] && arity="$(tr -d ' \r\n' <"$cache" 2>/dev/null || true)"
     if [ "$arity" = 2 ]; then
-        dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+        "$dbus_bin" --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
             --print-reply --reply-timeout=1200 /CenterDisplayDbus \
             com.tesla.CenterDisplayDbus.displayMessage \
             "string:${msg}" "string:${color}" >/dev/null 2>&1 && return 0
-        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+        if err="$("$dbus_bin" --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
             --print-reply --reply-timeout=1200 /CenterDisplayDbus \
             com.tesla.CenterDisplayDbus.displayMessage \
-            "string:${msg}" "string:${color}" "string:popup" >/dev/null 2>&1; then
+            "string:${msg}" "string:${color}" "string:popup" 2>&1 >/dev/null)"; then
             [ -d "${EVUIOS_RUN_ROOT:-/run/evuios}" ] && printf '3\n' >"$cache" 2>/dev/null || true
             return 0
         fi
     else
-        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+        if "$dbus_bin" --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
             --print-reply --reply-timeout=1200 /CenterDisplayDbus \
             com.tesla.CenterDisplayDbus.displayMessage \
             "string:${msg}" "string:${color}" "string:popup" >/dev/null 2>&1; then
             [ -d "${EVUIOS_RUN_ROOT:-/run/evuios}" ] && printf '3\n' >"$cache" 2>/dev/null || true
             return 0
         fi
-        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+        if err="$("$dbus_bin" --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
             --print-reply --reply-timeout=1200 /CenterDisplayDbus \
             com.tesla.CenterDisplayDbus.displayMessage \
-            "string:${msg}" "string:${color}" >/dev/null 2>&1; then
+            "string:${msg}" "string:${color}" 2>&1 >/dev/null)"; then
             [ -d "${EVUIOS_RUN_ROOT:-/run/evuios}" ] && printf '2\n' >"$cache" 2>/dev/null || true
             return 0
         fi
     fi
+    [ -z "$err" ] || echo "[EvuiOS] car_popup dbus-send failed: ${err//$'\n'/ }" >&2
     return 0
 }
 die() {
@@ -339,6 +344,7 @@ on_car() {
     bash -s -- "$@" <<'REMOTE'
 set -euo pipefail
 umask 022
+PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 STORE="${EVUIOS_STORE_ROOT:-/opt/games/usr/evuios}"
 RUN="${EVUIOS_RUN_ROOT:-/run/evuios}"
 export EVUIOS_STORE_ROOT="$STORE" EVUIOS_RUN_ROOT="$RUN"
@@ -351,9 +357,11 @@ POPUP_ON_ERR=0
 
 car_is_moving() {
     if [ -x /usr/local/bin/get-local-dv ] && command -v timeout >/dev/null 2>&1; then
-        local gear speed
-        gear="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_shiftState 2>/dev/null | cut -d"'" -f2 || true)"
-        speed="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_vehicleSpeed 2>/dev/null | cut -d"'" -f2 || true)"
+        local raw_g raw_s gear speed
+        raw_g="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_shiftState 2>/dev/null || true)"
+        raw_s="$(timeout 2 /usr/local/bin/get-local-dv VehicleService VAPI_vehicleSpeed 2>/dev/null || true)"
+        gear="$(printf '%s\n' "$raw_g" | sed -n "s/.*'\([^']*\)'.*/\1/p" | head -n 1)"
+        speed="$(printf '%s\n' "$raw_s" | sed -n "s/.*'\([^']*\)'.*/\1/p" | head -n 1)"
         case "$gear" in
             D|R|N|Drive|Reverse|Neutral|*_[DRN]|*DRIVE|*REVERSE|*NEUTRAL) return 0 ;;
         esac
@@ -367,38 +375,41 @@ car_is_moving() {
 car_popup() { # <message> [color]
     [ "${EVUIOS_POPUP:-1}" = 1 ] || return 0
     [ "$STORE" = "/opt/games/usr/evuios" ] || [ "${EVUIOS_POPUP_FORCE:-0}" = 1 ] || return 0
-    command -v dbus-send >/dev/null 2>&1 || return 0
+    local dbus_bin
+    dbus_bin="$(command -v dbus-send 2>/dev/null || echo /usr/bin/dbus-send)"
+    [ -x "$dbus_bin" ] || return 0
     ! car_is_moving || return 0
-    local msg="$1" color="${2:-#e2e8f0}" cache="$RUN/dbus_popup_arity" arity=""
+    local msg="$1" color="${2:-#e2e8f0}" cache="$RUN/dbus_popup_arity" arity="" err=""
     [ -r "$cache" ] && arity="$(tr -d ' \r\n' <"$cache" 2>/dev/null || true)"
     if [ "$arity" = 2 ]; then
-        dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+        "$dbus_bin" --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
             --print-reply --reply-timeout=1200 /CenterDisplayDbus \
             com.tesla.CenterDisplayDbus.displayMessage \
             "string:${msg}" "string:${color}" >/dev/null 2>&1 && return 0
-        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+        if err="$("$dbus_bin" --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
             --print-reply --reply-timeout=1200 /CenterDisplayDbus \
             com.tesla.CenterDisplayDbus.displayMessage \
-            "string:${msg}" "string:${color}" "string:popup" >/dev/null 2>&1; then
+            "string:${msg}" "string:${color}" "string:popup" 2>&1 >/dev/null)"; then
             [ -d "$RUN" ] && printf '3\n' >"$cache" 2>/dev/null || true
             return 0
         fi
     else
-        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+        if "$dbus_bin" --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
             --print-reply --reply-timeout=1200 /CenterDisplayDbus \
             com.tesla.CenterDisplayDbus.displayMessage \
             "string:${msg}" "string:${color}" "string:popup" >/dev/null 2>&1; then
             [ -d "$RUN" ] && printf '3\n' >"$cache" 2>/dev/null || true
             return 0
         fi
-        if dbus-send --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
+        if err="$("$dbus_bin" --system --dest=com.tesla.CenterDisplayDbus --type=method_call \
             --print-reply --reply-timeout=1200 /CenterDisplayDbus \
             com.tesla.CenterDisplayDbus.displayMessage \
-            "string:${msg}" "string:${color}" >/dev/null 2>&1; then
+            "string:${msg}" "string:${color}" 2>&1 >/dev/null)"; then
             [ -d "$RUN" ] && printf '2\n' >"$cache" 2>/dev/null || true
             return 0
         fi
     fi
+    [ -z "$err" ] || echo "[EvuiOS] car_popup dbus-send failed: ${err//$'\n'/ }" >&2
     return 0
 }
 

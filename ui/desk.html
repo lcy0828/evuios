@@ -17,8 +17,7 @@
   #rail {
     width: 78px; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
     padding: 16px 8px; gap: 10px; z-index: 8;
-    background: color-mix(in srgb, var(--evui-surface) 88%, transparent);
-    backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+    background: var(--evui-surface);
     border-right: 1px solid var(--evui-border);
   }
   #rail[hidden] { display: none; }
@@ -202,7 +201,14 @@ class SystemPane {
         entry.frame.src = `${inner}${wantHash}`;
       }
     }
-    for (const [k, e] of this.frames) e.host.hidden = k !== inner;
+    for (const [k, e] of this.frames) {
+      const wasHidden = e.host.hidden;
+      const nowHidden = k !== inner;
+      e.host.hidden = nowHidden;
+      if (!wasHidden && nowHidden) {
+        try { e.frame.contentWindow?.Sys?.emit?.('hidden'); } catch {}
+      }
+    }
     if (prevInner && prevInner !== inner && this.isShown) {
       try { entry.frame.contentWindow?.Sys?.emit?.('shown'); } catch {}
     }
@@ -218,6 +224,8 @@ class SystemPane {
   shown(on) {
     if (on && !this.isShown) {
       try { this.frame?.contentWindow?.Sys?.emit?.('shown'); } catch {}
+    } else if (!on && this.isShown) {
+      try { this.frame?.contentWindow?.Sys?.emit?.('hidden'); } catch {}
     }
     this.isShown = on;
   }
