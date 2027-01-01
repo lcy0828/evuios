@@ -382,51 +382,111 @@ impl BluetoothManager {
         st
     }
 
-    pub async fn set_power(&self, system_root: &Path, on: bool) -> Result<String, String> {
+    pub async fn set_power(&self, system_root: &Path, run_root: &Path, on: bool) -> Result<String, String> {
         let prev_pair = if !on {
             let _ = self.stop_scan_inner(system_root).await;
             self.cancel_pending_pairing()
         } else {
             None
         };
+        #[cfg(not(target_os = "linux"))]
+        let _ = run_root;
         #[cfg(target_os = "linux")]
         if system_root == Path::new("/") {
-            let conn = self.get_conn().await?;
-            if let Some(prev_path) = prev_pair {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    conn.call_method(
-                        Some("org.bluez"),
-                        prev_path.as_str(),
-                        Some("org.bluez.Device1"),
-                        "CancelPairing",
-                        &(),
-                    ),
-                )
-                .await;
-            }
-            let (adapter_path, adapter_mac, _) = self.resolve_bluez_adapter(&conn, system_root).await?;
-            if tesla_stack_coexists(&conn, system_root, adapter_mac.as_deref()).await {
-                if !on {
-                    return Err("当前车机蓝牙电源由原车系统统一管理，请在原车中控蓝牙开关中操作，避免与原车蓝牙冲突".into());
-                }
-                let currently_on = get_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered")
-                    .await
-                    .unwrap_or(true);
-                if currently_on {
-                    return Ok("车机蓝牙已处于开启状态".into());
-                }
-                // Safe recovery path: if a previous version or external tool left `hci0` powered
-                // off while `btd` still thinks BT is on, restore `Powered = true` and `Connectable`.
-                set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered", true).await?;
-                let _ = tesla_set_incoming_phone_mode(&conn, true).await;
-                return Ok("已恢复开启车机蓝牙".into());
-            }
-            set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered", on).await?;
             if on {
-                let _ = set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Pairable", true).await;
+                cleanup_legacy_bt_power_mcu_bind(run_root);
             }
-            return Ok(if on { "已打开车机蓝牙".into() } else { "已关闭车机蓝牙".into() });
+            let mut fast_err: Option<String> = None;
+
+            match self.get_conn().await {
+                Ok(conn) => {
+                    if let Some(prev_path) = prev_pair {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(3),
+                            conn.call_method(
+                                Some("org.bluez"),
+                                prev_path.as_str(),
+                                Some("org.bluez.Device1"),
+                                "CancelPairing",
+                                &(),
+                            ),
+                        )
+                        .await;
+                    }
+                    match self.resolve_bluez_adapter(&conn, system_root).await {
+                        Ok((adapter_path, adapter_mac, _)) => {
+                            if tesla_stack_coexists(&conn, system_root, adapter_mac.as_deref()).await {
+                                if !on {
+                                    return Err("当前车机蓝牙电源由原车系统统一管理，请在原车中控蓝牙开关中操作，避免与原车蓝牙冲突".into());
+                                }
+                                let currently_on = get_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered")
+                                    .await
+                                    .unwrap_or(false);
+                                if currently_on {
+                                    return Ok("车机蓝牙已处于开启状态".into());
+                                }
+                                // Safe recovery path: try soft power-on first, then verify it did not wedge in `off-enabling`.
+                                match set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered", true).await {
+                                    Ok(()) => {
+                                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                                        let powered_now = get_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered")
+                                            .await
+                                            .unwrap_or(false);
+                                        if powered_now {
+                                            let _ = tesla_set_incoming_phone_mode(&conn, true).await;
+                                            return Ok("已恢复开启车机蓝牙".into());
+                                        }
+                                    }
+                                    Err(e) => fast_err = Some(e),
+                                }
+                            } else {
+                                match set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered", on).await {
+                                    Ok(()) => {
+                                        if on {
+                                            tokio::time::sleep(Duration::from_millis(1200)).await;
+                                            let powered_now = get_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Powered")
+                                                .await
+                                                .unwrap_or(false);
+                                            if powered_now {
+                                                let _ = set_dbus_bool_prop(&conn, &adapter_path, "org.bluez.Adapter1", "Pairable", true).await;
+                                                return Ok("已打开车机蓝牙".into());
+                                            }
+                                        } else {
+                                            return Ok("已关闭车机蓝牙".into());
+                                        }
+                                    }
+                                    Err(e) if on => fast_err = Some(e),
+                                    Err(e) => return Err(e),
+                                }
+                            }
+                        }
+                        Err(e) if on => fast_err = Some(e),
+                        Err(e) => return Err(e),
+                    }
+                }
+                Err(e) if on => fast_err = Some(e),
+                Err(e) => return Err(e),
+            }
+
+            if on {
+                let bt_type = read_bt_type(Path::new("/"));
+                if bt_type.starts_with("bluez-") {
+                    let _serial = self.switch_lock.lock().await;
+                    let run_dir = run_root.to_path_buf();
+                    let msg = tokio::task::spawn_blocking(move || recover_wedged_bluez_controller(&run_dir))
+                        .await
+                        .map_err(|e| e.to_string())??;
+                    *self.conn.lock().await = None;
+                    {
+                        let mut g = self.state.lock().unwrap();
+                        g.agent_bluez_owner = None;
+                        g.emit_changed();
+                    }
+                    return Ok(msg);
+                }
+                return Err(fast_err.unwrap_or_else(|| "车机蓝牙控制器未响应上电指令，请尝试重启车机".into()));
+            }
+            return Err(fast_err.unwrap_or_else(|| "切换蓝牙电源失败".into()));
         }
         let _ = prev_pair;
         let sys = system_root.to_path_buf();
@@ -1800,40 +1860,121 @@ fn safe_detach_uart_hci_while_powered() -> Result<(), String> {
     Err("内核蓝牙驱动 hci0 未能安全卸载，请重启车机屏幕后重试".to_owned())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_mountinfo_has_deleted_mount(mountinfo: &str, target: &str) -> bool {
+    mountinfo.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        let root = fields.nth(3);
+        let mount_point = fields.next();
+        mount_point == Some(target) && root.is_some_and(|r| r.contains("(deleted)"))
+    })
+}
+
 #[cfg(target_os = "linux")]
-fn stage_and_bind_bt_power_guard(run_root: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if !Path::new("/usr/bin/bt-power-mcu").exists() || is_mountpoint("/usr/bin/bt-power-mcu") {
-        return;
-    }
-    let Ok(orig) = std::fs::read_to_string("/usr/bin/bt-power-mcu") else {
-        return;
+fn is_deleted_bind_mount(target: &str) -> bool {
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .map(|s| parse_mountinfo_has_deleted_mount(&s, target))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn run_quiet_cmd_timeout(bin: &str, args: &[&str], timeout: Duration) -> bool {
+    let Ok(mut child) = std::process::Command::new(bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
     };
-    let needle = "gpio BMP-BT-REG-ON 0;";
-    if !orig.contains(needle) {
-        return;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return status.success();
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(80));
     }
-    let guard = concat!(
-        "if is_bluez_bt && [ -d /sys/class/bluetooth/hci0 ]; then\n",
-        "        /sbin/sv force-stop btattach >/dev/null 2>&1 || true;\n",
-        "        _w=0;\n",
-        "        while [ \"$_w\" -lt 25 ] && [ -d /sys/class/bluetooth/hci0 ]; do\n",
-        "            sleep 0.2;\n",
-        "            _w=$((_w + 1));\n",
-        "        done;\n",
-        "    fi;\n",
-        "    gpio BMP-BT-REG-ON 0;"
-    );
-    let patched = orig.replacen(needle, guard, 1);
-    let _ = std::fs::create_dir_all(run_root);
-    let stage_power = run_root.join("bt-power-mcu-bluez");
-    if std::fs::write(&stage_power, patched).is_ok()
-        && std::fs::set_permissions(&stage_power, std::fs::Permissions::from_mode(0o755)).is_ok()
-        && let Some(p) = stage_power.to_str()
+}
+
+#[cfg(target_os = "linux")]
+fn power_on_bluez_controller_cli() {
+    let bin = ["/usr/bin/bluetoothctl", "/bin/bluetoothctl"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("bluetoothctl");
+    let _ = run_quiet_cmd_timeout(bin, &["power", "on"], Duration::from_secs(5));
+}
+
+/// Unmounts any legacy `/usr/bin/bt-power-mcu` bind-mount and deletes its stale tmpfs staging files.
+///
+/// Tesla enforces an AppArmor profile on `/usr/bin/bt-power` that denies `open`/`exec` whenever
+/// `/usr/bin/bt-power-mcu` is bind-mounted from tmpfs (especially once the staging inode is rotated),
+/// breaking `bt-power cycle` after sleep/wake and stranding `hci0` in `Powered: no / off-enabling`.
+/// Never bind-mount `/usr/bin/bt-power-mcu`; clean up any leftover mount from older versions instead.
+pub fn cleanup_legacy_bt_power_mcu_bind(run_root: &Path) {
+    #[cfg(not(target_os = "linux"))]
+    let _ = run_root;
+    #[cfg(target_os = "linux")]
     {
-        let _ = run_quiet_cmd("/bin/mount", &["--bind", p, "/usr/bin/bt-power-mcu"])
-            || run_quiet_cmd("mount", &["--bind", p, "/usr/bin/bt-power-mcu"]);
+        for _ in 0..5 {
+            if !is_mountpoint("/usr/bin/bt-power-mcu") {
+                break;
+            }
+            let _ = run_quiet_cmd("/bin/umount", &["-l", "/usr/bin/bt-power-mcu"])
+                || run_quiet_cmd("umount", &["-l", "/usr/bin/bt-power-mcu"]);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_file(run_root.join("bt-power-mcu-bluez"));
+        let _ = std::fs::remove_file("/run/evui-tesla/bt-power-mcu-bluez");
     }
+}
+
+/// Safely hardware-resets a wedged QCA/BCM UART BlueZ controller (`Powered: no / off-enabling`)
+/// without tripping `hci_uart` D-state deadlocks or Tesla's `/usr/bin/bt-power` AppArmor profile.
+#[cfg(target_os = "linux")]
+fn recover_wedged_bluez_controller(run_root: &Path) -> Result<String, String> {
+    safe_detach_uart_hci_while_powered()?;
+    cleanup_legacy_bt_power_mcu_bind(run_root);
+
+    let gpio = ["/usr/bin/gpio", "/bin/gpio", "/sbin/gpio"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("gpio");
+    let _ = run_quiet_cmd(gpio, &["BMP-BT-REG-ON", "0"]);
+    std::thread::sleep(Duration::from_secs(2));
+    let _ = run_quiet_cmd(gpio, &["BMP-BT-REG-ON", "1"]);
+    std::thread::sleep(Duration::from_secs(1));
+
+    let _ = run_sv_cmd(&["start", "btattach"]);
+    let mut found_hci: Option<String> = None;
+    for _ in 0..60 {
+        if let Some(first) = list_uart_hci_adapters().into_iter().next() {
+            found_hci = Some(first);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let Some(hci_name) = found_hci else {
+        return Err("蓝牙芯片复位后未检测到 hci0 控制器，请尝试长按方向盘双滚轮重启车机".to_owned());
+    };
+    let _ = std::fs::create_dir_all("/var/run/btd");
+    let _ = std::fs::write("/var/run/btd/bt-front", format!("{hci_name}\n"));
+    let _ = run_quiet_cmd("/bin/chown", &["bt:bt", "/var/run/btd/bt-front"]);
+
+    let _ = run_sv_cmd(&["start", "bluetoothd"]);
+    std::thread::sleep(Duration::from_secs(2));
+    power_on_bluez_controller_cli();
+    std::thread::sleep(Duration::from_secs(1));
+    let _ = run_sv_cmd(&["up", "dbus-session-btd", "btd-helper", "obexd", "btd"]);
+    std::thread::sleep(Duration::from_secs(1));
+    let _ = run_sv_cmd(&["start", "qtcar-bluetooth"]);
+    Ok(format!("已重置蓝牙芯片并恢复开启车机蓝牙（{hci_name}）"))
 }
 
 #[cfg(target_os = "linux")]
@@ -1841,6 +1982,7 @@ fn enable_native_bluez_ram_bind(run_root: &Path) -> Result<String, String> {
     use std::os::unix::fs::PermissionsExt;
 
     safe_detach_uart_hci_while_powered()?;
+    cleanup_legacy_bt_power_mcu_bind(run_root);
     let _ = std::fs::create_dir_all(run_root);
     let stage_type = run_root.join("bt-type-bluez");
     let script = concat!(
@@ -1859,20 +2001,23 @@ fn enable_native_bluez_ram_bind(run_root: &Path) -> Result<String, String> {
         "    fi\n",
         "fi\n"
     );
-    std::fs::write(&stage_type, script).map_err(|e| format!("write {}: {e}", stage_type.display()))?;
-    std::fs::set_permissions(&stage_type, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("chmod {}: {e}", stage_type.display()))?;
-    let _ = std::fs::remove_file("/var/run/btd/bt-front");
-
-    let stage_str = stage_type.to_str().ok_or_else(|| "invalid run_root path".to_owned())?;
-    if !is_mountpoint("/usr/bin/bt-type")
-        && !run_quiet_cmd("/bin/mount", &["--bind", stage_str, "/usr/bin/bt-type"])
-        && !run_quiet_cmd("mount", &["--bind", stage_str, "/usr/bin/bt-type"])
-    {
-        let _ = restore_stock_bt_ram_unbind(run_root);
-        return Err("内存挂载 /usr/bin/bt-type 失败（已恢复原厂蓝牙）".to_owned());
+    if is_deleted_bind_mount("/usr/bin/bt-type") {
+        let _ = run_quiet_cmd("/bin/umount", &["-l", "/usr/bin/bt-type"])
+            || run_quiet_cmd("umount", &["-l", "/usr/bin/bt-type"]);
     }
-    stage_and_bind_bt_power_guard(run_root);
+    if !is_mountpoint("/usr/bin/bt-type") {
+        std::fs::write(&stage_type, script).map_err(|e| format!("write {}: {e}", stage_type.display()))?;
+        std::fs::set_permissions(&stage_type, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("chmod {}: {e}", stage_type.display()))?;
+        let stage_str = stage_type.to_str().ok_or_else(|| "invalid run_root path".to_owned())?;
+        if !run_quiet_cmd("/bin/mount", &["--bind", stage_str, "/usr/bin/bt-type"])
+            && !run_quiet_cmd("mount", &["--bind", stage_str, "/usr/bin/bt-type"])
+        {
+            let _ = restore_stock_bt_ram_unbind(run_root);
+            return Err("内存挂载 /usr/bin/bt-type 失败（已恢复原厂蓝牙）".to_owned());
+        }
+    }
+    let _ = std::fs::remove_file("/var/run/btd/bt-front");
 
     let _ = run_quiet_cmd("/usr/bin/bt-power", &["cycle"]);
 
@@ -1902,6 +2047,8 @@ fn enable_native_bluez_ram_bind(run_root: &Path) -> Result<String, String> {
 
     std::thread::sleep(Duration::from_millis(2200));
     let _ = run_sv_cmd(&["start", "bluetoothd"]);
+    std::thread::sleep(Duration::from_secs(2));
+    power_on_bluez_controller_cli();
     let _ = run_sv_cmd(&["up", "dbus-session-btd", "btd-helper", "obexd", "btd"]);
     let _ = run_sv_cmd(&["start", "qtcar-bluetooth"]);
     Ok(format!("已切换至特斯拉内置兼容蓝牙（{} / {hci_name}）", read_bt_type(Path::new("/"))))
@@ -1954,6 +2101,17 @@ mod tests {
         std::fs::write(root.join("proc/4321/comm"), "qtcar-bluetooth\n").unwrap();
         assert!(is_qtcar_bluetooth_running(&root));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleted_bind_mount_detector_parses_proc_mountinfo() {
+        let sample = "\
+64 24 0:21 /evui-tesla/bt-type-bluez /usr/bin/bt-type rw,nosuid,nodev,relatime - tmpfs tmpfs rw,mode=755
+65 24 0:21 /evui-tesla/bt-power-mcu-bluez\\040(deleted) /usr/bin/bt-power-mcu rw,nosuid,nodev,relatime - tmpfs tmpfs rw,mode=755
+";
+        assert!(!parse_mountinfo_has_deleted_mount(sample, "/usr/bin/bt-type"));
+        assert!(parse_mountinfo_has_deleted_mount(sample, "/usr/bin/bt-power-mcu"));
+        assert!(!parse_mountinfo_has_deleted_mount(sample, "/usr/bin/bt-reset"));
     }
 
     #[test]

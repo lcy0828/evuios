@@ -2252,7 +2252,7 @@ async fn call_network_and_bt(core: &Arc<Core>, method: &str, p: Value, way: Way)
             let message = if use_sim {
                 core.sim_resources.lock().unwrap().bt_set_power(on)
             } else {
-                core.bluetooth.set_power(&core.cfg.system_root, on).await?
+                core.bluetooth.set_power(&core.cfg.system_root, &core.cfg.run_root, on).await?
             };
             core.audit("evuios", None, "system", &message);
             changed(core);

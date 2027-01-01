@@ -27,6 +27,13 @@ fi
 
 mkdir -p "$RUN_ROOT/bin" "$RUN_ROOT/inst" "$RUN_ROOT/quarantine" "$RUN_ROOT/apps/EvuiOSHub" "$STORE_ROOT/state"
 
+# Heal legacy `/usr/bin/bt-power-mcu` tmpfs bind-mounts from older builds: Tesla's AppArmor profile
+# for `/usr/bin/bt-power` denies executing bind-mounted `/usr/bin/bt-power-mcu`, breaking `bt-power cycle`.
+if grep -q ' /usr/bin/bt-power-mcu ' /proc/mounts 2>/dev/null; then
+    umount -l /usr/bin/bt-power-mcu 2>/dev/null || true
+fi
+rm -f /run/evui-tesla/bt-power-mcu-bluez "$RUN_ROOT/bt-power-mcu-bluez" 2>/dev/null || true
+
 # Atomic stage + rename (`mv -f`) unlinks any live mmap'd inode instead of truncating it in place
 # (`cp -f` onto a live `libEvuiOsHubView.so` would SIGBUS `QtCar`; onto a running binary hits ETXTBSY).
 install_atomic() {

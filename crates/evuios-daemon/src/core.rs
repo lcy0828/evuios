@@ -258,6 +258,9 @@ impl Core {
             cfg,
         };
         let core = Arc::new(core);
+        if core.cfg.system_root == Path::new("/") {
+            crate::bluetooth::cleanup_legacy_bt_power_mcu_bind(&core.cfg.run_root);
+        }
         crate::privacy::write_summary(&core);
         core
     }
