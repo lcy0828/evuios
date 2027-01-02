@@ -112,7 +112,9 @@ pub(crate) fn sort_bluetooth_devices(devices: &mut [BluetoothDevice]) {
     devices.sort_by(|a, b| {
         b.connected
             .cmp(&a.connected)
+            .then_with(|| b.connecting.cmp(&a.connecting))
             .then_with(|| b.paired.cmp(&a.paired))
+            .then_with(|| b.priority.cmp(&a.priority))
             .then_with(|| b.is_phone.cmp(&a.is_phone))
             .then_with(|| b.supports_carplay.cmp(&a.supports_carplay))
             .then_with(|| b.rssi.unwrap_or(i32::MIN).cmp(&a.rssi.unwrap_or(i32::MIN)))
@@ -143,6 +145,18 @@ pub struct BluetoothDevice {
     pub supports_carplay: bool,
     #[serde(default)]
     pub mac_tail: String,
+    /// Tesla OEM paired device ID (`pId`) or 1-based inquiry device ID when proxied via `QtCarBluetooth`.
+    #[serde(default)]
+    pub oem_id: Option<i32>,
+    /// Tesla OEM device type (`"phone"`, `"hid"`, `"av"`, or `""`).
+    #[serde(default)]
+    pub device_type: String,
+    /// True while Tesla's native Bluetooth manager is actively connecting to this device.
+    #[serde(default)]
+    pub connecting: bool,
+    /// True when this device is Tesla's priority paired device (`BLUETOOTH_priorityDeviceAddress`).
+    #[serde(default)]
+    pub priority: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,13 +169,17 @@ pub struct BluetoothPairingPrompt {
     /// `"pairing"` | `"confirm_passkey"` | `"trusting"` | `"done"` | `"error"`
     pub stage: String,
     pub error: Option<String>,
+    /// True when pairing is driven by Tesla's native `QtCarBluetooth`/`btd` stack (where `btd`
+    /// handles SSP confirmation automatically and the owner confirms on their phone or cancels here).
+    #[serde(default)]
+    pub oem_managed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BluetoothStatus {
     pub available: bool,
     pub simulated: bool,
-    /// `"bluez"`, `"tesla_btd"`, or `"unavailable"`.
+    /// `"tesla_oem"`, `"bluez"`, `"tesla_btd"`, or `"unavailable"`.
     pub stack: String,
     pub bt_type: String,
     pub controllable: bool,
@@ -185,12 +203,21 @@ pub struct BluetoothStatus {
     /// True when `/usr/bin/bt-type` is currently RAM bind-mounted to native BlueZ.
     #[serde(default)]
     pub bt_overridden: bool,
+    /// True when one-click hardware controller recovery is available (e.g. wedged UART `hci0`).
+    #[serde(default)]
+    pub can_recover: bool,
     pub adapter_path: Option<String>,
     pub adapter_name: Option<String>,
     pub adapter_mac: Option<String>,
     pub hci_adapters: Vec<String>,
     pub car_a2dp_state: Option<String>,
     pub car_a2dp_device: Option<String>,
+    #[serde(default)]
+    pub car_hfp_state: Option<String>,
+    #[serde(default)]
+    pub oem_service_state: Option<String>,
+    #[serde(default)]
+    pub oem_manager_state: Option<String>,
     pub notice: String,
     #[serde(default)]
     pub pairing: Option<BluetoothPairingPrompt>,
@@ -352,8 +379,8 @@ impl Default for SimResources {
         let bluetooth = BluetoothStatus {
             available: true,
             simulated: true,
-            stack: "bluez".into(),
-            bt_type: "bluez".into(),
+            stack: "tesla_oem".into(),
+            bt_type: "bluez-qca".into(),
             controllable: true,
             powered: true,
             discoverable: false,
@@ -361,20 +388,24 @@ impl Default for SimResources {
             scan_remaining_s: 0,
             can_scan: true,
             scan_blocked_reason: None,
-            native_stack_coexist: false,
-            can_switch_bluez: false,
-            bt_overridden: false,
+            native_stack_coexist: true,
+            can_switch_bluez: true,
+            bt_overridden: true,
+            can_recover: true,
             adapter_path: Some("/org/bluez/hci0".into()),
-            adapter_name: Some("Model Y（模拟蓝牙）".into()),
+            adapter_name: Some("Model Y（模拟原车同步蓝牙）".into()),
             adapter_mac: Some("58:55:CA:1A:EE:01".into()),
             hci_adapters: vec!["hci0".into()],
             car_a2dp_state: Some("Connected".into()),
             car_a2dp_device: Some("iPhone 16 Pro".into()),
-            notice: "模拟预览模式：当前展示独立可控蓝牙界面（支持扫描、6 位配对码确认与无线 CarPlay 手机识别）".into(),
+            car_hfp_state: Some("Connected".into()),
+            oem_service_state: Some("Initialized".into()),
+            oem_manager_state: Some("On".into()),
+            notice: "模拟预览模式：当前展示与原车中控 100% 同步的蓝牙管理界面。".into(),
             pairing: None,
             devices: vec![
                 BluetoothDevice {
-                    path: "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01".into(),
+                    path: "tesla:AA:BB:CC:DD:EE:01".into(),
                     address: "AA:BB:CC:DD:EE:01".into(),
                     name: "iPhone 16 Pro".into(),
                     icon: "phone".into(),
@@ -389,9 +420,13 @@ impl Default for SimResources {
                     blocked: false,
                     supports_carplay: true,
                     mac_tail: "EE:01".into(),
+                    oem_id: Some(1),
+                    device_type: "phone".into(),
+                    connecting: false,
+                    priority: true,
                 },
                 BluetoothDevice {
-                    path: "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_02".into(),
+                    path: "tesla:AA:BB:CC:DD:EE:02".into(),
                     address: "AA:BB:CC:DD:EE:02".into(),
                     name: "Xbox Wireless Controller".into(),
                     icon: "input-gaming".into(),
@@ -406,6 +441,10 @@ impl Default for SimResources {
                     blocked: false,
                     supports_carplay: false,
                     mac_tail: "EE:02".into(),
+                    oem_id: Some(2),
+                    device_type: "hid".into(),
+                    connecting: false,
+                    priority: false,
                 },
             ],
         };
@@ -570,9 +609,9 @@ impl SimResources {
         self.bluetooth.scan_remaining_s = if self.bluetooth.discovering { 90 } else { 0 };
         if self.bluetooth.discovering {
             // Surface realistic nearby unpaired devices in simulator mode (one CarPlay iPhone + one non-phone BLE device).
-            if !self.bluetooth.devices.iter().any(|d| d.path.ends_with("EE_09")) {
+            if !self.bluetooth.devices.iter().any(|d| d.address.ends_with("EE:09")) {
                 self.bluetooth.devices.push(BluetoothDevice {
-                    path: "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_09".into(),
+                    path: "tesla:AA:BB:CC:DD:EE:09".into(),
                     address: "AA:BB:CC:DD:EE:09".into(),
                     name: "iPhone 17 Air".into(),
                     icon: "phone".into(),
@@ -587,11 +626,15 @@ impl SimResources {
                     blocked: false,
                     supports_carplay: true,
                     mac_tail: "EE:09".into(),
+                    oem_id: Some(1),
+                    device_type: "phone".into(),
+                    connecting: false,
+                    priority: false,
                 });
             }
-            if !self.bluetooth.devices.iter().any(|d| d.path.ends_with("44_55")) {
+            if !self.bluetooth.devices.iter().any(|d| d.address.ends_with("44:55")) {
                 self.bluetooth.devices.push(BluetoothDevice {
-                    path: "/org/bluez/hci0/dev_04_A1_22_33_44_55".into(),
+                    path: "tesla:04:A1:22:33:44:55".into(),
                     address: "04:A1:22:33:44:55".into(),
                     name: "BLE Sensor 44:55".into(),
                     icon: "bluetooth".into(),
@@ -606,6 +649,10 @@ impl SimResources {
                     blocked: false,
                     supports_carplay: false,
                     mac_tail: "44:55".into(),
+                    oem_id: Some(2),
+                    device_type: "unknown".into(),
+                    connecting: false,
+                    priority: false,
                 });
             }
             sort_bluetooth_devices(&mut self.bluetooth.devices);
@@ -635,6 +682,7 @@ impl SimResources {
                     passkey: Some("482917".into()),
                     stage: "confirm_passkey".into(),
                     error: None,
+                    oem_managed: self.bluetooth.stack == "tesla_oem",
                 });
                 Ok(format!("请在手机与车机核对配对码 482 917（{name}）"))
             }
@@ -687,6 +735,18 @@ impl SimResources {
             self.bluetooth.pairing = None;
             Ok(format!("已拒绝与「{}」的蓝牙配对", prompt.name))
         }
+    }
+
+    pub fn bt_abort_pair(&mut self) -> String {
+        self.bluetooth.pairing = None;
+        "已取消蓝牙配对".into()
+    }
+
+    pub fn bt_recover(&mut self) -> String {
+        self.bluetooth.powered = true;
+        self.bluetooth.oem_manager_state = Some("On".into());
+        self.bluetooth.oem_service_state = Some("Initialized".into());
+        "已完成模拟蓝牙复位并恢复开启".into()
     }
 
     pub fn audio_control(&mut self, action: &str, volume: Option<u8>) -> Result<String, String> {
@@ -1804,6 +1864,7 @@ fn parse_bluez_managed_objects(text: &str) -> BluezParsed {
                 blocked,
                 supports_carplay,
                 mac_tail,
+                ..Default::default()
             });
         }
     }
@@ -1863,6 +1924,7 @@ pub fn query_bluetooth_status(
                 notice: "当前车机支持独立蓝牙管理，可直接控制开关、扫描、配对与设备连接。".into(),
                 pairing: None,
                 devices: parsed.devices,
+                ..Default::default()
             };
         }
     }
@@ -1892,6 +1954,7 @@ pub fn query_bluetooth_status(
             notice: "当前车机使用原厂蓝牙通道，为保护蓝牙手机钥匙与免提通话，默认保持只读不接管；请使用原车蓝牙界面配对，或在「EVUI 投屏」按需开启兼容蓝牙。".into(),
             pairing: None,
             devices: Vec::new(),
+            ..Default::default()
         };
     }
 

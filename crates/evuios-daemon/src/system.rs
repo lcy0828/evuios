@@ -742,6 +742,8 @@ pub async fn call(core: &Arc<Core>, method: &str, p: Value, way: Way) -> Result<
         | "bluetooth.scan"
         | "bluetooth.device"
         | "bluetooth.confirm_passkey"
+        | "bluetooth.abort_pair"
+        | "bluetooth.recover"
         | "bluetooth.switch_stack"
         | "resources.status"
         | "audio.control" => Box::pin(call_network_and_bt(core, method, p, way)).await,
@@ -2223,8 +2225,11 @@ async fn call_network_and_bt(core: &Arc<Core>, method: &str, p: Value, way: Way)
                 st.scan_blocked_reason = None;
                 return Ok(json!(st));
             }
-            let (a2dp_state, a2dp_dev) = if core.vehicle.is_connected() {
-                let keys = vec!["BLUETOOTH_A2DPState".into(), "BLUETOOTH_A2DPSourceName".into()];
+            let oem_dvs = if core.vehicle.is_connected() {
+                let keys: Vec<String> = crate::bluetooth::OEM_BLUETOOTH_DV_KEYS
+                    .iter()
+                    .map(|k| (*k).to_owned())
+                    .collect();
                 let mut map = std::collections::BTreeMap::new();
                 if let Ok(list) = core.vehicle.raw_read(&keys).await {
                     for r in list {
@@ -2233,13 +2238,13 @@ async fn call_network_and_bt(core: &Arc<Core>, method: &str, p: Value, way: Way)
                         }
                     }
                 }
-                (map.remove("BLUETOOTH_A2DPState"), map.remove("BLUETOOTH_A2DPSourceName"))
+                crate::bluetooth::OemBluetoothDvs::from_map(&map)
             } else {
-                (None, None)
+                crate::bluetooth::OemBluetoothDvs::default()
             };
             let st = core
                 .bluetooth
-                .status(&core.cfg.system_root, a2dp_state, a2dp_dev, None)
+                .status(&core.cfg.system_root, oem_dvs, None)
                 .await;
             Ok(json!(st))
         }
@@ -2312,6 +2317,34 @@ async fn call_network_and_bt(core: &Arc<Core>, method: &str, p: Value, way: Way)
                 core.sim_resources.lock().unwrap().bt_confirm_passkey(accept)?
             } else {
                 core.bluetooth.confirm_passkey(accept).await?
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "bluetooth.abort_pair" => {
+            only_in_car("取消蓝牙配对")?;
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().bt_abort_pair()
+            } else {
+                core.bluetooth.abort_pairing(&core.cfg.system_root).await?
+            };
+            core.audit("evuios", None, "system", &message);
+            changed(core);
+            Ok(json!({"message": message}))
+        }
+        "bluetooth.recover" => {
+            only_in_car("复位恢复车机蓝牙")?;
+            let use_sim = !crate::sys_resources::is_real_car_env(&core.cfg.system_root)
+                && (core.cfg.dev || core.vehicle.is_connected());
+            let message = if use_sim {
+                core.sim_resources.lock().unwrap().bt_recover()
+            } else {
+                core.bluetooth
+                    .recover_bluetooth(&core.cfg.system_root, &core.cfg.run_root)
+                    .await?
             };
             core.audit("evuios", None, "system", &message);
             changed(core);

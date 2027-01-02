@@ -338,18 +338,30 @@ function renderBluetoothSection(bt) {
   lastBtData = bt;
   const pairing = bt.pairing || null;
   const pairingBusy = !!(pairing && ['pairing', 'confirm_passkey', 'trusting'].includes(pairing.stage));
-  syncBtPoll(bt.controllable && (bt.discovering || bt.discoverable || pairingBusy));
+  const anyConnecting = (bt.devices || []).some((d) => d.connecting);
+  syncBtPoll(bt.controllable && (bt.discovering || bt.discoverable || pairingBusy || anyConnecting));
 
-  const stackTag = bt.stack === 'bluez'
-    ? h('span', { class: 'evui-tag evui-tag-success' }, bt.native_stack_coexist ? '与原车协同' : '独立可控')
-    : bt.stack === 'tesla_btd'
-      ? h('span', { class: 'evui-tag evui-tag-warning' }, '原车接管（只读）')
-      : h('span', { class: 'evui-tag' }, '未检测到');
-  const BT_STATE_ZH = { Connected: '已连接', Disconnected: '未连接', Connecting: '连接中', Paused: '已暂停', Playing: '播放中' };
+  const stackTag = bt.stack === 'tesla_oem'
+    ? h('span', { class: 'evui-tag evui-tag-success' }, '与原车同步')
+    : bt.stack === 'bluez'
+      ? h('span', { class: 'evui-tag evui-tag-success' }, '独立可控')
+      : bt.stack === 'tesla_btd'
+        ? h('span', { class: 'evui-tag evui-tag-warning' }, '原车服务未就绪')
+        : h('span', { class: 'evui-tag' }, '未检测到');
+  const BT_STATE_ZH = {
+    Connected: '已连接',
+    Disconnected: '未连接',
+    AttemptingConnect: '连接中',
+    Connecting: '连接中',
+    Paused: '已暂停',
+    Playing: '播放中',
+  };
+  const DEV_TYPE_ZH = { phone: '手机', hid: '手柄/外设', av: '蓝牙耳机' };
 
   const pairingBanner = (() => {
     if (!pairing) return null;
     if (pairing.stage === 'confirm_passkey') {
+      const oem = !!pairing.oem_managed;
       return h('div', { class: 'evui-card evui-stack bt-passkey-card' },
         h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
           h('span', { class: 'evui-tag evui-tag-warning' }, '配对确认'),
@@ -358,25 +370,32 @@ function renderBluetoothSection(bt) {
         pairing.passkey
           ? h('div', { class: 'bt-passkey-digits' }, fmtPasskey(pairing.passkey))
           : h('div', { class: 'evui-small evui-muted' }, '请确认是否允许该设备与车机建立蓝牙配对。'),
-        h('div', { class: 'evui-small evui-muted' }, '请确认手机屏幕显示相同数字后点击「确认配对」，配对完成后会自动设为信任设备并触发无线 CarPlay。'),
+        h('div', { class: 'evui-small evui-muted' }, oem
+          ? '请在手机弹出提示中核对上方 6 位数字并点击「配对」，车机端已与原车蓝牙自动同步确认。'
+          : '请确认手机屏幕显示相同数字后点击「确认配对」，配对完成后会自动设为信任设备并触发无线 CarPlay。'),
         h('div', { class: 'evui-row evui-wrap', style: 'gap:10px' },
-          btActionBtn('确认配对', async () => { toast((await Sys.call('bluetooth.confirm_passkey', { accept: true })).message); }, 'evui-btn-primary'),
-          btActionBtn('拒绝', async () => { toast((await Sys.call('bluetooth.confirm_passkey', { accept: false })).message); }, 'evui-btn-quiet')));
+          oem
+            ? btActionBtn('取消配对', async () => { toast((await Sys.call('bluetooth.abort_pair')).message); }, 'evui-btn-quiet')
+            : [
+                btActionBtn('确认配对', async () => { toast((await Sys.call('bluetooth.confirm_passkey', { accept: true })).message); }, 'evui-btn-primary'),
+                btActionBtn('拒绝', async () => { toast((await Sys.call('bluetooth.confirm_passkey', { accept: false })).message); }, 'evui-btn-quiet'),
+              ]));
     }
     if (pairing.stage === 'pairing' || pairing.stage === 'trusting') {
       return h('div', { class: 'evui-card evui-stack bt-passkey-card' },
         h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
           h('span', { class: 'evui-tag' }, pairing.stage === 'trusting' ? '正在连接' : '正在配对'),
-          h('strong', {}, `${pairing.stage === 'trusting' ? '正在信任并连接' : '正在向设备发起配对'}：${pairing.name}`)),
+          h('strong', { class: 'evui-grow' }, `${pairing.stage === 'trusting' ? '正在完成连接' : '正在发起配对'}：${pairing.name}`),
+          btActionBtn('取消', async () => { toast((await Sys.call('bluetooth.abort_pair')).message); }, 'evui-btn-quiet')),
         h('div', { class: 'evui-small evui-muted' }, pairing.stage === 'trusting'
-          ? '已确认配对，正在写入信任状态并建立蓝牙音频/CarPlay 链接…'
-          : '请在手机上留意蓝牙配对弹窗，并在 35 秒内确认 6 位配对码。'));
+          ? '已确认配对，正在同步原车蓝牙列表并建立音频/CarPlay 连接…'
+          : '请在手机上留意蓝牙配对弹窗并确认 6 位配对码（与原车中控同步）。'));
     }
     if (pairing.stage === 'done') {
       return h('div', { class: 'evui-card evui-row evui-wrap', style: 'border-color:color-mix(in srgb, var(--evui-success) 55%, var(--evui-border)); gap:10px' },
         h('span', { class: 'evui-tag evui-tag-success' }, '配对成功'),
-        h('strong', { class: 'evui-grow' }, `「${pairing.name}」已配对并设为信任设备`),
-        h('span', { class: 'evui-small evui-muted' }, '若为 iPhone，切回「EVUI 投屏」即可自动拉起无线 CarPlay'));
+        h('strong', { class: 'evui-grow' }, `「${pairing.name}」已配对并同步至原车蓝牙`),
+        h('span', { class: 'evui-small evui-muted' }, '若为 iPhone 且已开启兼容模式，切回「EVUI 投屏」即可拉起无线 CarPlay'));
     }
     if (pairing.stage === 'error') {
       return h('div', { class: 'evui-card evui-row evui-wrap', style: 'border-color:color-mix(in srgb, var(--evui-warning) 55%, var(--evui-border)); gap:10px' },
@@ -394,16 +413,19 @@ function renderBluetoothSection(bt) {
   const allDevs = bt.devices || [];
   const pairedDevs = allDevs.filter((d) => d.paired);
   const nearbyAll = allDevs.filter((d) => !d.paired);
-  const nearbyVisible = btPhonesOnly ? nearbyAll.filter((d) => d.is_phone || d.supports_carplay) : nearbyAll;
+  const nearbyVisible = btPhonesOnly ? nearbyAll.filter((d) => d.is_phone || d.supports_carplay || d.device_type === 'phone') : nearbyAll;
   const hiddenNearbyCount = nearbyAll.length - nearbyVisible.length;
 
   const renderBtRow = (d) => {
     const confirmingRemove = btConfirmRemove === d.path;
+    const typeLabel = DEV_TYPE_ZH[d.device_type] || (d.is_phone ? '手机' : '');
     const badges = [
       d.connected && h('span', { class: 'evui-tag evui-tag-success' }, '已连接'),
-      d.paired && !d.connected && h('span', { class: 'evui-tag' }, '已配对'),
+      !d.connected && d.connecting && h('span', { class: 'evui-tag evui-tag-warning' }, '连接中…'),
+      d.paired && !d.connected && !d.connecting && h('span', { class: 'evui-tag' }, '已配对'),
+      d.priority && h('span', { class: 'evui-tag' }, '优先设备'),
       d.supports_carplay && h('span', { class: 'evui-tag evui-tag-success' }, '无线 CarPlay'),
-      !d.supports_carplay && d.is_phone && h('span', { class: 'evui-tag' }, '手机'),
+      !d.supports_carplay && typeLabel && h('span', { class: 'evui-tag' }, typeLabel),
       d.blocked && h('span', { class: 'evui-tag evui-tag-warning' }, '已屏蔽'),
       d.battery_percent != null && h('span', { class: 'evui-tag' }, `电量 ${d.battery_percent}%`),
     ].filter(Boolean);
@@ -416,7 +438,13 @@ function renderBluetoothSection(bt) {
       d.paired
         ? (d.connected
           ? btActionBtn('断开', async () => { toast((await Sys.call('bluetooth.device', { path: d.path, action: 'disconnect' })).message); })
-          : btActionBtn('连接', async () => { toast((await Sys.call('bluetooth.device', { path: d.path, action: 'connect' })).message); }, 'evui-btn-primary'))
+          : (() => {
+              const btn = btActionBtn(d.connecting ? '连接中…' : '连接', async () => {
+                toast((await Sys.call('bluetooth.device', { path: d.path, action: 'connect' })).message);
+              }, 'evui-btn-primary');
+              if (d.connecting) btn.disabled = true;
+              return btn;
+            })())
         : btActionBtn('配对', async () => { toast((await Sys.call('bluetooth.device', { path: d.path, action: 'pair' })).message); }, 'evui-btn-primary'),
       d.paired && h('button', {
         class: `evui-btn ${confirmingRemove ? 'bt-danger-btn' : 'evui-btn-quiet'}`,
@@ -434,7 +462,7 @@ function renderBluetoothSection(bt) {
             await refreshBluetoothOnly(true);
           });
         },
-      }, confirmingRemove ? '确认移除' : '移除'),
+      }, confirmingRemove ? '确认忘记' : '忘记设备'),
     ) : null;
 
     return item(
@@ -447,10 +475,10 @@ function renderBluetoothSection(bt) {
   const scanSub = bt.discovering
     ? `正在扫描附近设备${bt.scan_remaining_s > 0 ? `（剩余 ${bt.scan_remaining_s} 秒自动停止）` : ''}… 请保持手机停留在「设置 → 蓝牙」页面`
     : bt.discoverable
-      ? '车机当前可被附近手机发现；也可点击右侧主动扫描附近设备'
-      : '点击扫描附近设备，或开启「设为可发现」由手机端主动搜索车机并配对';
+      ? '车机当前可被附近手机搜索发现；也可点击右侧「添加新设备」主动扫描'
+      : '点击「添加新设备」搜索附近手机，或开启「设为可发现」由手机端主动连接车机';
   const scanBtn = btActionBtn(
-    bt.discovering ? `停止扫描${bt.scan_remaining_s > 0 ? ` (${bt.scan_remaining_s}s)` : ''}` : '扫描附近设备',
+    bt.discovering ? `停止扫描${bt.scan_remaining_s > 0 ? ` (${bt.scan_remaining_s}s)` : ''}` : '添加新设备',
     async () => { toast((await Sys.call('bluetooth.scan', { on: !bt.discovering })).message); },
     bt.discovering ? 'evui-btn-primary' : '',
   );
@@ -459,30 +487,67 @@ function renderBluetoothSection(bt) {
     if (bt.scan_blocked_reason) scanBtn.title = bt.scan_blocked_reason;
   }
 
+  const audioSummaryParts = [
+    bt.car_a2dp_device || null,
+    bt.car_a2dp_state ? `媒体：${BT_STATE_ZH[bt.car_a2dp_state] || bt.car_a2dp_state}` : null,
+    bt.car_hfp_state ? `通话：${BT_STATE_ZH[bt.car_hfp_state] || bt.car_hfp_state}` : null,
+  ].filter(Boolean);
+
+  const stackLabel = bt.bt_overridden || (bt.bt_type || '').startsWith('bluez-')
+    ? `兼容 BlueZ（${bt.bt_type || 'bluez'}）`
+    : `原厂默认（${bt.bt_type || 'qca'}）`;
+  const advancedCard = (bt.can_switch_bluez || bt.can_recover)
+    ? (() => {
+        const d = h('details', { class: 'evui-card', 'data-fold-id': 'bt-advanced', open: !!userFolds.get('bt-advanced') },
+          h('summary', { class: 'evui-muted', style: 'cursor:pointer' }, `高级：无线 CarPlay 底层兼容与蓝牙复位 · 当前：${stackLabel}`),
+          h('div', { style: 'margin-top:10px' }, list(
+            bt.can_switch_bluez && item(
+              '无线 CarPlay 兼容蓝牙协议栈（内存级）',
+              bt.bt_overridden
+                ? `当前已启用内置 BlueZ（${bt.bt_type}），支持无线 CarPlay iAP2 握手；关闭后将恢复特斯拉原厂默认蓝牙栈（约需 10 秒）。`
+                : `当前为特斯拉原厂默认蓝牙栈（${bt.bt_type}）；若需使用无线 CarPlay，请开启此项以在内存中切换至内置 BlueZ（重启车机自动还原，不改分区）。`,
+              toggle(!!bt.bt_overridden, async (enable) => {
+                toast(enable ? '正在切换至无线 CarPlay 兼容蓝牙（约 10 秒）…' : '正在恢复特斯拉原厂蓝牙栈（约 10 秒）…');
+                toast((await Sys.call('bluetooth.switch_stack', { enable })).message);
+                await refreshBluetoothOnly(true);
+              }, '无线 CarPlay 兼容蓝牙')),
+            bt.can_recover && item(
+              '蓝牙无响应 / 休眠后打不开时一键复位',
+              '安全重置蓝牙芯片与原车蓝牙服务，无需重启车机大屏。',
+              btActionBtn('复位并恢复蓝牙', async () => {
+                toast('正在安全复位蓝牙芯片，请稍候…');
+                toast((await Sys.call('bluetooth.recover')).message);
+              })),
+          )));
+        d._lastOpen = d.open;
+        return d;
+      })()
+    : null;
+
   const sec = section('车机蓝牙管理',
     pairingBanner,
     list(
-      item(['系统蓝牙模式 ', stackTag],
-        bt.notice || '自动识别车机蓝牙模式，保护手机钥匙与原车通话',
-        bt.controllable && (bt.native_stack_coexist
-          ? (bt.powered
-            ? h('span', { class: 'evui-tag evui-tag-success' }, '原车电源已开')
-            : btActionBtn('恢复开启蓝牙', async () => { toast((await Sys.call('bluetooth.power', { on: true })).message); }, 'evui-btn-primary'))
-          : toggle(bt.powered, async (on) => {
+      item(['车机蓝牙 ', stackTag],
+        bt.notice || '已与原车中控蓝牙同步，开关与配对列表实时一致',
+        bt.controllable
+          ? toggle(bt.powered, async (on) => {
               toast((await Sys.call('bluetooth.power', { on })).message);
               await refreshBluetoothOnly(true);
-            }, '车机蓝牙'))),
-      (bt.car_a2dp_device || bt.car_a2dp_state) && item('原车蓝牙音频',
-        `${bt.car_a2dp_device || '未连接设备'} · ${BT_STATE_ZH[bt.car_a2dp_state] || bt.car_a2dp_state || '未知'}`,
+            }, '车机蓝牙')
+          : (bt.can_recover
+            ? btActionBtn('恢复开启蓝牙', async () => { toast((await Sys.call('bluetooth.recover')).message); }, 'evui-btn-primary')
+            : null)),
+      audioSummaryParts.length > 0 && item('蓝牙媒体与免提通话',
+        audioSummaryParts.join(' · '),
         bt.adapter_mac && h('span', { class: 'evui-small evui-muted evui-num' }, bt.adapter_mac)),
-      bt.controllable && bt.powered && item('配对可见性与扫描',
+      bt.controllable && bt.powered && item('添加设备与可发现',
         scanSub,
         h('div', { class: 'evui-row evui-wrap', style: 'gap:8px' },
           btActionBtn(bt.discoverable ? '关闭可发现' : '设为可发现', async () => { toast((await Sys.call('bluetooth.discoverable', { on: !bt.discoverable })).message); }, bt.discoverable ? 'evui-btn-primary' : ''),
           scanBtn)),
     ),
     pairedDevs.length ? h('div', { class: 'evui-stack', style: 'gap:8px' },
-      h('div', { class: 'evui-small evui-muted', style: 'padding:2px 4px' }, `已配对设备（${pairedDevs.length}）· 移除需二次确认，防止误删手机配对`),
+      h('div', { class: 'evui-small evui-muted', style: 'padding:2px 4px' }, `已配对设备（${pairedDevs.length}）· 与原车中控蓝牙列表同步，忘记设备需二次确认`),
       list(...pairedDevs.map(renderBtRow))) : null,
     bt.controllable && bt.powered && (bt.discovering || nearbyAll.length > 0) ? h('div', { class: 'evui-stack', style: 'gap:8px' },
       h('div', { class: 'evui-row evui-wrap', style: 'padding:2px 4px; gap:8px' },
@@ -497,8 +562,9 @@ function renderBluetoothSection(bt) {
         ? list(...nearbyVisible.map(renderBtRow))
         : h('div', { class: 'evui-card evui-small evui-muted' },
             bt.discovering
-              ? '正在搜索附近经典蓝牙设备… 请将手机停留在「设置 → 蓝牙」界面并保持屏幕常亮（或让耳机/手柄进入配对模式）。'
-              : '未发现附近设备，请保持手机停留在「设置 → 蓝牙」界面后点击「扫描附近设备」。')) : null);
+              ? '正在搜索附近蓝牙设备… 请将手机停留在「设置 → 蓝牙」界面并保持屏幕常亮（或让耳机/手柄进入配对模式）。'
+              : '未发现附近设备，请保持手机停留在「设置 → 蓝牙」界面后点击「添加新设备」。')) : null,
+    advancedCard);
   sec.id = 'bt-live-section';
   sec.addEventListener('pointerdown', () => { btPointerDown = true; });
   return sec;
